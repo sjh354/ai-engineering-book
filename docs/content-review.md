@@ -133,6 +133,22 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 4. 퀴즈 보강(Chapter 8, 9, 11)
 5. 최신 주제 추가(위 9번 표)
 
+## 반영 현황 (2026-12-10)
+
+우선순위 상 72건은 모두 처리했습니다. 71건은 본문에 반영했고, Chapter 10 15.2절 Expert 메모리 공식 1건은 지적이 틀린 것으로 확인했습니다. 원래 식에 PP degree $P$가 이미 들어 있었으므로, 곱셈 기호와 기호 정의만 보강했습니다. 아래 챕터별 보고서에서는 각 항목 제목 앞에 `[반영함]` 또는 `[지적 오류]`를 붙였습니다.
+
+우선순위 상이 아닌 항목 가운데 아래 항목도 함께 고쳤습니다. 나머지 중·하 항목은 아직 반영하지 않았습니다.
+
+- 위 6번 표의 실습 코드 버그 7건
+- 위 7번의 시뮬레이터 수치 6건
+- 위 10번 표의 챕터 간 불일치 8건 중 7건. Chapter 0이 CrewAI를 공부 대상으로 제시하지만 Chapter 13이 다루지 않는 문제는 남아 있습니다.
+
+반영하면서 지킨 원칙은 다음과 같습니다.
+
+- 공통 유도는 한 챕터에만 둡니다. Decode Arithmetic Intensity와 KV Cache 트래픽은 Chapter 1, Hopper·Blackwell 용어는 Chapter 2, Collective 비용 요약표는 Chapter 5, Activation 메모리 공식과 Critical Batch Size는 Chapter 6, NVL72는 Chapter 7, 1F1B 첫 Stage의 Activation은 Chapter 8에 있습니다. 다른 챕터는 챕터 번호와 절 이름으로 참조합니다.
+- 새로 넣은 수치는 Python으로 다시 계산한 값입니다. GPU 코드(Chapter 1 실험 C, Chapter 2 16.1절, Chapter 3 16.1절)는 RTX 3060에서 실행했습니다.
+- 2025~2026년 정보는 웹에서 원문을 확인한 뒤 출처 링크를 달았습니다.
+
 ## 챕터별 상세 보고서
 
 아래는 챕터별 서브에이전트 보고서 원문입니다. 줄 번호는 2026-12-10 기준 파일 상태(논문 제목 링크 변경 반영 후)를 가리킵니다.
@@ -149,7 +165,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [빠진 주제] 지도에서 1~3장·5장(하드웨어·커널·Transformer·통신) 계층이 빠져 있고, 장 연결 안내가 없음
+#### [반영함] [우선순위 상] [빠진 주제] 지도에서 1~3장·5장(하드웨어·커널·Transformer·통신) 계층이 빠져 있고, 장 연결 안내가 없음
 - 위치: `chapters/00-overview.qmd:8-47` (1. 전체 학습 지도), 2~7절 전체
 - 현재 내용: 1절의 계층도는 Foundation Model → 모델 학습 및 특화 → 분산 컴퓨팅 → Model Serving → AI Swarm → Production 6개 band로 구성되고, "해결하려는 문제" 표도 Distillation부터 AI Swarm까지 9개 행만 있습니다. 본문 2~7절도 증류, 특화, 서빙, 병렬화, Agent 순서입니다. GPU·Roofline은 9절 기반 지식 표(`:866-868`)와 "가장 먼저 익혀야 할 것"(`:875`)에서만 언급됩니다.
 - 문제·부족한 점: 서문(`index.qmd`)은 "GPU 하드웨어에서 출발해 … 아래 계층에서 위 계층으로 쌓아 올리는 순서"라고 설명하는데, 0장 지도에는 책 분량의 큰 부분인 1장(GPU 아키텍처·Roofline), 2장(CUDA·Triton), 3장(Attention·GQA·MLA·RoPE·KV Cache), 5장(NVLink·InfiniBand·Ring All-Reduce·NCCL)에 해당하는 band나 절이 없습니다. 또 본문 절 순서가 책의 장 순서와 거의 반대라서, 독자가 0장을 읽은 순서대로 1장 이후를 기대하면 어긋납니다. 각 절 끝에 "→ N장에서 자세히" 같은 연결이 하나도 없어서 지도로서 장을 찾아가는 기능이 없습니다.
@@ -160,7 +176,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 본문 절 순서를 책 순서(서빙 → 통신·병렬화 → 증류 → 특화 → Agent)로 바꾸거나, 순서를 유지한다면 "0장은 목표에서 출발해 거꾸로 내려가며 소개하고, 본문은 아래에서 위로 쌓는다"는 의도를 1절에 명시합니다.
 - 확신도: 높음
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] 3D Parallelism 계산기가 가중치만 계산해 학습 메모리를 크게 과소평가하게 만듦
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] 3D Parallelism 계산기가 가중치만 계산해 학습 메모리를 크게 과소평가하게 만듦
 - 위치: `chapters/00-overview.qmd:658-683` (6.1 GPU 병렬화 구성 실험)
 - 현재 내용: `perGpu = (par_model * 2) / (par_tp * par_pp)`로 BF16 가중치만 계산하고, 기본값(70B, TP=4, PP=2)에서 "GPU당 가중치 메모리 17.50 GB, 80GB GPU 대비 21.9%"를 보여 줍니다. 한계는 작은 글씨 캡션(`:679`)으로만 적었습니다.
 - 문제·부족한 점: 6절은 "실제 대규모 학습"(`:615`)을 다루는 절인데, Mixed Precision Adam 학습은 가중치·Gradient·Optimizer State를 합해 약 16 Bytes/Param(6장 `06-data-parallelism.qmd:257`, `:3087`의 기준)이 필요합니다. 같은 70B·8 GPU 구성이면 GPU당 약 140GB로 80GB를 넘습니다. 계산기 결과만 보면 "8 GPU면 70B 학습이 여유 있게 들어간다"는 잘못된 직관이 생깁니다. 또 "DP를 늘려도 GPU당 메모리가 줄지 않는다"(`:681`)는 문장 바로 다음 6.3절에서 ZeRO·FSDP가 나오는데, 계산기에서 그 차이를 확인할 방법이 없습니다.
@@ -170,7 +186,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Activation이 빠져 있다는 점과, 6장·10장에서 Activation Memory를 다룬다는 안내를 캡션에 덧붙입니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] 8절 통합 파이프라인이 Distributed Training을 독립 단계로 그려 단계 간 관계를 왜곡함
+#### [반영함] [우선순위 상] [설명 부족] 8절 통합 파이프라인이 Distributed Training을 독립 단계로 그려 단계 간 관계를 왜곡함
 - 위치: `chapters/00-overview.qmd:837-855` (8. 이 모든 기술을 사용한다면?)
 - 현재 내용: 01 Foundation Model → 02 Knowledge Distillation(70B → 7B) → 03 Domain Specialization → 04 Distributed Training → 05 Evaluation → … 의 일직선 흐름입니다.
 - 문제·부족한 점: 분산 학습은 02(Teacher 추론과 Student 학습)와 03(특화 학습)을 수행하기 위한 수단이지, 특화가 끝난 뒤에 따로 수행하는 단계가 아닙니다. 지금 그림은 "특화 모델을 만든 다음 분산 학습을 한다"로 읽힙니다. 또 증류를 먼저 하고 특화하는 순서와, 70B를 먼저 특화한 뒤 특화 Teacher로 증류하는 순서는 실제로 갈리는 설계 선택인데 그 이유가 없습니다. 7B 모델 학습에 PP·EP가 필요한지도 설명이 없어서, "필요시 EP"가 어떤 경우인지 알 수 없습니다.
@@ -350,7 +366,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [상] [설명 부족] Decode의 Arithmetic Intensity 일반식과 임계 Batch Size 유도가 없음
+#### [반영함] [상] [설명 부족] Decode의 Arithmetic Intensity 일반식과 임계 Batch Size 유도가 없음
 - 위치: `chapters/01-gpu-roofline.qmd:1324-1391` (10.3 왜 Batching을 하면 빨라질까?), 관련 `:787-813` (7.2 GEMV)
 - 현재 내용: "연산량은 32배 증가하지만 가중치 전송량은 동일하게 유지될 수 있다. Arithmetic Intensity가 증가하는 것이다." 계산기 아래에서 "특정 시점 이후에는 사용자 한 명당 생성 속도가 감소하기 시작"한다고만 설명합니다.
 - 문제·부족한 점: "특정 시점"이 어디인지, 왜 거기인지를 본문에서 유도하지 않습니다. 7.2절의 GEMV I ≈ 1도 FP16 B=1이라는 특수한 경우인데 일반식으로 연결되지 않습니다. 독자는 계산기를 움직여 꺾이는 지점을 찾을 수는 있지만, 다른 GPU나 정밀도에서 그 지점을 직접 계산하지 못합니다. 이 챕터의 목표("정량적으로 판단하는 능력")에 가장 직결되는 식이 빠져 있습니다.
@@ -362,7 +378,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 7.2절 표 아래에 "GEMV의 I ≈ 2/b(FP16 1, INT8 2, INT4 4)"를 적어 두면 11.1절 양자화 논의와도 연결됩니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] Decode Roofline 계산에서 KV Cache 트래픽이 빠져 Batching 효과가 과장됨
+#### [반영함] [상] [빠진 주제] Decode Roofline 계산에서 KV Cache 트래픽이 빠져 Batching 효과가 과장됨
 - 위치: `chapters/01-gpu-roofline.qmd:1322`, `:1385-1389` (10.2~10.3 계산기 주석)
 - 현재 내용: 계산기 주석에서 "KV Cache, Attention ... 제외"라고 적고, 본문은 "실제 서빙에서는 요청 대기 시간과 KV Cache 메모리까지 고려해야 한다"로 끝납니다.
 - 문제·부족한 점: KV Cache는 단순한 "추가 비용"이 아니라 Batching의 효과를 근본적으로 제한하는 항입니다. 가중치는 Batch 안의 모든 Sequence가 공유하지만 KV Cache는 Sequence마다 따로 있어서, Batch를 늘리면 KV 읽기량도 B에 비례해 늘어납니다. 따라서 Decode Attention 부분의 I는 Batch와 무관하게 낮게 유지되고(GQA 그룹 크기 정도), 긴 Context·큰 Batch에서는 KV 읽기가 가중치 읽기보다 커집니다. 현재 계산기는 B ≥ 140이면 "Compute-bound"로 표시하는데, KV를 포함하면 실제로는 그 지점에 도달하지 못하는 경우가 흔합니다.
@@ -373,7 +389,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 3장 14.6절(Decode Attention 자체의 Arithmetic Intensity)과 4장(PagedAttention, KV Cache 관리)으로 Forward Reference를 둡니다.
 - 확신도: 높음
 
-#### [상] [챕터 간 연결] 가상 GPU 140 TFLOPS가 RTX 3090의 FP16 누산 수치여서 실습 결과·3장과 어긋남
+#### [반영함] [상] [챕터 간 연결] 가상 GPU 140 TFLOPS가 RTX 3090의 FP16 누산 수치여서 실습 결과·3장과 어긋남
 - 위치: `chapters/01-gpu-roofline.qmd:652-663` (5.3 연산 성능과 대역폭 비교), `:1697-1698` (실험 C의 `PEAK_TFLOPS = 140.0`), `:968` (8.3 Ridge Point)
 - 현재 내용: "RTX 3090과 비슷한 규모의 GPU를 단순화한 가상 사양"으로 FP32 35 TFLOPS, FP16 Tensor 140 TFLOPS, 1 TB/s를 제시합니다.
 - 문제·부족한 점: RTX 3090(GA102)의 FP16 Tensor Core Dense 성능 약 142 TFLOPS는 FP16 누산 기준이고, FP32 누산이면 약 71 TFLOPS입니다(GeForce 제품은 FP32 누산 처리량이 절반). PyTorch의 FP16·BF16 `torch.mm`은 FP32로 누산하므로, 독자가 RTX 3090에서 12.4절·12.5절 실습을 하면 측정값이 140의 50% 안팎에서 멈추고 "내 커널이 비효율적"이라고 잘못 해석하게 됩니다. 3장 14.4절(`chapters/03-transformer.qmd:2320`)은 이 차이를 명시하고 Ridge Point 75.9를 제시하므로, 같은 GPU를 기준으로 1장은 140, 3장은 151.7 또는 75.9를 말하는 셈입니다. 또 4장은 A100(312 TFLOPS, 2.039 TB/s), 5장은 1000 TFLOPS/3 TB/s, 8장은 989 TFLOPS를 쓰는데, 1장에 "이후 장은 실제 GPU 수치를 쓴다"는 안내가 없습니다.
@@ -383,7 +399,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 5.3절 또는 8.3절에 "3장은 RTX 3090 실제 수치, 4장은 A100, 8장·10장은 H100 수치를 사용한다"는 안내를 넣습니다.
 - 확신도: 높음 (GA102 백서 Appendix A 기준)
 
-#### [상] [빠진 주제] 실제 GPU 사양, 스펙 시트 읽는 법, 세대별 Ridge Point 추세가 없음
+#### [반영함] [상] [빠진 주제] 실제 GPU 사양, 스펙 시트 읽는 법, 세대별 Ridge Point 추세가 없음
 - 위치: `chapters/01-gpu-roofline.qmd:650-669` (5.3), `:958-974` (8.3 Ridge Point)
 - 현재 내용: 가상 GPU 한 종류만 사용하고 "실제 제품의 공식 사양이나 측정 결과는 아니다"라고만 밝힙니다.
 - 문제·부족한 점: 2026년 말 기준 독자가 실제로 다루는 GPU는 A100·H100·H200·B200·B300·MI300X 계열입니다. 이 GPU들의 Ridge Point가 얼마인지, 세대가 바뀔 때 연산 성능이 대역폭보다 빨리 늘어 Ridge Point가 올라간다는 추세(Memory Wall)를 모르면, "왜 최신 GPU에서도 Decode가 Memory-bound인가", "왜 HBM 용량·대역폭이 마케팅 핵심 수치인가"에 답하지 못합니다. 또 스펙 시트의 함정(2:4 Sparsity를 적용한 수치가 Dense의 2배로 표기됨, Boost Clock 기준, GeForce의 FP16 누산 수치)을 설명하지 않아 독자가 스펙 시트 숫자를 그대로 P_peak에 넣을 위험이 있습니다.
@@ -396,7 +412,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 스펙 시트 읽기 체크리스트: Dense인지 Sparse인지, 누산 정밀도, Boost Clock 기준인지, 실제 GEMM이 달성하는 비율(보통 Peak의 70~85%)을 함께 적습니다.
 - 확신도: 중간 (A100·H100·H200 수치는 높음, B200·MI300X 수치는 중간)
 
-#### [상] [설명 부족] Tiling의 I_tile을 Ridge Point와 비교하지 않아 "Tiling으로 해결된다"는 인상만 남음
+#### [반영함] [상] [설명 부족] Tiling의 I_tile을 Ridge Point와 비교하지 않아 "Tiling으로 해결된다"는 인상만 남음
 - 위치: `chapters/01-gpu-roofline.qmd:1176-1233` (9.3 Tiling은 얼마나 효과적인가?), 시뮬레이터 `:1196-1215`
 - 현재 내용: I_tile = T/b를 유도하고, 시뮬레이터에서 "Naive 입력 접근 대비 T× 감소"를 보여 줍니다.
 - 문제·부족한 점: 두 가지가 빠졌습니다.
@@ -409,7 +425,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - "16×16 Tile 하나당 Thread는 2개 원소를 읽고 2T FLOP을 수행한다" 같은 Thread 관점 해석과, Shared Memory 대역폭이 다음 병목이 되어 Register Tiling이 필요해진다는 문장을 덧붙입니다.
 - 확신도: 높음
 
-#### [상] [사실 오류] 실험 C의 가중치가 최신 GPU의 L2에 들어가 측정값이 Roofline을 넘을 수 있음
+#### [반영함] [상] [사실 오류] 실험 C의 가중치가 최신 GPU의 L2에 들어가 측정값이 Roofline을 넘을 수 있음
 - 위치: `chapters/01-gpu-roofline.qmd:1700-1741` (12.5 실험 C), `:1709-1726` (benchmark 함수)
 - 현재 내용: `K = N = 4096`, FP16 가중치를 한 번 만들고 같은 연산을 100회 반복해 평균을 냅니다. 본문은 "x축은 최소 데이터 이동량으로 계산한 Ideal Arithmetic Intensity"라고만 주의를 줍니다.
 - 문제·부족한 점: 가중치는 4096×4096×2 B = 32 MiB입니다. L2가 40 MB(A100), 50 MB(H100), 72 MB(RTX 4090), 100 MB 이상(B200 계열)인 GPU에서는 반복 실행 중 가중치가 L2에 남아 있어, 작은 Batch에서 측정 TFLOPS가 DRAM Roofline(BW × I) 위로 찍힐 수 있습니다. 독자는 "Roofline을 넘었다"는 결과를 설명하지 못하게 됩니다. RTX 3090(L2 6 MB)에서는 문제가 덜하지만, 책이 다루는 데이터센터 GPU에서는 재현됩니다.
@@ -570,7 +586,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [상] [설명 부족] Block Tile의 Arithmetic Intensity가 Ridge Point보다 낮다는 모순을 설명하지 않음
+#### [반영함] [상] [설명 부족] Block Tile의 Arithmetic Intensity가 Ridge Point보다 낮다는 모순을 설명하지 않음
 
 - 위치: `chapters/02-cuda-triton.qmd:945-969` (7.2 일반적인 Block Tile의 연산 집약도), `chapters/02-cuda-triton.qmd:1789-1841` (12.3 L2 Cache를 고려한 Program Scheduling)
 - 현재 내용: $I_{\text{tile}}=2B_MB_N/(b(B_M+B_N))$를 유도하고 "입력 데이터의 재사용률은 주로 $B_M,B_N$에 의해 결정된다"고 마무리합니다. 7.4절 계산기는 BM=BN=64, FP16에서 32 FLOP/B를 표시합니다.
@@ -578,7 +594,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 7.2절 끝에 다음 계산을 추가합니다. (1) 4096³ FP16 GEMM의 이상적 Intensity $2\cdot4096^3/(2\cdot3\cdot4096^2)\approx1365$ FLOP/B, (2) 128×128 Tile의 Tile Intensity 64 FLOP/B, (3) 두 값의 차이를 L2 재사용이 메운다는 설명. "Hierarchical Roofline"(DRAM·L2·Shared Memory 대역폭별로 지붕이 따로 있다는 모델)을 한 문단으로 소개하고, 12.3절에서 "7.2절에서 남긴 질문의 답"이라고 되짚으면 두 절이 이어집니다. Chapter 1의 $T/b$ 식이 특수한 경우라는 한 줄도 넣습니다.
 - 확신도: 높음
 
-#### [상] [설명 부족] Decode(M=1) GEMM이 GEMV가 되는 이유와 Split-K가 빠짐
+#### [반영함] [상] [설명 부족] Decode(M=1) GEMM이 GEMV가 되는 이유와 Split-K가 빠짐
 
 - 위치: `chapters/02-cuda-triton.qmd:2039-2048` (14.1 Decode·Prefill Shape 표), `chapters/02-cuda-triton.qmd:2326-2367` (16.1 성능 비교 실험)
 - 현재 내용: "Single Decode에 적합한 Tile과 대형 GEMM에 적합한 Tile은 다를 수밖에 없다"고만 씁니다. 16.1절 벤치마크는 M=1부터 4096까지 TFLOPS만 출력합니다.
@@ -586,7 +602,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 14.1절 표에 "Intensity(FP16)"와 "병목" 열을 추가합니다(M=1: 약 1, M=32: 약 32, M=2048: 약 1000, Memory/Memory/Compute). Split-K의 원리(K를 S조각으로 나눠 Block 수를 S배 늘리고 마지막에 부분합을 더함)와 비용(부분합 쓰기·Reduction)을 한 소절로 추가합니다. 16.1절 코드는 `bytes = 2*(M*K + K*N + M*N)`로 GB/s도 출력하게 바꾸고, "작은 M은 GB/s로, 큰 M은 TFLOPS로 해석한다"는 해석 가이드를 붙입니다. Chapter 7의 "Batch Size가 작으면 GEMM은 GEMV에 가까워진다"(`07-tensor-parallelism.qmd:2138`)와 연결합니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] Wave Quantization과 Tail Effect가 없음
+#### [반영함] [상] [빠진 주제] Wave Quantization과 Tail Effect가 없음
 
 - 위치: `chapters/02-cuda-triton.qmd:428-472` (4.1 Thread와 CUDA Core 대응), `chapters/02-cuda-triton.qmd:1053-1057` (7.4 Tile Size의 Trade-off), `chapters/02-cuda-triton.qmd:2412` (16.3 "SM별 작업량 불균형")
 - 현재 내용: Block이 SM에 배치된다는 그림과 "입력 행렬이 작으면 충분한 Block을 생성하지 못해 GPU의 일부 SM이 놀 수도 있다"는 문장만 있습니다. Chapter 1에도 "Wave"라는 개념은 없습니다.
@@ -594,7 +610,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 4.1절 뒤에 Wave 정의와 다음 계산 예시를 넣습니다. RTX 3090(82 SM), SM당 1 Block 상주 가정에서 4096×4096 출력을 128×128 Tile로 나누면 1,024 Block → 12.49 Wave → 13 Wave가 필요하고 마지막 Wave는 40/82만 사용하므로 효율은 약 96%입니다. M=2048이면 512 Block → 6.24 Wave → 7 Wave로 효율 약 89%입니다. 7.4절 계산기에 M·N·SM 수 입력을 추가해 Block 수, Wave 수, 마지막 Wave 활용률을 보여 주는 시뮬레이터를 권합니다. Persistent Kernel(SM 수만큼만 Block을 띄우고 Tile을 순회)과 Stream-K를 해결책으로 이름과 한 줄 원리를 함께 소개합니다.
 - 확신도: 높음
 
-#### [상] [사실 오류·오래된 정보 의심] Auto-tuning 시뮬레이터의 가상 측정값이 Roofline 하한을 위반함
+#### [반영함] [상] [사실 오류·오래된 정보 의심] Auto-tuning 시뮬레이터의 가상 측정값이 Roofline 하한을 위반함
 
 - 위치: `chapters/02-cuda-triton.qmd:2058-2091` (14.2 Auto-tuning 동작 시뮬레이션, 측정값 2077-2081줄)
 - 현재 내용: "설명용 가상 Benchmark 데이터"라고 밝히고 M=1에 15~24 μs, M=2048에 41~95 μs를 표시합니다. 14.1절 표에 따르면 N=K=4096입니다.
@@ -602,7 +618,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: Chapter 1의 가상 GPU(140 TFLOPS, 1 TB/s)로 Roofline 하한을 계산한 뒤 Config별 효율(예: 40~85%)을 곱해 시간을 만듭니다. 그러면 M=1은 약 40~80 μs, M=2048은 약 0.6~1.2 ms 범위가 됩니다. 단위를 상대 시간(가장 빠른 Config 대비 배수)으로 바꾸는 방법도 있습니다. 시뮬레이터 카드에 "Roofline 하한"과 "하한 대비 효율"을 같이 보여 주면 14.1절과 Chapter 1이 연결됩니다.
 - 확신도: 높음 (산술 계산)
 
-#### [상] [빠진 주제] Hopper·Blackwell 프로그래밍 모델(WGMMA, TMA, Warp Specialization, TMEM)이 이름만 나옴
+#### [반영함] [상] [빠진 주제] Hopper·Blackwell 프로그래밍 모델(WGMMA, TMA, Warp Specialization, TMEM)이 이름만 나옴
 
 - 위치: `chapters/02-cuda-triton.qmd:1231-1247` (8.5 GPU 세대별 Tensor Core 프로그래밍 방식), `chapters/02-cuda-triton.qmd:1341-1345` (9.3 Double Buffering), `chapters/02-cuda-triton.qmd:2715-2717` (FlashAttention-3 참고 문헌)
 - 현재 내용: 표에 WGMMA("Warp Group 단위 행렬 연산"), TMA("하드웨어 기반 Tensor 데이터 이동"), `tcgen05`("새로운 Tensor Core 명령어 및 Tensor Memory 활용")를 한 줄씩 나열합니다. Warp Specialization은 참고 문헌 설명에만 나옵니다.
@@ -782,14 +798,14 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] Roofline 계산이 BF16 가정과 맞지 않는 142 TFLOPS를 사용함
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] Roofline 계산이 BF16 가정과 맞지 않는 142 TFLOPS를 사용함
 - 위치: `chapters/03-transformer.qmd:2307-2330` (14.4 RTX 3090에서 Roofline 분석), `:2344` (LLM GEMM Roofline Simulator), `:2455` (LLM Decode Throughput Estimator)
 - 현재 내용: 표와 Ridge Point를 "FP16 Dense Tensor Core Peak 142 TFLOPS", "151.7 FLOP/Byte"로 두고, 2320줄에서 "PyTorch의 FP16·BF16 GEMM처럼 FP32로 누산하면 … 71 TFLOPS이고, Ridge Point도 약 75.9 FLOP/Byte"라고 덧붙입니다. 그러나 두 시뮬레이터는 `peak = 142e12`를 그대로 씁니다.
 - 문제·부족한 점: 이 챕터는 KV Cache, MLA, Decode 분석을 모두 BF16으로 가정합니다. GA102 백서 기준으로 RTX 3090의 BF16 Tensor Core는 FP32 누산만 지원하므로 Dense 성능이 71 TFLOPS이고, BF16에는 142 TFLOPS가 적용되지 않습니다. PyTorch의 FP16 GEMM도 기본적으로 FP32 누산이므로, 학습자가 16장 실습에서 측정할 수 있는 상한은 71 TFLOPS입니다. 지금 시뮬레이터는 Compute 상한을 2배로 잡고, Prefill/Decode의 경계가 되는 Ridge Point도 2배로 잡습니다. 그래서 "M이 몇일 때 Compute-bound로 넘어가는가"라는 핵심 결론(M≈152 대 M≈76)이 실제와 2배 차이 납니다.
 - 보강 제안: 기본값을 "BF16(FP32 누산) 71 TFLOPS, Ridge Point 75.9"로 바꾸고, 142 TFLOPS는 "FP16 입력·FP16 누산을 명시적으로 쓰는 Kernel의 상한"이라는 보조 정보로 내립니다. 두 시뮬레이터에 "누산 정밀도" 또는 "GPU" 선택지를 추가하면 차이를 직접 볼 수 있습니다(아래 GPU 비교 항목과 함께 구현).
 - 확신도: 높음
 
-#### [우선순위 상] [예시·그림·시뮬레이터·실습 보강] 16.1 벤치마크 모델이 너무 작아 Decode의 Memory-bound 특성을 재현할 수 없음
+#### [반영함] [우선순위 상] [예시·그림·시뮬레이터·실습 보강] 16.1 벤치마크 모델이 너무 작아 Decode의 Memory-bound 특성을 재현할 수 없음
 - 위치: `chapters/03-transformer.qmd:2520-2528` (Config), `:2802-2861` (16.1 Prefill과 Decode Latency 측정)
 - 현재 내용: `dim=512, layers=6, heads=8, kv_heads=2, intermediate_dim=1536, vocab_size=4096` 모델을 FP16으로 올려 S별 Prefill·Decode Latency를 측정합니다.
 - 문제·부족한 점: 이 모델의 Weight는 약 20M Parameter(FP16 약 40 MB)라서 936 GB/s에서 읽는 데 약 0.04 ms밖에 걸리지 않습니다. 반면 Layer당 Kernel이 15~20개(RMSNorm, Projection, RoPE의 여러 Elementwise, `torch.cat`, `repeat_interleave`, SDPA 등)이므로 Decode 한 Step에 100개 이상의 Kernel Launch와 Python Overhead가 발생해 수백 μs~1 ms 이상이 됩니다. 결과적으로 Decode Latency는 S와 거의 무관하게 일정하게 나오고, 짧은 S의 Prefill도 Launch-bound가 됩니다. 학습자는 14장의 "Decode는 Weight 대역폭에 묶인다"를 확인하려다 전혀 다른 병목(Launch Overhead)을 보게 됩니다.
@@ -799,7 +815,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 작은 모델에서는 Launch Overhead가 지배한다는 사실을 별도 실험으로 보여 주고, `torch.compile(mode="reduce-overhead")` 또는 CUDA Graph로 줄어드는 것을 확인하게 하면 Chapter 4의 CUDA Graph로 자연스럽게 이어집니다.
 - 확신도: 높음
 
-#### [우선순위 상] [빠진 주제] 2025~2026년 주류 Attention 변형이 책 전체에서 다루어지지 않음
+#### [반영함] [우선순위 상] [빠진 주제] 2025~2026년 주류 Attention 변형이 책 전체에서 다루어지지 않음
 - 위치: `chapters/03-transformer.qmd:2233` (13.4 끝), 관련 절: `:1653` (10.6 KV Cache 구현의 문제점), `:493` (5. MHA, MQA, GQA)
 - 현재 내용: "Sparse Attention, Sliding Window, Linear Attention 등의 연구가 활발한 이유"라고 한 줄로만 언급합니다. 다른 챕터를 검색해도 이 주제를 다루는 곳이 없습니다.
 - 문제·부족한 점: 2026년 말 기준으로 이 기법들은 "연구 주제"가 아니라 공개 모델의 기본 구성입니다. KV Cache 공식 `2LBH_kv S d_h b`와 Attention FLOPs `4BS²D`를 직접 바꾸는 구조 변화라서 이 챕터의 분석 틀에 바로 들어갈 수 있는데 빠져 있습니다.
@@ -810,7 +826,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Sparse Attention: DeepSeek-V3.2의 DSA(가벼운 Indexer로 Top-k Token만 선택)를 MLA 위에 얹은 사례로 7장과 연결합니다.
 - 확신도: 높음 (Kimi Linear의 세부 구성은 중간)
 
-#### [우선순위 상] [설명 부족] MLA의 Absorption 이후 연산 형태와 Trade-off, RoPE Key 공유가 설명되지 않음
+#### [반영함] [우선순위 상] [설명 부족] MLA의 Absorption 이후 연산 형태와 Trade-off, RoPE Key 공유가 설명되지 않음
 - 위치: `chapters/03-transformer.qmd:963-1013` (7.3), `:1031-1047` (7.4 Decoupled RoPE), `:1099-1101` (7.5 끝), `:2394-2421` (14.6)
 - 현재 내용: Absorption을 1개 Head의 수식으로만 보여 주고, "Latent Attention의 연산 차원이 커질 수 있으므로 FLOPs와 Memory Bandwidth 사이의 새로운 Trade-off가 발생한다"로 끝납니다. Decoupled RoPE에서는 "RoPE 부분은 별도의 작은 Key Vector를 Cache한다"라고만 씁니다.
 - 문제·부족한 점:
@@ -821,7 +837,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 7.4절에 "`k^R`은 `W^{KR}h_t`로 만든 Head 공통 Vector이고, `q^R`은 Head마다 따로 있다"는 문장과 Shape 표(`q^C: [H, 128]`, `q^R: [H, 64]`, `c^KV: [512]`, `k^R: [64]`)를 추가합니다. 7.5절 뒤에 "Absorption 후 MLA = 576차원 MQA" 그림과 FLOPs 비교를 넣고, 14.6절 표에 MLA 행(약 242 FLOP/B)과 계산 과정을 추가합니다. 10.4절 KV Cache 공식 옆에 MLA 버전 `M = L·B·S·(d_c+d_R)·b`도 함께 둡니다.
 - 확신도: 높음 (Prefill/Decode 구현 분리는 중간~높음)
 
-#### [우선순위 상] [설명 부족] Decode Attention의 Arithmetic Intensity가 Batch와 무관하다는 점이 명시되지 않음
+#### [반영함] [우선순위 상] [설명 부족] Decode Attention의 Arithmetic Intensity가 Batch와 무관하다는 점이 명시되지 않음
 - 위치: `chapters/03-transformer.qmd:2378-2392` (14.5), `:2394-2421` (14.6)
 - 현재 내용: 14.5절은 `AI_decode ≈ 2B/b`로 Batching의 효과를 설명하고 "Batch가 증가하면 KV Cache의 읽기 비용도 증가하므로 무한히 효율이 좋아지는 것은 아니다"라고 씁니다. 14.6절은 `2H_q/(bH_kv)`를 유도합니다.
 - 문제·부족한 점: 14.6절 식에서 B가 약분되어 사라진다는 사실, 즉 "요청마다 KV Cache가 따로 있으므로 Batching으로 KV 읽기를 재사용할 수 없다"는 결론을 말하지 않습니다. 이 사실은 Long Context Serving에서 Weight GEMM은 Batch로 Compute-bound에 가까워져도 Attention은 계속 Memory-bound로 남는 이유이고, GQA·MLA·KV Quantization이 중요한 이유입니다. 또 `2B/b`는 B ≪ K, N일 때의 근사인데 그 조건이 적혀 있지 않습니다.
@@ -984,7 +1000,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [설명 부족] Speculative Decoding의 검증 비용이 왜 Target 1 step과 비슷한지 설명이 없음
+#### [반영함] [우선순위 상] [설명 부족] Speculative Decoding의 검증 비용이 왜 Target 1 step과 비슷한지 설명이 없음
 
 - 위치: `chapters/04-model-serving.qmd:1277-1317` (8.5 예상 Speedup 계산, Speculative Decoding Simulator)
 - 현재 내용: Speedup 식 $E[N]T_t/(kT_d+T_v(k))$를 제시하고, 시뮬레이터 기본값으로 "전체 Verification 비용 120%"를 둡니다. 마지막에 "GPU가 이미 큰 Batch로 Compute-bound 상태라면 이점이 작아질 수 있다"고만 씁니다.
@@ -994,7 +1010,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 시뮬레이터에 "현재 Batch Size" 입력을 추가하고, 검증 비용을 고정 슬라이더 대신 위 식으로 계산하게 바꾸면 "큰 Batch에서는 이득이 줄어든다"는 결론을 직접 확인할 수 있습니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] Lossless 증명과 채택률 α의 정의가 빠져 있음
+#### [반영함] [우선순위 상] [설명 부족] Lossless 증명과 채택률 α의 정의가 빠져 있음
 
 - 위치: `chapters/04-model-serving.qmd:1214-1242` (8.3 Lossless Speculative Sampling의 수학), `1279` (8.5의 $\alpha$)
 - 현재 내용: 채택 확률 $a(x)$와 보정 분포 $r(x)$를 제시한 뒤 "이 과정을 따르면 최종 출력 분포는 원래 Target Model의 분포와 일치한다"고 결론만 씁니다. 8.5절에서는 "각 후보의 조건부 채택 확률을 단순화하여 $\alpha$"라고 정의합니다.
@@ -1005,7 +1021,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Greedy Decoding(temperature 0)에서는 채택 조건이 "Draft 토큰이 Target의 argmax와 같은가"로 단순해진다는 점도 한 줄 추가하면 좋습니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] 4.3절 수치의 가정이 드러나 있지 않고, 메모리 용량 한계가 빠져 있음
+#### [반영함] [우선순위 상] [설명 부족] 4.3절 수치의 가정이 드러나 있지 않고, 메모리 용량 한계가 빠져 있음
 
 - 위치: `chapters/04-model-serving.qmd:687-723` (4.3 Batch Size와 Throughput의 관계)
 - 현재 내용: "가중치 로딩 시간 7ms, 요청당 KV 읽기 시간 0.15ms라고 단순화하자"로 시작하고, Batch 1~256 그래프를 그립니다.
@@ -1016,7 +1032,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 두 상수의 유도식을 각각 한 줄로 추가하고, 그래프에 "A100 80GB KV 용량 한계" 세로선을 그립니다. 점근선 값과 그 의미도 한 문장으로 씁니다. 2.4절 시뮬레이터에도 같은 용량 검사를 넣습니다(아래 시뮬레이터 항목 참고).
 - 확신도: 높음
 
-#### [우선순위 상] [예시·그림·시뮬레이터·실습 보강] Flattened Batch 예시와 `prepare_inputs`에 Decode 토큰과 Context 길이가 빠져 있음
+#### [반영함] [우선순위 상] [예시·그림·시뮬레이터·실습 보강] Flattened Batch 예시와 `prepare_inputs`에 Decode 토큰과 Context 길이가 빠져 있음
 
 - 위치: `chapters/04-model-serving.qmd:725-765` (4.4 Ragged Batch와 Flattening), `1917-1955` (13.5 Model Runner의 입력 구성)
 - 현재 내용: 4.4절은 세 요청 모두 위치 0부터 시작하는 Prefill 예시만 보여 주고 "이 구조가 서로 다른 길이의 Prefill과 Decode를 동일한 forward pass에 포함할 수 있게 해준다"고 결론짓습니다. 13.5절 `prepare_inputs`는 `input_ids`, `positions`, `slot_mapping`, `cu_seqlens`, `block_tables`만 만들고, 본문은 "Attention Kernel은 `block_tables`와 `cu_seqlens` 등을 이용하여 요청별 Context를 구분한다"고 씁니다.
@@ -1028,7 +1044,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 13.5절 코드에 `seq_lens.append(end)`를 추가하고 반환 dict에 넣습니다. 본문 설명도 "Query 경계는 `cu_seqlens`, Context 길이는 `seq_lens`, 위치는 `block_tables`로 찾는다"로 바꿉니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] Token Budget의 크기를 무엇으로 정하는지, 혼합 배치가 왜 이득인지 Roofline으로 설명하지 않음
+#### [반영함] [우선순위 상] [설명 부족] Token Budget의 크기를 무엇으로 정하는지, 혼합 배치가 왜 이득인지 Roofline으로 설명하지 않음
 
 - 위치: `chapters/04-model-serving.qmd:807-884` (5.2 Chunked Prefill의 수학적 원리, 5.3 Token Budget)
 - 현재 내용: "Token Budget이 작으면 Decode latency를 보호하기 쉽지만 Prefill이 오래 걸린다. 반대로 크게 설정하면 Prefill 효율이 높아질 수 있지만 Decode의 지연이 증가한다"고 정성적으로만 씁니다.
@@ -1039,7 +1055,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 5.3절에 "iteration 시간 ≈ max(가중치 읽기 시간, $2PN/P_{\text{peak}}$) + Attention 비용" 식을 넣고, Token Budget 시뮬레이터에 각 iteration의 예상 시간(= 기존 사용자의 ITL)과 긴 요청의 TTFT를 함께 출력하게 합니다. 이렇게 하면 "Budget을 512 → 8192로 바꿀 때 ITL과 TTFT가 어떻게 교환되는가"를 직접 볼 수 있고, 14.4절의 Chunked Prefill 실험과도 연결됩니다.
 - 확신도: 높음
 
-#### [우선순위 상] [빠진 주제] Prefix Cache Block의 수명, Reference Count, Eviction, Copy-on-Write 설명이 없음
+#### [반영함] [우선순위 상] [빠진 주제] Prefix Cache Block의 수명, Reference Count, Eviction, Copy-on-Write 설명이 없음
 
 - 위치: `chapters/04-model-serving.qmd:98` (1.2 생명주기의 "Finished / KV Cache 해제"), `949-984` (6.3 vLLM의 Block Hash 방식), `1447` (10.2 "공유 Block이나 Copy-on-Write가 없다고 가정"), `1801` (13.2 "Reference Counting, Copy-on-Write는 지원하지 않는다")
 - 현재 내용: 6.3절은 Block Hash 계산만 설명합니다. Copy-on-Write와 Reference Counting은 10.2절과 13.2절에서 "지원하지 않는다", "없다고 가정한다"는 형태로만 등장합니다.
@@ -1248,7 +1264,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [상] [챕터 간 연결] All-Gather·Reduce-Scatter·All-to-All·Broadcast의 비용식(α 항 포함)이 없음
+#### [반영함] [상] [챕터 간 연결] All-Gather·Reduce-Scatter·All-to-All·Broadcast의 비용식(α 항 포함)이 없음
 
 - 위치: `chapters/05-distributed.qmd:667-798` (5.4~5.7절), `:1030-1060` (7.5절 Ring All-Reduce의 통신량 유도), `:2147-2175` (14.1절 Collective별 통신량 계산기)
 - 현재 내용: 7.5절은 All-Reduce에 대해서만 $T_{\text{ring}}=2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{B}$를 유도합니다. All-Gather와 Reduce-Scatter의 $(N-1)/N$ 계수는 14.1절 계산기의 JavaScript 코드와 14.3절 busbw 표에만 간접적으로 나옵니다. All-to-All은 비용식이 전혀 없습니다.
@@ -1262,7 +1278,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   이 표를 6·7·9장이 그대로 참조하도록 절 번호를 고정하면, 각 장의 "Chapter 5에서 배운" 인용이 실제 본문을 가리키게 됩니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] In-network Reduction(NVLS, SHARP/CollNet)이 이름만 나오고 설명이 없음
+#### [반영함] [상] [빠진 주제] In-network Reduction(NVLS, SHARP/CollNet)이 이름만 나오고 설명이 없음
 
 - 위치: `chapters/05-distributed.qmd:1390` (9.6절 Algorithm 표의 "NVLS, CollNet"), `:1403`, `:1431` (9.7절 "NVSwitch의 Reduction 기능")
 - 현재 내용: "현대 NCCL에는 Ring과 Tree 외에도 NVLink 기반의 In-network Reduction 및 다양한 하드웨어 특화 경로가 존재한다"는 한 문장뿐입니다.
@@ -1275,7 +1291,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 8.2절 Ring vs Tree 시뮬레이터에 "NVLS(이상적)" 선택지를 추가하는 방안도 좋습니다.
 - 확신도: 높음 (NVLS의 존재와 Hopper 이상 지원), 중간 (NVLS의 정확한 송신량 계수)
 
-#### [상] [설명 부족] Ring 시간식의 $B$가 무엇인지 정의되지 않았고, Ring은 가장 느린 링크에 묶인다는 핵심이 빠짐
+#### [반영함] [상] [설명 부족] Ring 시간식의 $B$가 무엇인지 정의되지 않았고, Ring은 가장 느린 링크에 묶인다는 핵심이 빠짐
 
 - 위치: `chapters/05-distributed.qmd:835-841` (6.1절 $\beta=1/B$), `:1048-1052` (7.5절), `:1227-1254` (8.5절 Hierarchical All-Reduce)
 - 현재 내용: $B$를 "대역폭"이라고만 정의합니다. 7.5절은 Full-duplex 가정만 덧붙입니다.
@@ -1292,7 +1308,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 그림의 ①②③ 표시가 각각 Reduce, 서버 간 All-Reduce, Broadcast라는 범례가 본문에 없으므로 함께 적습니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] 서버 간 네트워크 Topology(Fat-tree, Rail-optimized, Bisection Bandwidth)와 RoCE 운용 조건이 빠짐
+#### [반영함] [상] [빠진 주제] 서버 간 네트워크 Topology(Fat-tree, Rail-optimized, Bisection Bandwidth)와 RoCE 운용 조건이 빠짐
 
 - 위치: `chapters/05-distributed.qmd:356-483` (Part 3), `:450` (3.4절 "적절하게 설계된 RoCE 네트워크"), `:1254` (8.5절 "서버당 여러 NIC를 병렬로 활용")
 - 현재 내용: Part 3는 InfiniBand 세대별 Port 속도와 RDMA 개념만 다룹니다. 3.4절은 "적절하게 설계된 RoCE"라고만 쓰고 무엇이 "적절한 설계"인지 설명하지 않습니다.
@@ -1499,7 +1515,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [설명 부족] DP 통신이 숨겨지는 조건(GPU당 Token 수 하한)을 유도하지 않음
+#### [반영함] [우선순위 상] [설명 부족] DP 통신이 숨겨지는 조건(GPU당 Token 수 하한)을 유도하지 않음
 - 위치: `chapters/06-data-parallelism.qmd:586-598` (7. Communication-Computation Overlap), `:2429` (32. Strong Scaling과 Weak Scaling)
 - 현재 내용: Overlap을 $T=\max(T_{\text{compute}},T_{\text{comm}})$ 같은 일반식으로만 설명합니다. Strong Scaling에서는 "어느 순간 통신이 지배적이 된다"라고만 서술합니다.
 - 문제·부족한 점: 19절에서 통신량($2\frac{N-1}{N}M$)을, 1.3절에서 연산량($6PT$)을 구해 놓고도 두 값을 연결하지 않습니다. 그래서 독자는 "GPU당 Batch가 얼마 이상이어야 통신이 숨겨지는가"를 계산할 수 없습니다. 이 챕터에서 가장 실용적인 결론을 빠뜨린 셈입니다.
@@ -1511,7 +1527,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 시뮬레이터 아이디어: 입력은 GPU Peak, MFU, 연결 Bandwidth, GPU당 Token 수로 두고, 출력은 Compute 시간, 통신 시간, 노출 통신 비율로 합니다.
 - 확신도: 높음
 
-#### [우선순위 상] [빠진 주제] Critical Batch Size와 대규모 Batch 학습: DP 확장의 근본 한계
+#### [반영함] [우선순위 상] [빠진 주제] Critical Batch Size와 대규모 Batch 학습: DP 확장의 근본 한계
 - 위치: `chapters/06-data-parallelism.qmd:2394-2431` (32. Weak Scaling), `:623-644` (8.1 Global Batch Size 공식)
 - 현재 내용: "Weak Scaling에서는 Global Batch Size가 증가하기 때문에 모델의 수렴 특성까지 함께 평가해야 한다"라는 한 문장만 있습니다.
 - 문제·부족한 점: $B_{\text{global}}=N_{\text{DP}}B_{\text{micro}}K$에서 DP 차수를 늘리면 Global Batch가 커집니다. 그런데 Global Batch가 Critical Batch Size를 넘으면 Token당 학습 효율이 떨어집니다. 이 사실이 "DP만으로 GPU 수천 개를 쓸 수 없는 이유"이자 TP·PP가 필요한 두 번째 이유(메모리 외의 이유)인데, 챕터에 빠져 있습니다. 40절의 결론("왜 DP, TP, PP를 함께 조합하는지")도 메모리 측면만 근거로 듭니다.
@@ -1521,7 +1537,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 위의 "GPU당 Token 하한" 결과와 연결합니다. GPU 1,024개를 Node 간 DP로만 쓰면 Global Batch가 약 8M Token 이상이어야 통신이 숨겨집니다. 이는 실제 LLM 사전학습의 Batch 규모(수 M~16M Token)에 근접하므로 DP 확장이 막힌다는 결론으로 이어집니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] Layer당 전체 Activation Memory 공식이 없음
+#### [반영함] [우선순위 상] [설명 부족] Layer당 전체 Activation Memory 공식이 없음
 - 위치: `chapters/06-data-parallelism.qmd:1471-1526` (22.1 Transformer Activation Shape와 계산기)
 - 현재 내용: Hidden $BSH\times b$, Naive Score $BAS^2\times b$처럼 개별 Tensor의 크기만 계산합니다. 계산기 설명에도 "실제 전체 Activation Memory 예측값은 아니다"라고 적혀 있습니다.
 - 문제·부족한 점: 22절의 $M_{\text{peak}}$ 식과 40절의 70B 설계에서 Activation이 핵심 변수인데, 독자는 이 값을 추정할 방법이 없습니다. 다른 챕터(Chapter 7, 10)에도 이 공식이 없습니다. Chapter 10의 4.3절도 단일 Tensor만 다룹니다.
@@ -1532,7 +1548,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 22.1절 계산기에 "Layer당 전체 Activation 추정" 카드를 추가하고, 14절 메모리 계산기의 "Activation 및 기타" 입력에 이 추정값을 쓸 수 있도록 연결합니다.
 - 확신도: 높음(공식), 중간(현대 아키텍처의 계수)
 
-#### [우선순위 상] [설명 부족] √L Checkpointing 모델과 Block 단위 Checkpoint 코드가 서로 모순되어 보임
+#### [반영함] [우선순위 상] [설명 부족] √L Checkpointing 모델과 Block 단위 Checkpoint 코드가 서로 모순되어 보임
 - 위치: `chapters/06-data-parallelism.qmd:1560-1616` (23.1), `:1636-1655` (23.3), `:1862-1868` (model.py)
 - 현재 내용: Checkpoint 하나의 크기를 Layer Activation $A$와 같다고 두고 $M\approx A(L/k+k)$를 세웁니다. 그 결과 최적점은 $k=\sqrt L$입니다. 그런데 23.3절과 `model.py`는 모든 Block마다 `checkpoint()`를 호출합니다.
 - 문제·부족한 점: 본문의 모델에서 $k=1$(모든 Layer를 Checkpoint)은 $A(L+1)$이 되어 Checkpointing을 하지 않을 때보다 나쁩니다. 시뮬레이터에서도 $k=1$이 최악입니다. 그런데 실제 코드는 바로 그 방식을 씁니다. 실제로는 저장하는 Block 입력($2sbh$ Bytes)이 Block 내부 Activation(약 $34sbh$ Bytes)보다 훨씬 작기 때문에 Block 단위 Checkpoint가 효과적인데, 이 전제가 빠져 있습니다.
@@ -1543,7 +1559,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - FlashAttention이 Backward에서 Score를 이미 재계산한다는 사실과도 연결합니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] ZeRO-1에서 Gradient 동기화 방식이 빠져 ZeRO-1과 ZeRO-2의 차이가 흐려짐
+#### [반영함] [우선순위 상] [설명 부족] ZeRO-1에서 Gradient 동기화 방식이 빠져 ZeRO-1과 ZeRO-2의 차이가 흐려짐
 - 위치: `chapters/06-data-parallelism.qmd:820-853` (11. ZeRO Stage 1), `:920-926` (12.2), `:1335-1345` (19.2)
 - 현재 내용: 11절은 "각 GPU가 자신이 담당하는 Partition만 업데이트 → All-Gather"라고만 설명합니다. 12.2절은 "자신의 Partition Gradient만 받으면 된다"를 ZeRO-2의 근거로 듭니다. 19.2절은 ZeRO-1도 Reduce-Scatter를 쓸 수 있다고 하면서 "All-Reduce를 쓰면 추가 통신"이라고만 덧붙입니다.
 - 문제·부족한 점: 독자가 "ZeRO-1에서도 Reduce-Scatter로 충분하다면 Gradient 메모리는 왜 그대로인가?"라고 물으면 본문으로 답할 수 없습니다. 두 단계의 핵심 차이는 **Backward 도중 Bucket 단위로 Reduce-Scatter한 뒤 담당하지 않는 Gradient를 즉시 해제하느냐**입니다. ZeRO-1은 전체 Gradient Buffer를 Step이 끝날 때까지 유지하고, ZeRO-2는 Backward 진행 중에 해제합니다. 이 차이가 설명되지 않습니다.
@@ -1553,7 +1569,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - "FP32 Master Shard 갱신 → BF16으로 Cast → BF16 Parameter All-Gather"의 자료형 흐름을 한 줄로 명시합니다.
 - 확신도: 높음
 
-#### [우선순위 상] [예시·그림·시뮬레이터·실습 보강] `train.py`의 모든 Rank가 같은 데이터를 학습하고, 데이터 분할(DistributedSampler)이 챕터 어디에도 없음
+#### [반영함] [우선순위 상] [예시·그림·시뮬레이터·실습 보강] `train.py`의 모든 Rank가 같은 데이터를 학습하고, 데이터 분할(DistributedSampler)이 챕터 어디에도 없음
 - 위치: `chapters/06-data-parallelism.qmd:1973` (`torch.manual_seed(0)`), `:1999-2005` (`torch.randint`), Part 2 전체
 - 현재 내용: 모든 Rank가 `torch.manual_seed(0)`을 호출한 뒤 같은 순서로 `torch.randint(..., device=device)`를 호출합니다. 그래서 모든 GPU가 똑같은 Token Batch를 받습니다. 처리량 측정에는 영향이 없지만, "서로 다른 데이터를 처리한다"는 DP의 정의와 어긋납니다. 이 코드를 실제 Dataset으로 바꾸려는 독자에게 데이터 분할 방법도 제시하지 않습니다.
 - 문제·부족한 점: DP의 핵심 구성 요소 중 하나인 "각 Rank에 서로 다른 Shard를 나누는 방법"(`DistributedSampler`, `set_epoch()`, `drop_last`, Rank별 Seed)이 챕터에 없습니다. 오히려 Chapter 7(`07-tensor-parallelism.qmd:1933`)에서 `DistributedSampler`가 처음 등장합니다. 같은 Seed는 Model Init 일치(DDP Broadcast가 있지만)와 데이터 다양성을 혼동하게 만듭니다.
@@ -1724,7 +1740,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] 직접 구현한 TP Linear가 모든 Rank에서 같은 Weight Shard로 초기화됨
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] 직접 구현한 TP Linear가 모든 Rank에서 같은 Weight Shard로 초기화됨
 
 - 위치: `chapters/07-tensor-parallelism.qmd:1463-1500` (16.1 Linear Layer 구현), 관련 `:1504-1522` (16.2 SwiGLU 구현)
 - 현재 내용: `ColumnParallelLinear`와 `RowParallelLinear`가 각 Rank에서 `torch.empty(out_features // self.tp, in_features)`를 만든 뒤 `nn.init.normal_(self.weight, std=0.02)`로 초기화합니다. Seed 처리에 대한 설명은 없습니다.
@@ -1732,7 +1748,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 두 가지 해법 중 하나를 코드와 함께 제시합니다. (1) 모든 Rank가 같은 Seed로 전체 Weight를 만든 뒤 `chunk(tp, dim=0)[rank]`처럼 자기 Shard만 잘라 쓰는 방식입니다. 단일 GPU 결과와 비교하는 27절의 등가성 테스트에도 이 방식이 필요합니다. (2) Megatron의 `model_parallel_cuda_manual_seed`처럼 TP 구간에서는 `seed + tp_rank`로 Seed를 다르게 하는 방식입니다. 17.2절의 DTensor 예제가 이 문제를 피하는 이유(모든 Rank가 같은 전체 모듈을 만든 뒤 `parallelize_module`이 잘라 냄)도 함께 설명하면 두 실습이 연결됩니다.
 - 확신도: 높음
 
-#### [우선순위 상] [빠진 주제] TP·SP의 Activation 메모리 정량 계산이 없음
+#### [반영함] [우선순위 상] [빠진 주제] TP·SP의 Activation 메모리 정량 계산이 없음
 
 - 위치: `chapters/07-tensor-parallelism.qmd:830-852` (10. Sequence Parallelism), `:954-1038` (11. Tensor Parallelism의 메모리 계산)
 - 현재 내용: 10절은 "TP Size를 아무리 늘려도 이 Tensor의 GPU당 메모리는 줄어들지 않는다"고만 쓰고, 11절의 계산기는 모델 상태(Weight·Gradient·Optimizer)만 다루며 Activation은 "제외했다"고 적습니다.
@@ -1745,7 +1761,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 11절의 계산기에 "Activation" 항목과 SP On/Off 토글을 추가해, 예를 들어 $s=4096, b=1, h=8192, a=64, t=8, L=80$에서 TP만 쓸 때와 TP+SP일 때 GPU당 Activation이 몇 GB인지 보여 주면 SP의 효과가 숫자로 드러납니다.
 - 확신도: 높음
 
-#### [우선순위 상] [빠진 주제] Forward 임계 경로 통신을 숨기는 기법(Collective Matmul, Async TP)이 없음
+#### [반영함] [우선순위 상] [빠진 주제] Forward 임계 경로 통신을 숨기는 기법(Collective Matmul, Async TP)이 없음
 
 - 위치: `chapters/07-tensor-parallelism.qmd:2031-2109` (22. Communication Overlap)
 - 현재 내용: Column Parallel Backward에서 $dX$ All-Reduce와 $dW$ GEMM을 겹치는 예시만 있습니다.
@@ -1756,7 +1772,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 기존 Overlap 시뮬레이터에 "Forward AG+GEMM Chunk 수" 슬라이더를 추가하면, Chunk가 너무 작으면 GEMM 효율이 떨어지는 Trade-off까지 보여 줄 수 있습니다.
 - 확신도: 높음
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] NVLink 도메인이 "8 GPU 서버 내부"라는 전제가 2026년 기준으로 오래됨
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] NVLink 도메인이 "8 GPU 서버 내부"라는 전제가 2026년 기준으로 오래됨
 
 - 위치: `chapters/07-tensor-parallelism.qmd:1268-1280` (14. 대역폭 표), `:1342` (15절 도입), `:2328` (25절 결론)
 - 현재 내용: 대역폭 표의 최신 GPU 항목이 "H100 SXM NVLink 900 GB/s, 양방향 합산"이고, 25절은 "TP를 빠른 노드 내부 연결에 배치하고, DP/FSDP 또는 PP를 활용해 노드 간 확장"을 권합니다.
@@ -1764,7 +1780,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 표에 B200/GB200 NVLink 5(GPU당 1.8 TB/s 양방향, 단방향 900 GB/s)와 NVL72(72 GPU 단일 도메인) 행을 추가하고, 25절의 원칙을 "TP는 NVLink 도메인 안에 배치한다. 도메인 크기는 서버(8 GPU)일 수도, 랙(72 GPU)일 수도 있다"로 바꿉니다. NVL72에서는 TP Size를 키울 수 있어도 13.1절의 $I_{\text{network}}$가 $p$에 반비례해 줄어든다는 점과 연결하면, "도메인이 커져도 TP를 무한정 키우지 않는 이유"를 설명할 수 있습니다. Rubin 세대(NVLink 6, NVL144)는 출시 시점에 따라 언급 여부를 정합니다.
 - 확신도: 높음(Blackwell/NVL72 수치), 중간(Rubin 출하 시점)
 
-#### [우선순위 상] [설명 부족] 17.1절 "DTensor의 Layout 변환"에 변환표가 없음
+#### [반영함] [우선순위 상] [설명 부족] 17.1절 "DTensor의 Layout 변환"에 변환표가 없음
 
 - 위치: `chapters/07-tensor-parallelism.qmd:1562-1568` (17.1 DTensor의 Layout 변환)
 - 현재 내용: Partial과 Replicate의 의미 차이만 3문장으로 설명합니다. Layout 변환이 어떤 Collective가 되는지는 19절에서 두 가지(`Shard → Replicate`, `Partial → Shard`)만 언급됩니다.
@@ -1782,7 +1798,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   이어서 `ColwiseParallel`의 기본값(입력 Replicate, 출력 Shard(-1), `use_local_output=True`)과 `RowwiseParallel`의 기본값(입력 Shard(-1), 출력 Replicate)을 9절의 f/g와 나란히 놓으면, f/g가 "Replicate 입력의 Backward Gradient가 Partial이 되므로 All-Reduce"라는 같은 규칙에서 나온다는 점을 보여 줄 수 있습니다. 17.2절에서 `self.gate(x)`의 출력이 DTensor가 아니라 일반 Tensor라서 `F.silu(...) * ...`가 로컬로 실행된다는 점도 이 맥락에서 설명해야 합니다.
 - 확신도: 높음
 
-#### [우선순위 상] [설명 부족] 통신 Arithmetic Intensity를 판단할 하드웨어 기준값이 없음
+#### [반영함] [우선순위 상] [설명 부족] 통신 Arithmetic Intensity를 판단할 하드웨어 기준값이 없음
 
 - 위치: `chapters/07-tensor-parallelism.qmd:1152-1176` (13.1 Communication Arithmetic Intensity)
 - 현재 내용: $I_{\text{network}} = 3I/((p-1)b)$를 유도하고 "Intermediate Dimension이 클수록 유리, TP Size가 커질수록 감소"라는 정성적 결론만 냅니다.
@@ -1967,7 +1983,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [예시·그림·시뮬레이터·실습 보강] Interleaved 1F1B의 실제 타임라인과 Bubble 유도가 없음
+#### [반영함] [우선순위 상] [예시·그림·시뮬레이터·실습 보강] Interleaved 1F1B의 실제 타임라인과 Bubble 유도가 없음
 - 위치: `chapters/08-pipeline-parallelism.qmd:533-565` (6.2 Bubble 감소 원리), `:490-519` (6.1 Virtual Pipeline Stage)
 - 현재 내용: Block 배치도만 보여 준 뒤 "적절한 Interleaved Schedule에서는 Bubble 시간도 다음과 같이 감소한다"며 $T_{\text{bubble}}\approx\frac{p-1}{v}(t_f+t_b)$를 바로 제시합니다.
 - 문제·부족한 점: 왜 Bubble이 $1/v$로 줄어드는지 설명이 없습니다. GPU가 어떤 순서로 Chunk를 실행하는지(Megatron 방식은 Microbatch를 $p$개씩 묶어 Chunk 0 → Chunk 1 순으로 깊이 우선 실행) 보여 주는 그림도 없어서, 독자는 "Chunk가 작아지면 Bubble도 작아진다"는 직관만 얻고 실제 스케줄을 머릿속에 그릴 수 없습니다. 이미 있는 `ppSimulate`는 `gpipe`와 `1f1b`만 지원합니다. 또한 Round-robin(비연속) 배치가 왜 필요한지(GPU 0이 Chunk 0과 1을 연속으로 가지면 Microbatch가 다른 GPU로 넘어가지 않으므로 Pipeline이 생기지 않음)도 설명되지 않습니다.
@@ -1977,7 +1993,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Megatron 원래 구현에서는 $m$이 $p$의 배수여야 한다는 제약과, Warmup Microbatch 수가 $(p-i-1)\cdot2+(v-1)p$ (Chunk 단위)로 늘어난다는 점을 함께 적습니다.
 - 확신도: 높음 (Warmup 개수 식은 중간)
 
-#### [우선순위 상] [예시·그림·시뮬레이터·실습 보강] Zero Bubble의 전체 스케줄과 정량적 효과가 빠져 있음
+#### [반영함] [우선순위 상] [예시·그림·시뮬레이터·실습 보강] Zero Bubble의 전체 스케줄과 정량적 효과가 빠져 있음
 - 위치: `chapters/08-pipeline-parallelism.qmd:628-744` (7.2~7.4)
 - 현재 내용: Input Backward를 먼저 보내는 부분 타임라인(7.2)과 ZB1P/ZB2P/ZB-V 한 줄 표(7.4)만 있습니다. 7.4 표는 "Activation Memory 증가를 제한하면서 Bubble 감소", "더 많은 Activation을 보관하면서"라고만 설명합니다.
 - 문제·부족한 점: 챕터가 스스로 "가장 중요한 심화 개념"이라고 하면서도, $W$를 어디로 옮겨서 Bubble이 채워지는지 보여 주는 전체 스케줄이 없습니다. 얼마나 줄어드는지 수치도 없습니다. ZB1P/ZB2P가 "제한한다"는 표현도 구체적이지 않습니다.
@@ -1987,7 +2003,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Attention의 $\text{softmax}(QK^T)V$ 부분은 Weight가 없어서 $W$ 연산이 없으므로, 실제 Transformer에서는 $T_B>T_W$가 된다는 점을 7.1 FLOPs 표 아래에 덧붙입니다.
 - 확신도: 중간 (ZB-H1 Bubble 식과 메모리 배율은 논문 기억 기반이며, 원문 확인을 권합니다)
 
-#### [우선순위 상] [설명 부족] Activation Memory 계수 $c$가 정의되지 않고, 1F1B 첫 Stage가 "모델 전체 레이어"만큼 저장한다는 핵심 사실이 빠짐
+#### [반영함] [우선순위 상] [설명 부족] Activation Memory 계수 $c$가 정의되지 않고, 1F1B 첫 Stage가 "모델 전체 레이어"만큼 저장한다는 핵심 사실이 빠짐
 - 위치: `chapters/08-pipeline-parallelism.qmd:777-809` (8.2 Transformer Activation), `:423-468` (5.2~5.3)
 - 현재 내용: $A_i\approx cB_\mu SHbL_i$로 쓰고 $c$를 "저장되는 Activation의 유효 크기 계수"라고만 설명합니다. 5.3 시뮬레이터의 기본값 "Microbatch당 Stage Activation 0.5 GiB"도 근거 없이 주어집니다.
 - 문제·부족한 점:
@@ -2000,7 +2016,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 5.3 시뮬레이터에 "전체 레이어 수 고정, $p$ 변경" 모드를 추가해 Stage 0 막대가 $p$를 바꿔도 그대로인 것을 보여 줍니다.
 - 확신도: 높음 (34 계수는 논문 기준이며 구현에 따라 달라짐)
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] FSDP(ZeRO-3)와 PP 결합을 기본 구성처럼 제시함
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] FSDP(ZeRO-3)와 PP 결합을 기본 구성처럼 제시함
 - 위치: `chapters/08-pipeline-parallelism.qmd:761-775` (8.1), `:1086-1115` (11.3), `:1126` (12절 계산기 "FSDP Full Shard")
 - 현재 내용: $M_{\text{persistent}}\approx16P/(dpt)$를 박스 공식으로 제시하고, 11.3에서 "반복 All-Gather 문제가 있다, Parameter 재사용·Prefetch로 해결한다"고만 설명합니다.
 - 문제·부족한 점:
@@ -2012,7 +2028,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Chapter 6의 ZeRO 단계별 식(`06-data-parallelism.qmd:3085`)을 역참조합니다.
 - 확신도: 높음 (DeepSpeed 제약과 Megatron 관행), 중간 (TorchTitan 설정 이름)
 
-#### [우선순위 상] [독자 관점] 퀴즈가 1문항뿐임
+#### [반영함] [우선순위 상] [독자 관점] 퀴즈가 1문항뿐임
 - 위치: `chapters/08-pipeline-parallelism.qmd:1953-1969` (23. 이해도 검증 퀴즈)
 - 현재 내용: GPipe Bubble 비율 계산 1문항만 있습니다.
 - 문제·부족한 점: Chapter 5~7은 약 10문항씩 있어서 분량 차이가 큽니다. 이 챕터의 핵심인 1F1B 메모리, Interleaved 통신 배율, Zero Bubble의 의존성, Global Batch 계산, TP+PP 경계 Layout을 점검하는 문항이 없습니다.
@@ -2199,7 +2215,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [상] [독자 관점] 퀴즈가 1문항뿐이고 핵심 개념을 검증하지 않음
+#### [반영함] [상] [독자 관점] 퀴즈가 1문항뿐이고 핵심 개념을 검증하지 않음
 - 위치: `chapters/09-expert-parallelism.qmd:2499` 26. 이해도 검증 퀴즈
 - 현재 내용: "Expert 수가 64개이고 Top-K=4라면 … 활성화 비율은?" 한 문항만 있습니다.
 - 문제·부족한 점: Chapter 1~7은 정답 해설 상자가 7~14개인데 이 챕터는 1개입니다(Chapter 8, 10, 11도 1개라서 같은 시기에 잘린 것으로 보입니다). Capacity, Load Balancing Loss, All-to-All 횟수, Gradient 동기화 Group, Decode Arithmetic Intensity처럼 본문이 공들여 설명한 내용이 하나도 검증되지 않습니다.
@@ -2214,7 +2230,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Batch가 커지면 Token당 활성 Parameter는 같아도 Weight Traffic이 전체 모델에 가까워지는 이유는? (22.3절)
 - 확신도: 높음
 
-#### [상] [설명 부족] EP의 연산 대 통신 비율 유도가 없어 Fine-grained MoE의 통신 병목이 정량적으로 드러나지 않음
+#### [반영함] [상] [설명 부족] EP의 연산 대 통신 비율 유도가 없어 Fine-grained MoE의 통신 병목이 정량적으로 드러나지 않음
 - 위치: `chapters/09-expert-parallelism.qmd:1019` 11. Expert Parallelism의 통신량 계산, `:1395` 13.2 Fine-grained Expert의 시스템 비용, `:1055` 11.1 EP 통신량 계산기
 - 현재 내용: 통신량 $V\approx 2NKHb(1-1/q)$와 연산량 $6NKHI$를 각각 따로 제시하고, 13.2절에서 "Top-K가 증가하면 통신 비용이 커질 수 있다"고만 씁니다. 11.1절 계산기는 통신 시간만 보여 주고 같은 조건의 Expert 연산 시간은 보여 주지 않습니다.
 - 문제·부족한 점: 독자는 "통신량이 몇 MiB"인지는 알지만 그것이 연산에 비해 큰지 작은지를 판단할 수 없습니다. 두 식을 나누면 $N$과 $K$가 소거되어 비율이 Expert Intermediate 크기 $I$와 하드웨어에만 의존한다는 핵심 결론이 나오는데, 이 결론이 빠져 있습니다. 이 결론이 있어야 Fine-grained Expert(작은 $I$)가 왜 통신 병목을 만들고, DeepSeek-V3가 왜 Node-limited Routing, Dedup, FP8 Dispatch, DualPipe를 모두 썼는지 납득할 수 있습니다.
@@ -2224,7 +2240,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 11.1절 계산기에 Peak TFLOPS와 MFU 입력을 추가해 "Layer당 Expert 연산 시간"과 "연산/통신 비율" 카드를 함께 보여 주고, 대역폭을 "NVLink(노드 내부) / InfiniBand(노드 간) / NVL72" 프리셋으로 고를 수 있게 하면 18~19절로 자연스럽게 이어집니다. 현재 기본값 50 GB/s가 400 Gb/s InfiniBand에 해당한다는 가정도 적어 줍니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] MoE Serving에서 DP Attention + Wide EP, EPLB, DeepEP Low-latency 모드가 빠져 있음
+#### [반영함] [상] [빠진 주제] MoE Serving에서 DP Attention + Wide EP, EPLB, DeepEP Low-latency 모드가 빠져 있음
 - 위치: `chapters/09-expert-parallelism.qmd:2155` 22. MoE Serving, `:1805` Expert Balance와 GPU Balance는 다르다, `:2250` 22.4 Serving 최적화 전략
 - 현재 내용: Prefill/Decode 차이, Expert 활성화 기댓값, 최적화 기술 표(Expert Replication, Expert Placement 등 한 줄씩)를 다룹니다.
 - 문제·부족한 점: 2025년 이후 DeepSeek 추론 시스템 공개와 vLLM·SGLang·TensorRT-LLM의 Wide EP 구현으로, 대형 MoE Serving의 표준 구성은 "Attention은 DP로 복제하고 MoE는 수십~수백 GPU EP로 나누는" 방식이 되었습니다. 이 구성의 핵심 이유는 16절 Roofline과 22.2절 Decode 문제를 직접 푸는 것입니다. EP Group이 커질수록 한 Expert가 받는 Token 수 $n_e = (\text{전체 Decode Batch})\cdot K/E$가 커져 Memory-bound에서 벗어나기 때문입니다. 본문은 이 연결을 하지 않습니다. 또한 17절이 말하는 "Expert Placement 최적화"는 실제로 EPLB(Expert Parallelism Load Balancer, 통계 기반으로 Hot Expert를 중복 배치하는 방식)로 구현되는데 이름도 나오지 않습니다. DeepEP의 Normal 모드(Prefill용, NVLink 전달)와 Low-latency 모드(Decode용, 순수 RDMA, SM을 쓰지 않는 Hook 기반 Overlap) 구분도 없습니다.
@@ -2235,14 +2251,14 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - DeepSeek이 공개한 배치 구성(Prefill과 Decode를 분리하고 각각 다른 EP 크기를 씀)을 Chapter 4의 Prefill-Decode Disaggregation과 연결해 소개합니다. 구체적인 EP 숫자는 원문을 확인한 뒤 넣는 것을 권합니다.
 - 확신도: 높음(주제의 중요성), 중간(DeepSeek 배치의 구체적인 EP 숫자)
 
-#### [상] [사실 오류·오래된 정보 의심] 12절 EP 코드에서 Expert Gradient와 Router Gradient의 스케일이 서로 다름
+#### [반영함] [상] [사실 오류·오래된 정보 의심] 12절 EP 코드에서 Expert Gradient와 Router Gradient의 스케일이 서로 다름
 - 위치: `chapters/09-expert-parallelism.qmd:1283` 12.3 분산 학습 실행, `:1316` 12.4 가장 중요한 Gradient 동기화 원칙
 - 현재 내용: 각 Rank가 자기 Token의 `mse_loss`로 `backward()`를 하고, Router Gradient만 `all_reduce` 후 `/= world`로 평균합니다. Expert Gradient는 손대지 않습니다.
 - 문제·부족한 점: Expert를 가진 Rank는 AllToAll Backward를 통해 모든 Rank의 Loss에서 온 Gradient를 받으므로 Expert Gradient는 $\sum_r \partial L_r/\partial W$입니다. 반면 Router Gradient는 $\frac1q\sum_r \partial L_r/\partial W_r$로 평균입니다. 즉 Expert만 EP 크기 $q$배로 커진 Gradient를 받아, 같은 목적 함수를 최적화하지 않습니다. Adam은 Parameter별 스케일에 둔감해서 이 예제에서는 잘 드러나지 않지만, SGD, 전역 Gradient Clipping, Weight Decay 비율, Expert DP와 결합할 때 문제가 됩니다. 실제로 Megatron-Core는 Expert Parameter에 별도 Gradient Scaling 계수를 적용합니다. 12.4절이 "Gradient 동기화 원칙"을 가장 중요하다고 강조하는 만큼, 스케일 문제를 빠뜨리면 학습자가 잘못된 원칙을 배웁니다.
 - 보강 제안: 12.4절에 "Expert Gradient는 이미 모든 EP Rank의 Loss 기여가 합쳐진 값이므로, 전체 Loss를 Rank 평균으로 정의했다면 Expert Gradient도 $q$(일반적으로 전체 DP 크기)로 나눠야 한다"는 문단과 `for p in model.experts.parameters(): p.grad /= world` 한 줄을 추가합니다. 20.2절 표의 "Expert Gradient" 행에도 "EDP Group All-Reduce + 전체 DP 크기 기준 스케일"을 명시합니다.
 - 확신도: 높음
 
-#### [상] [설명 부족] Auxiliary-Loss-Free Bias를 Rank 사이에서 동기화해야 한다는 설명이 없음
+#### [반영함] [상] [설명 부족] Auxiliary-Loss-Free Bias를 Rank 사이에서 동기화해야 한다는 설명이 없음
 - 위치: `chapters/09-expert-parallelism.qmd:1549` 14.2 PyTorch 구현(`update_bias`), `:1557`
 - 현재 내용: "Gradient Accumulation에 포함된 전체 Microbatch의 Expert Load를 집계한 뒤 Optimizer Step 단위로 Bias를 업데이트"하라고 안내합니다.
 - 문제·부족한 점: `routing_bias`는 Buffer라서 DDP나 12.3절의 수동 All-Reduce 대상이 아닙니다. 각 DP/EP Rank가 자기 Local `counts`로 Bias를 갱신하면 Rank마다 Bias가 달라지고, 같은 Token이라도 Rank에 따라 다른 Expert를 고르게 되어 Router 복제본이 서로 어긋납니다. 또 Load Balancing의 목적은 EP Group 전체의 Expert Load인데 Local Count로는 전체 Load를 반영하지 못합니다.
@@ -2387,49 +2403,49 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [빠진 주제] Global batch size 상한 때문에 DP만으로는 확장할 수 없다는 논리 누락
+#### [반영함] [우선순위 상] [빠진 주제] Global batch size 상한 때문에 DP만으로는 확장할 수 없다는 논리 누락
 - 위치: `chapters/10-multidimensional-parallelism.qmd:74-86` (1.2 병렬화가 해결하는 세 가지 문제), `:1298-1316` (11.3 Strong Scaling, 11.4 Weak Scaling)
 - 현재 내용: "7B 모델을 더 빠르게 학습시키고 싶은 문제는 … DP만으로도 해결할 수 있는 경우가 많다", Weak scaling은 "GPU를 두 배 늘리면서 Global batch도 두 배 증가시키는 경우"라고만 설명합니다.
 - 문제·부족한 점: DP(FSDP 포함)를 늘리면 GPU당 최소 1개 Sequence를 처리해야 하므로 Global batch가 `N × S` Token 이상으로 커집니다. 그런데 Global batch에는 수렴 품질 때문에 상한(critical batch size)이 있습니다. 예를 들어 16,384 GPU × 8,192 Token이면 Global batch가 최소 134M Token이 되는데, Llama 3 405B는 16M Token 수준의 batch를 썼습니다. 이 제약이 대규모 클러스터에서 TP·PP·CP를 쓰는 가장 근본적인 이유인데, 챕터에서는 메모리 이유만 제시합니다. 그래서 "모델이 FSDP로 들어가는데 왜 TP·PP를 쓰는가"라는 질문에 답할 수 없고, Weak scaling을 무한히 할 수 있는 것처럼 읽힙니다. 도입부 질문 "GPU를 두 배 늘렸는데 1.3배밖에 증가하지 않는 이유"에도 이 관점이 빠져 있습니다.
 - 보강 제안: 1.2절 표에 "Batch size 제약"을 네 번째 목적으로 추가합니다. 그리고 `B_global ≥ D × B_μ × S`(Token 단위)에서 D를 줄이려면 T·P·C를 늘려야 한다는 관계식을 넣습니다. 11.4절에는 "Weak scaling은 Global batch가 critical batch size에 닿으면 멈춘다"는 문단을 넣고, Llama 3 논문이 이 이유로 TP·PP를 썼다고 밝힌 점을 근거로 인용합니다. 12.1절의 제약식 목록에도 `B_global ≤ B_crit`를 추가합니다.
 - 확신도: 높음
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] CP 그룹의 Gradient 동기화·Optimizer sharding 범위 누락으로 14.2절 D 전략 수치가 과대 계산됨
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] CP 그룹의 Gradient 동기화·Optimizer sharding 범위 누락으로 14.2절 D 전략 수치가 과대 계산됨
 - 위치: `:1756-1794` (14.2 후보 전략 비교, 막대그래프 `D. TP4 PP4 CP2 DP2 + ZeRO-1: 43.8 GB`, `:1790` 각주), `:1555-1558` (12.4 `t_dp` 계산), `:387-402` (Part 5)
 - 현재 내용: D 전략의 Model State를 DP=2만으로 sharding해서 43.8GB로 계산하고, 각주에 "CP와 결합한 실제 Optimizer sharding group은 프레임워크에 따라 더 넓을 수 있다. 여기서는 명시된 DP degree만 사용한다고 가정했다"고 씁니다.
 - 문제·부족한 점: CP rank들은 같은 Weight를 복제하고 서로 다른 Token에 대한 Gradient를 계산하므로, Gradient는 반드시 DP×CP 그룹 전체에서 reduce되어야 합니다. Megatron Core는 Gradient reduce와 Distributed optimizer sharding에 CP를 포함한 data-parallel 그룹(`with_context_parallel=True`)을 사용합니다. 따라서 D 전략의 실제 sharding degree는 4이고 Model State는 C 전략과 같은 30.6GB입니다. 지금 그래프는 "CP를 쓰면 Model State가 늘어난다"는 잘못된 인상을 주어서, 14.3절에서 D를 권장하는 이유와도 모순됩니다. Part 5에도 "CP는 Weight 관점에서 DP와 같다"는 설명이 없습니다.
 - 보강 제안: 5.1절 비교표에 "Weight 상태: CP group 안에서 복제, Gradient는 DP×CP에서 reduce" 행을 추가합니다. 14.2절 D 막대를 30.6GB로 고치고, 각주를 "Megatron은 DP×CP 그룹으로 Optimizer를 sharding한다"로 바꿉니다. 12.4절 코드의 `ring_ar(grad, s.dp, …)`와 `memory_per_gpu`의 `12 / s.dp`도 `s.dp * s.cp`로 고칩니다.
 - 확신도: 높음(Megatron 동작), 중간(다른 프레임워크까지 일반화할 경우)
 
-#### [우선순위 상] [설명 부족] 8K Sequence에서 CP=2를 권장하는 근거가 없고 3.1절 설명과 충돌함
+#### [반영함] [우선순위 상] [설명 부족] 8K Sequence에서 CP=2를 권장하는 근거가 없고 3.1절 설명과 충돌함
 - 위치: `:1796-1802` (14.3 권장 초기 실험 구성), `:233` (3.1 "Context length가 128K 이상으로 길어지면"), `:1602-1608` (12.4 실행 결과 미제시)
 - 현재 내용: "Sequence length가 8192라면 다음을 초기 Benchmark 후보로 설정할 수 있다. TP=4, PP=4, CP=2, DP=2", "NVIDIA의 Megatron 공식 가이드에도 … 동일한 차원 구성이 예시로 제시되어 있다"고만 씁니다.
 - 문제·부족한 점: 독자는 3.1절과 Part 5에서 CP를 Long-context용으로 배웠으므로 8K에서 CP=2를 쓰는 이유를 이해할 수 없습니다. 12.4절 코드를 그대로 실행하면 1위가 `dp=2, tp=4, pp=4, cp=2`(59.4s, 74.6GB)로 나오고, CP를 뺀 `dp=4, tp=4, pp=4, cp=1`은 84.3GB로 80GB를 넘어서 탈락합니다. 즉 이 비용 모델에서 CP=2가 선택된 이유는 Activation 재계산을 쓰지 않을 때 Activation memory를 절반으로 줄이기 위해서입니다. 이 근거가 본문에 없고, 코드 출력도 제시되지 않습니다. 또한 1~4위의 Step time 차이가 0.5% 이내(59.4s, 59.5s, 59.8s, 60.3s)라서 비용 모델 오차보다 작다는 교육적 포인트도 놓치고 있습니다.
 - 보강 제안: 12.4절 뒤에 실행 출력 5줄을 그대로 싣고, 14.3절에서 "CP=2는 Long-context 때문이 아니라 Activation 재계산 없이 80GB에 맞추기 위한 선택이며, Selective recompute를 쓰면 CP=1, DP=4도 후보가 된다"고 설명합니다. 같은 NeMo/Megatron 예시 구성은 Virtual pipeline(VP=5 수준)도 함께 쓰므로 14.4절 명령에 `--num-layers-per-virtual-pipeline-stage`를 넣을지 검토합니다. 3.1절에는 "CP는 짧은 Sequence에서도 Activation memory를 나누는 용도로 쓸 수 있다"는 한 문장을 추가합니다.
 - 확신도: 높음(코드 실행 결과), 중간(NeMo 예시 구성에 VP가 포함된다는 점)
 
-#### [우선순위 상] [설명 부족] Activation memory 공식과 1F1B in-flight Activation이 유도 없이 코드에만 등장함
+#### [반영함] [우선순위 상] [설명 부족] Activation memory 공식과 1F1B in-flight Activation이 유도 없이 코드에만 등장함
 - 위치: `:1513-1521` (12.4 `memory_per_gpu`: `34 * tokens * HIDDEN / s.tp`, `(LAYERS / s.pp) * s.pp`), `:1042` (9.3 Planner의 "Activation memory 가정" 슬라이더), `:361-385` (4.3)
 - 현재 내용: 4.3절 계산기는 BF16 Tensor 하나만 계산하고, 9.3절 Planner는 Activation을 사용자가 직접 입력하게 합니다. 그런데 12.4절 코드에는 상수 34와 `(LAYERS / pp) * pp`가 설명 없이 등장합니다.
 - 문제·부족한 점: 상수 34는 Korthikanti et al. (2022)의 Layer당 Activation 공식 `sbh(34 + 5as/h)` Byte에서 나온 값인데, 이 공식은 7장에도 없습니다(7장은 논문 제목만 언급합니다). `(LAYERS / pp) * pp`는 1F1B에서 첫 Stage가 Microbatch P개의 Activation을 동시에 보유하기 때문에 PP가 Activation memory를 줄여 주지 않는다는 핵심 사실을 표현한 것인데, 본문에는 이 설명이 전혀 없습니다. 독자는 "PP=4면 Activation도 1/4"이라고 오해하기 쉽습니다. 코드는 또 모든 항을 `/tp`로 나누므로 SP 사용을 전제하는데, 이 점도 밝히지 않습니다.
 - 보강 제안: 9.3절 앞에 "9.2.1 Activation memory 공식" 소절을 둡니다. 내용은 (1) Layer당 `sbh(34 + 5as/h)` Byte, (2) TP만 쓸 때 `sbh(10 + 24/t + 5as/(ht))`, (3) TP+SP일 때 `sbh(34 + 5as/h)/t`, (4) FlashAttention을 쓰면 `5as/h` 항이 사라진다는 점, (5) 1F1B 첫 Stage는 `(L/P) × min(P, m)`개 Layer·Microbatch분을 보유하므로 결과적으로 약 L개 Layer분이 된다는 점(8장의 `O(min(m,p)A)`와 연결)입니다. 9.3 Planner에는 B·S·H·L을 받아 Activation을 자동 계산하는 옵션을 추가하고, 70B·8K·TP4·SP 기준 값(34×8192×8192/4×80 ≈ 45.6GB)을 예시로 보여 줍니다.
 - 확신도: 높음
 
-#### [우선순위 상] [빠진 주제] CP 구현 방식 비교(Ring, All-Gather, Ulysses All-to-All, Hybrid) 누락
+#### [반영함] [우선순위 상] [빠진 주제] CP 구현 방식 비교(Ring, All-Gather, Ulysses All-to-All, Hybrid) 누락
 - 위치: `:452-458` (6.1 "모든 GPU의 KV를 All-Gather하면 구현은 간단하지만 메모리 사용량이 증가한다"), `:2238` (18장 표의 DeepSpeed-Ulysses)
 - 현재 내용: CP 구현은 Ring Attention 하나만 설명합니다. Ulysses는 읽을 논문 표에만 있습니다.
 - 문제·부족한 점: 실제 시스템은 여러 방식을 씁니다. Llama 3는 GQA로 KV가 작고 Document mask를 처리하기 쉽다는 이유로 All-Gather 기반 CP를 택했습니다. DeepSpeed-Ulysses는 All-to-All로 "Sequence 분할 ↔ Head 분할"을 바꾸므로 통신량이 CP degree와 무관하게 유지되지만, CP degree가 KV head 수를 넘을 수 없습니다. Megatron Core도 `cp_comm_type`으로 `p2p`, `all_gather`, `a2a`, `a2a+p2p`(계층형)를 고르게 합니다. 6.1절의 "All-Gather는 메모리가 증가한다"는 문장만 읽으면 All-Gather 방식은 쓰이지 않는 것처럼 오해합니다.
 - 보강 제안: Part 6 뒤에 "6.6 Ring 외의 CP 방식" 절을 두고 다음 비교표를 넣습니다. 열은 통신 primitive, GPU당 통신량, Overlap 가능성, 제약(Head 수, Causal balancing, Variable length), 사용 사례입니다. 행은 Ring(P2P), All-Gather KV(Llama 3), Ulysses(All-to-All, `CP ≤ H_kv`), Hybrid(노드 안 Ulysses + 노드 간 Ring)입니다. 6.3절 CP 계산기에 방식 선택 radio를 추가하면 같은 조건에서 통신량을 비교할 수 있습니다.
 - 확신도: 높음(Ulysses·Llama 3), 중간(Megatron `cp_comm_type` 옵션 이름)
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] Topology 논의가 8-GPU 노드만 가정하며 NVL72 같은 랙 단위 NVLink 도메인을 다루지 않음
+#### [반영함] [우선순위 상] [사실 오류·오래된 정보 의심] Topology 논의가 8-GPU 노드만 가정하며 NVL72 같은 랙 단위 NVLink 도메인을 다루지 않음
 - 위치: `:857-898` (8.1 대역폭 그래프와 16 GPU Topology 그림), `:900-913` (8.2), `:1492-1497` (12.4 `GPUS_PER_NODE = 8`), `:1747-1752` (14.1 클러스터)
 - 현재 내용: "TP는 NVLink domain 내부"라는 원칙을 8 GPU 노드 기준으로만 설명하고, 대역폭 그래프는 B200 NVLink 900GB/s와 400Gbps IB까지만 보여 줍니다.
 - 문제·부족한 점: 2026년 말 기준으로 GB200/GB300 NVL72(72 GPU가 하나의 NVLink 도메인)가 대규모 학습의 주류 구성입니다. 이 구성에서는 NVLink 도메인이 8이 아니라 72이므로, TP=8 상한, "EP는 노드 간 All-to-All"이라는 전제, PP를 노드 사이에 두는 배치가 모두 달라집니다(예: EP64를 한 NVLink 도메인 안에 둘 수 있습니다). 또 Scale-out NIC도 800Gbps(GPU당 약 100GB/s)가 보급되어 있습니다. 5장 161행이 "랙 단위 NVLink 도메인"을 언급하므로 10장에서 이어받을 연결점도 있습니다.
 - 보강 제안: 8.1절 그래프에 "GB200 NVL72 (GPU당 900GB/s, 도메인 72 GPU)"와 "800Gbps NIC (100GB/s)" 막대를 추가합니다. 8.3절 뒤에 "NVLink 도메인이 72일 때의 Mapping" 소절을 넣어 `TP × EP`(또는 `TP × CP`)를 도메인 안에 두고 DP·PP만 Scale-out으로 보내는 예시를 보여 줍니다. 12.4절 코드는 `GPUS_PER_NODE`를 `NVLINK_DOMAIN`으로 바꾸고 72로 바꿔 실행해 보는 연습문제를 추가합니다. 또 GPU마다 NIC가 하나씩 붙는 Rail-optimized 구조(GPU 대 NIC 1:1)도 한 문단으로 설명하면 "IB는 포트 기준, NVLink는 GPU 기준"이라는 각주의 비교가 명확해집니다.
 - 확신도: 높음
 
-#### [우선순위 상] [사실 오류·오래된 정보 의심] 15.2절 Expert 메모리 공식에서 PP 분할이 빠짐
+#### [지적 오류] [우선순위 상] [사실 오류·오래된 정보 의심] 15.2절 Expert 메모리 공식에서 PP 분할이 빠짐
 - 위치: `:1954-1958` (15.2 Expert Parallelism의 메모리 모델)
 - 현재 내용: `P_local ≈ P_d/TP + P_e/(E_T E_P)`
 - 문제·부족한 점: 9.2절에서 "TP"를 T와 P의 곱으로 정의했으므로 Dense 항은 PP로 나누는데, Expert 항은 PP로 나누지 않습니다. PP를 적용하면 각 Stage가 L/P개 Layer의 Expert만 가지므로 Expert 항도 `P_e/(P · E_T · E_P)`가 되어야 합니다. 15.4절의 DeepSeek-V3 해석(PP16 × EP64)에 이 식을 그대로 쓰면 GPU당 Expert 파라미터가 16배 크게 계산됩니다.
@@ -2567,7 +2583,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [우선순위 상] [6. 독자 관점] 퀴즈가 1문항뿐이며 핵심 개념을 확인하지 못함
+#### [반영함] [우선순위 상] [6. 독자 관점] 퀴즈가 1문항뿐이며 핵심 개념을 확인하지 못함
 - 위치: `chapters/11-knowledge-distillation.qmd:2708-2724` Part 19. 핵심 개념 이해도 테스트
 - 현재 내용: "Q1. Dark Knowledge는 무엇인가?" 한 문항만 있습니다.
 - 문제·부족한 점: `callout-tip collapse` 개수를 세어 보면 1장 8개, 2장 10개, 3장 14개, 4장 7개, 5~7장 10개, 12장 14개, 13장 15개인데, 8~11장은 각각 1개뿐입니다. 이 장에서 가장 어려운 Part 4~8(τ² 보정, Forward·Reverse KL Gradient, On-policy와 Policy Gradient의 차이)과 Part 11·13·14(Step Distillation, Logit 메모리, Top-K)는 확인할 문항이 하나도 없습니다.
@@ -2583,7 +2599,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - Teacher와 Student의 Tokenizer가 다르면 쓸 수 있는 방법은? (7.3절)
 - 확신도: 높음
 
-#### [우선순위 상] [1. 설명 부족] Token-level On-policy KD와 Sequence-level Reverse KL Gradient가 정확히 어디서 갈리는지 설명하지 않음
+#### [반영함] [우선순위 상] [1. 설명 부족] Token-level On-policy KD와 Sequence-level Reverse KL Gradient가 정확히 어디서 갈리는지 설명하지 않음
 - 위치: `chapters/11-knowledge-distillation.qmd:993-1036` 8.4절·8.5절, `:1816-1872` 12.6절
 - 현재 내용: 8.4절은 두 방법이 "같은 것이 아니다"라고 하고 REINFORCE 형태의 Gradient까지 유도합니다. 8.5절은 Token reward $r_t=\log p_T-\log q_\theta$를 정의합니다. 12.6절은 "Sampling 과정을 미분하지 않기 때문에 … 다르다"고 말합니다.
 - 문제·부족한 점:
@@ -2594,7 +2610,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 - 보강 제안: 8.4절 끝에 "Sequence-level Gradient의 Token 분해" 소절을 추가하여 $\nabla J=\mathbb E\left[\sum_t \nabla\log q_\theta(y_t|s_t)\sum_{t'\ge t} r_{t'}\right]$를 보이고, Token-level KD가 미래 항을 버린 근사라는 점을 명시합니다. MiniLLM이 이 분산을 줄이려고 쓴 장치(single-step 분해, Teacher-mixed sampling, 길이 정규화)를 한 줄씩 소개합니다. 12.6절에는 "전체 Vocabulary KL 방식"과 "샘플 Token Log ratio 방식"을 나란히 보여 주는 표를 둡니다(필요 Teacher 출력, 분산, 통신량).
 - 확신도: 높음
 
-#### [우선순위 상] [3. 빠진 주제] Pretraining 규모 Distillation, Pruning+Distillation, Capacity gap, Distillation Scaling Law가 없음
+#### [반영함] [우선순위 상] [3. 빠진 주제] Pretraining 규모 Distillation, Pruning+Distillation, Capacity gap, Distillation Scaling Law가 없음
 - 위치: `chapters/11-knowledge-distillation.qmd:20-24` 서두 질문 목록, `:1153-1165` 9.5절, `:2499-2556` Part 16, `:2672-2685` 18.2절
 - 현재 내용: 서두에서 "70B 모델의 능력을 7B 모델에 이전할 수 있을까?"를 묻지만 실제 공개 모델이 어떻게 그 일을 했는지는 다루지 않습니다. 9.5절은 "Distillation ≠ Weight Pruning"이라고만 정리합니다.
 - 문제·부족한 점: 2024년 이후 작은 공개 LLM은 Logit Distillation을 Pretraining 단계에서 대규모로 씁니다. Gemma 2의 2B·9B는 next-token 예측 대신 KD로 학습했다고 보고서에 밝혔고, Llama 3.2의 1B·3B는 8B를 Pruning한 뒤 8B·70B의 Logit을 Token-level target으로 써서 학습했습니다. NVIDIA Minitron(2024)은 Pruning 후 Distillation으로 재학습하는 레시피를 체계화했습니다. 또한 "Teacher가 클수록 좋은가?"라는 실무 질문에 대한 답인 Capacity gap 문제(Cho & Hariharan 2019, Teacher Assistant KD: Mirzadeh et al. 2020)와 Distillation Scaling Law(Busbridge et al. 2025)가 없습니다. 이 때문에 9.5절의 "Distillation ≠ Pruning" 정리는 둘을 결합하는 실제 관행과 어긋나 보일 수 있습니다.
@@ -2605,7 +2621,7 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
   - 9.5절 "Distillation ≠ Weight Pruning"에 "둘은 다른 기법이지만 Pruning 후 Distillation으로 회복하는 조합이 흔하다"는 한 줄을 덧붙입니다.
 - 확신도: 높음(Gemma 2, Llama 3.2, Minitron, TAKD), 중간(Distillation Scaling Law의 세부 결론)
 
-#### [우선순위 상] [3. 빠진 주제] DMD와 Adversarial Distillation의 작동 원리가 없음
+#### [반영함] [우선순위 상] [3. 빠진 주제] DMD와 Adversarial Distillation의 작동 원리가 없음
 - 위치: `chapters/11-knowledge-distillation.qmd:1298-1302` Part 11 도입, `:1478-1494` 11.6절, `:2591` 17.1 Planner, `:2687-2697` 18.3절
 - 현재 내용: Part 11은 "FLUX.2 Klein 4B처럼 4-step 정도로 이미지를 생성하는 모델을 이해하는 데 필요한 내용"이라고 목표를 밝힙니다. 11.6절은 DMD를 "최종 생성 이미지의 분포가 일치하는지를 중점적으로 학습"한다고만 하고, Adversarial Distillation은 표의 한 행에만 있습니다.
 - 문제·부족한 점: SDXL Turbo(ADD), SD3 Turbo와 FLUX.1 [schnell](LADD), DMD2 등 실제로 1~4 step을 달성한 모델 다수가 분포 매칭이나 Adversarial 목적 함수를 씁니다. 그런데 "분포를 어떻게 맞추는가?"에 대한 설명이 전혀 없어서 Part 11의 목표를 달성하지 못합니다. 또한 DMD의 목적 함수는 Student 생성 분포와 Teacher 분포 사이의 Reverse KL이며, Gradient가 "Teacher의 score − Student 출력으로 학습한 fake score"의 차이로 계산됩니다. 이것은 Part 4의 Reverse KL·Mode seeking과 바로 연결되는 좋은 사례인데 활용하지 않았습니다.
@@ -2791,21 +2807,21 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [상] [설명 부족] Hessian $H_A$와 Fisher Matrix의 연결이 빠져 있음
+#### [반영함] [상] [설명 부족] Hessian $H_A$와 Fisher Matrix의 연결이 빠져 있음
 - 위치: `chapters/12-model-specialization.qmd:288-321` (2.3 기존 작업의 Gradient가 0이면 안전할까?) → `:323-345` (3.1 파라미터마다 중요도가 다르다)
 - 현재 내용: 2.3절은 "$\frac{\eta^2}{2}g_B^\top H_Ag_B$, 곡률이 높은 방향이 위험하다"로 끝나고 "이것이 다음에 공부할 Fisher Information Matrix와 EWC의 핵심 동기다"라고만 씁니다. 3.1절은 Fisher를 "출력 분포의 민감도"로 새로 정의합니다.
 - 문제·부족한 점: 독자는 손실의 Hessian $H_A$를 보호해야 한다고 배웠는데, 갑자기 Score Function의 Outer Product인 Fisher를 쓰는 이유를 알 수 없습니다. EWC가 결국 $\frac12\delta^\top H_A\delta$를 대각 Fisher로 근사한 것이라는 핵심 논리가 본문 어디에도 명시되지 않습니다. 4.4절 Laplace Approximation에서도 "Fisher를 precision matrix의 근사로 사용한다"고만 하고 왜 Hessian 대신 Fisher인지 말하지 않습니다.
 - 보강 제안: 3.2절 끝이나 4.1절 앞에 짧은 절을 추가합니다. (1) NLL 손실의 Hessian은 $H=\mathbb E[-\nabla^2\log p]$이고, Softmax Cross Entropy에서는 Generalized Gauss-Newton 행렬이 Fisher와 같다는 점, (2) 모델이 데이터를 잘 맞춘 최적점 $\theta_A^*$에서는 $H_A\approx F$가 된다는 점, (3) Fisher는 항상 PSD라서 Hessian의 음의 고윳값 문제가 없고 Gradient 제곱만으로 계산할 수 있다는 실용적 이점을 씁니다. 그 뒤 "2.3절의 $\frac12\delta^\top H_A\delta$ ≈ $\frac12\delta^\top F\delta$ ≈ EWC Penalty"라는 한 줄 연결식을 둡니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] 망각을 좌우하는 기본 변수(Learning Rate, 학습 길이, Weight Interpolation)가 없음
+#### [반영함] [상] [빠진 주제] 망각을 좌우하는 기본 변수(Learning Rate, 학습 길이, Weight Interpolation)가 없음
 - 위치: `chapters/12-model-specialization.qmd:729` (5.4 Replay 비율), `:1782-1790` (13.2 DAPT), `:2275-2290` (18.2 Hyperparameter 실험 후보), `:2113-2192` (Part 16 Pareto)
 - 현재 내용: 망각 완화 수단으로 EWC, Replay, KL, LoRA, Merging, Gradient Surgery만 다룹니다. Learning Rate는 18.2절 표에 LoRA LR 후보로만 나오고, Epoch 수·Early Stopping·Warmup은 등장하지 않습니다.
 - 문제·부족한 점: 실무에서 망각 정도를 가장 크게 바꾸는 것은 Learning Rate와 학습 토큰 수(이동 거리 $\|\theta-\theta_0\|$)입니다. 2.3절 수식에서도 손실 증가가 이동 거리의 제곱에 비례하므로 이 연결은 본문 수식만으로 설명할 수 있는데 빠져 있습니다. 또 가장 단순한 사후 보정인 Weight-space Interpolation(WiSE-FT, Wortsman et al. 2022: $\theta=(1-\alpha)\theta_0+\alpha\theta_{ft}$)이 없어서, Task Arithmetic 계수 $\lambda<1$로 단일 Task Vector를 줄이면 Pareto 곡선을 따라 움직일 수 있다는 점을 독자가 연결하지 못합니다.
 - 보강 제안: Part 5 앞이나 Part 14에 "가장 먼저 조정할 것" 절을 추가합니다. 내용은 (1) LR과 학습 길이가 이동 거리를 정하고, 이동 거리가 망각을 정한다는 설명, (2) 일반 능력 Validation을 함께 보며 Early Stopping, (3) WiSE-FT 보간식과 "보간 계수 $\alpha$를 0→1로 움직이면 Part 16 그래프 위에 곡선이 그려진다"는 예시입니다. Part 16 시뮬레이터에 $\alpha$ 슬라이더를 추가해 보간 곡선과 기존 점들을 함께 보여 주면 좋습니다.
 - 확신도: 높음 (WiSE-FT 논문 연도·내용)
 
-#### [상] [빠진 주제] LLM 특유의 망각: Safety Alignment, Chat Template, 지시 이행 능력
+#### [반영함] [상] [빠진 주제] LLM 특유의 망각: Safety Alignment, Chat Template, 지시 이행 능력
 - 위치: `chapters/12-model-specialization.qmd:1765-1790` (13.1 목적 구분, 13.2 DAPT), `:1976-1991` (15.1 평가 Benchmark 구성)
 - 현재 내용: 평가표에 "안전성: 별도 Safety Evaluation Set"이 한 줄 있고, DAPT는 Raw Corpus로 LM Objective를 계속 학습한다고만 설명합니다.
 - 문제·부족한 점: (1) 무해한 데이터로 소량 Fine-tuning해도 Safety Alignment가 크게 무너진다는 결과(Qi et al., "Fine-tuning Aligned Language Models Compromises Safety, Even When Users Do Not Intend To!", ICLR 2024)가 이 챕터의 주제와 정확히 맞는데 빠져 있습니다. (2) Instruct 모델에 Raw Corpus DAPT를 하면 Chat Template 준수와 지시 이행이 먼저 무너지는 현상, 그리고 그 대응책(Base 모델에 DAPT 후 Instruction Tuning을 다시 하거나, Chat Vector처럼 $\theta_{\text{instruct}}-\theta_{\text{base}}$를 DAPT 모델에 더하는 방법)이 없습니다. Chat Vector(Huang et al., 2023)는 Task Arithmetic의 대표적 실전 사례이고 비영어권 언어 적응에 쓰였으므로 한국어 독자에게 특히 유용합니다.
@@ -2985,49 +3001,49 @@ Chapter 8, 9, 11은 퀴즈가 1문항이고, 다른 챕터는 7~15문항입니�
 
 ### 발견 사항
 
-#### [상] [빠진 주제] Multi-Agent를 쓰지 말아야 할 때의 판단 기준과 업계 근거가 없음
+#### [반영함] [상] [빠진 주제] Multi-Agent를 쓰지 말아야 할 때의 판단 기준과 업계 근거가 없음
 - 위치: `chapters/13-multi-agent-systems.qmd:319-394` Part 3, `chapters/13-multi-agent-systems.qmd:2230-2246` 15.3 공정한 Ablation Study, `chapters/13-multi-agent-systems.qmd:2437-2448` 17.2
 - 현재 내용: Multi-Agent의 정의와 구조를 설명한 뒤 곧바로 여섯 가지 Orchestration 구조로 넘어갑니다. 단일 Agent와의 비교는 15.3에서 "실험 B가 중요하다"는 형태로만 나옵니다.
 - 문제·부족한 점: 독자가 가장 먼저 내려야 하는 결정은 "이 문제를 Multi-Agent로 풀어야 하는가"인데, 판단 기준이 본문 어디에도 정리되어 있지 않습니다. 2025년에 업계에서 공개된 대표적인 근거도 빠져 있습니다. Anthropic의 "How we built our multi-agent research system"(2025-06)은 Multi-Agent 연구 시스템이 일반 Chat보다 약 15배 많은 Token을 쓰며, BrowseComp 평가에서 성능 차이의 약 80%를 Token 사용량 하나로 설명할 수 있었다고 보고했습니다. 이 수치는 15.3의 "실험 B가 중요하다"는 주장을 직접 뒷받침합니다. 반대로 Cognition의 "Don't Build Multi-Agents"(2025-06)는 하위 Agent들이 서로의 암묵적 결정을 모른 채 일하면 결과가 충돌한다는 이유로, 쓰기 작업에서는 Context를 공유하는 단일 스레드 Agent를 권했습니다.
 - 보강 제안: Part 3 끝이나 Part 4 앞에 "Single-Agent vs Multi-Agent 판단 기준" 절을 추가합니다. 내용은 다음과 같습니다. (1) 병렬화할 수 있고 서로 독립적인 하위 작업이 많은 읽기·탐색 작업(조사, 검색)은 Multi-Agent의 이득이 큽니다. (2) 결정이 서로 강하게 얽힌 쓰기 작업(하나의 코드베이스 수정)은 Context 공유 비용과 충돌 비용이 이득보다 클 수 있습니다. (3) 이득의 상당 부분이 "더 많은 Token"에서 온다는 보고가 있습니다. 두 글을 17.4 실무 학습 자료에 함께 넣고, 15.3에서 다시 참조합니다.
 - 확신도: 중간 (두 글이 존재하고 주장의 방향이 이렇다는 점은 높음, 15배·80% 수치는 중간)
 
-#### [상] [설명 부족] Prefix Cache를 제외한 비용 모델이 실제 비용 구조를 왜곡함
+#### [반영함] [상] [설명 부족] Prefix Cache를 제외한 비용 모델이 실제 비용 구조를 왜곡함
 - 위치: `chapters/13-multi-agent-systems.qmd:1156-1207` 9.3 Context Explosion, `chapters/13-multi-agent-systems.qmd:1220-1226` 9.4, `chapters/13-multi-agent-systems.qmd:1890-1925` 13.1 Agent 시스템의 전체 비용
 - 현재 내용: 9.3은 누적 입력량이 $O(T^2)$로 늘어난다고 설명하고, 시뮬레이터 주석에서 "Prefix Cache 효과는 제외한다"고 밝힙니다. 13.1 계산기는 호출마다 Input Token이 고정이라고 가정하고 Cached Input을 다루지 않습니다.
 - 문제·부족한 점: History를 뒤에 덧붙이기만 하는 Agent Loop는 매 호출의 앞부분이 직전 호출과 같으므로, 4장 6.5절의 Prefix Caching이 적용되면 새로 Prefill하는 양은 Step당 약 $m$ Token뿐입니다. 그러면 연산 기준 누적 Prefill은 $O(T)$에 가깝고, API 과금도 Cached Input 단가(보통 일반 입력 단가의 일부)로 크게 줄어듭니다. 반대로 9.4의 Compaction이나 Pruning으로 앞부분을 고쳐 쓰면 Prefix가 바뀌어 Cache가 깨집니다. 즉 "관리된 Context"가 항상 싸다는 9.3 시뮬레이터의 결론은 Cache를 고려하면 뒤집힐 수 있는데, 본문은 이 Trade-off를 설명하지 않습니다. 또 13.1 계산기는 9.3에서 설명한 Context 증가를 반영하지 않아 두 절의 비용 모델이 서로 맞지 않습니다.
 - 보강 제안: (1) 9.3에 "Cache 적용 시"를 세 번째 계열로 추가합니다. 비용을 $c_{\text{cached}}\cdot(\text{재사용 Prefix}) + c_{\text{in}}\cdot(\text{새 Token})$으로 나누고, Compaction을 하면 그 Step에서 Cache가 무효화된다는 규칙을 넣습니다. (2) Decode 단계의 Attention 비용과 KV Cache 메모리는 Cache가 있어도 Context 길이에 비례해 늘어난다는 점을 함께 적어서, "Cache가 있으니 길어도 된다"는 반대 방향의 오해도 막습니다. (3) 13.1 계산기에 "Cache Hit 비율"과 "Cached Input 단가" 입력을 추가하고, 호출당 Input Token을 9.3의 $C_0+tm$ 모델과 연결합니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] 14.5 Security가 Prompt Injection의 구조와 방어 설계를 다루지 않음
+#### [반영함] [상] [빠진 주제] 14.5 Security가 Prompt Injection의 구조와 방어 설계를 다루지 않음
 - 위치: `chapters/13-multi-agent-systems.qmd:2147-2165` 14.5 Security와 Permission Boundary, `chapters/13-multi-agent-systems.qmd:2083` 14.2 표의 Security Failure 행
 - 현재 내용: "Agent는 읽은 문서에서 악성 지시를 접할 수 있다", 권한 5단계 표, 승인 정책과 Git Worktree 권고가 전부입니다.
 - 문제·부족한 점: Indirect Prompt Injection이 왜 LLM 내부에서 막기 어려운지(지시와 데이터가 같은 Token 흐름에 섞임)를 설명하지 않습니다. Multi-Agent 특유의 위험, 즉 한 Agent가 오염된 문서를 읽고 만든 메시지를 다른 Agent가 신뢰된 지시로 받아들이는 전파 경로도 다루지 않습니다. 2025년에 널리 쓰이게 된 "Lethal Trifecta"(비공개 데이터 접근, 신뢰할 수 없는 콘텐츠 노출, 외부로 내보내는 통신 수단이 한 Agent에 모이면 데이터 유출이 가능하다는 Simon Willison의 정리), MCP Tool 설명에 지시를 숨기는 Tool Poisoning, Confused Deputy 문제도 빠져 있습니다.
 - 보강 제안: 14.5를 확장해 (1) 공격 경로 다이어그램(웹페이지 → Research Agent → 메시지 → Coding Agent → Tool 실행), (2) Lethal Trifecta 표와 "세 조건 중 하나를 끊는" 설계 원칙, (3) Agent 간 메시지도 신뢰할 수 없는 입력으로 다루는 규칙(7.2 메시지 스키마에 출처·신뢰 수준 필드 추가), (4) Dual LLM 패턴과 CaMeL(Google DeepMind, 2025)처럼 제어 흐름과 데이터 흐름을 분리하는 방어, (5) Sandbox의 네트워크 Egress 제한을 추가합니다.
 - 확신도: 높음 (Lethal Trifecta, Tool Poisoning, CaMeL이 존재한다는 점), 중간 (각 발표 시점의 세부)
 
-#### [상] [빠진 주제] MCP와 A2A가 표 한 개로만 다뤄짐
+#### [반영함] [상] [빠진 주제] MCP와 A2A가 표 한 개로만 다뤄짐
 - 위치: `chapters/13-multi-agent-systems.qmd:962-980` 7.3 MCP와 A2A
 - 현재 내용: 프로토콜 4개를 "주된 목적" 한 줄씩으로 비교하고, 서로 다른 계층을 담당한다는 다이어그램과 공식 링크를 둡니다.
 - 문제·부족한 점: 2026년 말 기준으로 MCP는 Agent와 Tool을 연결하는 사실상 표준이고, 16.2와 14.1(Tool Gateway에 MCP 표기)에서도 MCP를 쓰라고 하는데 독자는 MCP가 실제로 무엇을 주고받는지 알 수 없습니다. 2.3의 Tool Calling 원리와 MCP의 관계(MCP Server가 노출한 Tool 목록이 결국 Tool Schema로 Context에 들어간다는 점)도 연결되지 않습니다.
 - 보강 제안: 7.3에 다음 내용을 추가합니다. MCP: Host·Client·Server 구조, JSON-RPC 2.0 메시지, Server가 제공하는 Tools·Resources·Prompts, Client가 제공하는 Sampling·Roots·Elicitation, stdio와 Streamable HTTP Transport(2025-03 사양에서 기존 HTTP+SSE를 대체), OAuth 기반 인가. `tools/list` → `tools/call` 요청·응답 JSON 예시 하나. A2A: Agent Card로 능력을 공개하고, Task 단위로 상태(submitted, working, input-required, completed 등)를 주고받으며, 결과를 Artifact로 반환하는 구조와 Streaming 방식. 거버넌스도 한 줄 적습니다(A2A는 2025년 Linux Foundation에 이관, MCP는 2025년 말 Linux Foundation 산하 Agentic AI Foundation에 기증). 마지막으로 Tool이 많아질 때 Tool Schema가 Context를 차지하는 문제를 9.1 그래프와 9.4 Progressive Disclosure에 연결합니다.
 - 확신도: 중간 (기본 구조는 높음, 사양 버전 날짜와 재단 이관 시점은 중간)
 
-#### [상] [설명 부족] Agent 수에 비례하는 조정 비용이 빠져 "Agent를 늘리면 오히려 느려지는" 현상을 정량적으로 설명하지 못함
+#### [반영함] [상] [설명 부족] Agent 수에 비례하는 조정 비용이 빠져 "Agent를 늘리면 오히려 느려지는" 현상을 정량적으로 설명하지 못함
 - 위치: `chapters/13-multi-agent-systems.qmd:647-676` 5.2 Amdahl's Law와 시뮬레이터, `chapters/13-multi-agent-systems.qmd:862-907` 7.1
 - 현재 내용: $S(P)=1/((1-f)+f/P)$와 시뮬레이터를 보여 주고 "Agent 호출 비용, 통신 오버헤드 ... 는 제외한 이상적인 계산"이라고 적습니다.
 - 문제·부족한 점: 이 식으로는 Speedup이 $P$에 대해 단조 증가하므로, 0장 829행과 이 챕터가 반복해서 강조하는 "Agent 수를 늘렸는데 성능이 떨어질 수 있다"는 현상이 식에서 드러나지 않습니다. Supervisor가 $P$개의 결과를 읽고 종합하는 비용은 $P$에 비례해 늘어나므로, 이것을 넣어야 최적 Agent 수가 생깁니다.
 - 보강 제안: 정규화한 실행 시간을 $T(P)=(1-f)+f/P+cP$로 두고($c$: Agent 하나를 추가할 때 늘어나는 Dispatch·종합·통신 비용 비율), $dT/dP=0$에서 $P^*=\sqrt{f/c}$를 유도합니다. 예: $f=0.8$, $c=0.02$이면 $P^*\approx6.3$이고, $P=16$에서는 $P=6$보다 느립니다. 시뮬레이터에 $c$ 슬라이더와 $P$에 따른 곡선을 추가하고, 7.1의 Supervisor 왕복 비용 $2(N-1)M$과 연결해 $c$가 어디서 오는지 설명합니다. 5장의 Alpha-Beta 모델(5장 Part 6)과 같은 구조라는 점도 한 줄 언급합니다.
 - 확신도: 높음
 
-#### [상] [설명 부족] MARL에서 CTDE가 왜 필요한지(Non-stationarity)와 Dec-POMDP 정의가 빠짐
+#### [반영함] [상] [설명 부족] MARL에서 CTDE가 왜 필요한지(Non-stationarity)와 Dec-POMDP 정의가 빠짐
 - 위치: `chapters/13-multi-agent-systems.qmd:1334-1358` 11.1 Markov Game, `chapters/13-multi-agent-systems.qmd:1381-1406` 11.3 CTDE, `chapters/13-multi-agent-systems.qmd:1519-1529` 11.7 표의 Independent Q-Learning 행
 - 현재 내용: Markov Game은 전체 상태 $s$로 정의하고, CTDE는 "대표적인 접근 방식"이라고만 소개합니다. 11.4에서는 갑자기 개별 관측 $o_i$를 씁니다.
 - 문제·부족한 점: Independent Learner가 왜 잘 안 되는지, 즉 다른 Agent의 Policy가 학습 중에 바뀌므로 각 Agent 입장에서 환경의 전이 확률이 고정되지 않는다는(Non-stationarity) 핵심 문제가 설명되지 않습니다. 이것이 Centralized Critic을 쓰는 이유인데, 이유 없이 해법만 나옵니다. 또 Markov Game은 완전 관측을 가정하므로 11.3·11.4의 $o_i$와 맞지 않습니다. 1.2에서 POMDP를 도입했으니 Multi-Agent 버전인 Dec-POMDP를 정의해야 연결됩니다.
 - 보강 제안: 11.1 뒤에 Dec-POMDP $(\mathcal S,\{\mathcal A_i\},P,R,\{\Omega_i\},O,\gamma)$를 정의하고, 11.3 앞에 "Non-stationarity" 소절을 둡니다. Agent $j$의 Policy $\pi_j$가 바뀌면 Agent $i$가 보는 전이 확률 $P_i(s'|s,a_i)=\sum_{\mathbf a_{-i}}\pi_{-i}(\mathbf a_{-i}|s)P(s'|s,a_i,\mathbf a_{-i})$이 바뀐다는 식 한 줄이면 충분합니다. 11.6 REINFORCE 실습에서도 두 Agent가 서로의 변화에 맞춰 세 가지 균형 중 하나로 수렴한다는 실행 결과 해석을 덧붙이면 이 개념을 직접 확인할 수 있습니다.
 - 확신도: 높음
 
-#### [상] [빠진 주제] 확률적으로 실행되는 Agent의 평가 방법(pass^k, 분산, 신뢰 구간)이 없음
+#### [반영함] [상] [빠진 주제] 확률적으로 실행되는 Agent의 평가 방법(pass^k, 분산, 신뢰 구간)이 없음
 - 위치: `chapters/13-multi-agent-systems.qmd:2169-2199` 15.1~15.2, `chapters/13-multi-agent-systems.qmd:2230-2279` 15.3~15.4
 - 현재 내용: Task Success Rate를 "성공한 작업 수/전체 작업 수"로 정의하고, Ablation 표와 가상의 Pareto 그래프(예: D 72%, E 74%)를 보여 줍니다.
 - 문제·부족한 점: LLM Agent는 같은 작업을 다시 실행하면 결과가 달라집니다. 15.5 표에 있는 τ-bench는 바로 이 점 때문에 "k번 모두 성공할 확률" pass^k를 제안했고, 운영 관점에서는 pass@k(한 번이라도 성공)보다 pass^k가 신뢰성을 나타냅니다. 또 작업 100개로 측정한 성공률의 표준오차는 $\sqrt{p(1-p)/n}\approx4.6\%p$($p=0.7$)이므로, 15.4 그래프의 72%와 74% 같은 차이는 통계적으로 구분되지 않습니다. 이 내용이 없으면 15.3의 "공정한 Ablation"을 독자가 실제로 판단할 수 없습니다.
