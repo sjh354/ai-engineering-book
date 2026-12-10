@@ -68,10 +68,6 @@ flowchart LR
   L -->|완료| O[Output]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-"일반 LLM" 그림은 원문에 남은 Input, LLM, Output 라벨로 다시 그렸고, "AI Agent" 그림은 통째로 사라져 바로 아래 본문(행동의 결과를 관찰하고 다음 행동을 결정)에 맞춰 Action과 Observation이 반복되는 루프로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Agent는 한 번의 추론으로 끝나는 것이 아니라 행동의 결과를 관찰하고 다음 행동을 결정할 수 있다.
 
 예를 들어 Codex 같은 코딩 Agent가 작업을 수행한다고 생각해 보자.
@@ -147,10 +143,6 @@ flowchart TB
   EX <--> ENV["<b>External Environment</b><br/>Filesystem · Browser · API · Database · Terminal"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 구성 요소 라벨과 설명을 그대로 써서 구조도로 다시 그렸습니다. 구성 요소 사이의 화살표(연결 관계)는 본문 설명에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 중요한 것은 Planning, Memory, Tool Execution, 권한 관리가 반드시 LLM 내부에서 이루어지는 것은 아니라는 점이다.
 
 상당 부분은 일반적인 Python, Rust, TypeScript 프로그램과 데이터베이스, Queue, State Machine으로 구현한다.
@@ -174,10 +166,6 @@ flowchart LR
   D -->|작업 완료| F([최종 결과])
   A -->|최대 실행 횟수 · Timeout 초과| X([중단])
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 Agent Loop 그림이 통째로 사라져 위 수식(Observe → Decide → Act → Observe)과 아래 본문의 종료 조건 설명에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 일반적인 프로그램에서는 개발자가 다음에 실행할 함수를 결정한다. Agent에서는 LLM이 실행할 함수를 동적으로 선택할 수 있다.
 
@@ -290,7 +278,6 @@ tools = [
         "strict": True,
     }
 ]
-# ---- 여기부터 복원한 코드 ----
 
 
 def run_agent(user_input: str, max_steps: int = 5):
@@ -330,10 +317,6 @@ def run_agent(user_input: str, max_steps: int = 5):
 
 print(run_agent("What is 12.5 + 30?"))
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `tools` 정의에서 끊겨 Tool Calling Loop 본체가 없었습니다. 표시한 지점부터는 본문(최소한의 Tool Calling Loop)에 맞춰 OpenAI Responses API의 `function_call` / `function_call_output` 흐름으로 1차 복원한 코드이며, 원본 코드와 다를 수 있습니다.
-:::
 
 이것이 Agent Framework의 가장 기본적인 핵심 구조다.
 
@@ -401,10 +384,6 @@ flowchart LR
   A2 --> AG
   AG --> O["Response"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-두 비교 그림은 제목만 남고 통째로 사라져, 아래 비교표(Routing 단위, Expert, 통신 데이터)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 | 구분         | MoE                        | Multi-Agent                      |
 | ---------- | -------------------------- | -------------------------------- |
@@ -474,10 +453,6 @@ flowchart TB
 ```
 :::::
 
-::: {.callout-caution .restored title="복원한 내용"}
-여섯 구조의 이름과 설명은 원문 그대로 그림 제목으로 옮겼고, 각 구조의 모양은 그림이 사라져 4.2~4.7 본문 설명에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 2026년 Multi-Agent Orchestration 관련 Survey에서도 중앙집중형, 분산형, 계층형 구조와 동적 적응 여부를 주요 분류 기준으로 다루고 있다.
 
 ### 4.2 Sequential Pipeline
@@ -522,10 +497,6 @@ flowchart LR
   G --> Y["y"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-Parallel Agents 그림이 사라져 위 수식(독립 실행 후 Aggregate)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 예를 들어 논문 조사 Agent가 서로 다른 연구 분야를 조사하거나, 코드 리뷰 Agent들이 보안·성능·정확성을 각각 검토하는 구조다.
 
 독립적인 작업에 적합하지만 공유 상태에 동시에 접근할 경우 Race Condition을 관리해야 한다.
@@ -547,10 +518,6 @@ flowchart TB
   W1 & W2 & W3 -->|결과 · 상태 갱신| ST
   SUP -->|모든 작업 완료| END([종료])
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-Supervisor Architecture 그림이 사라져 위 수식과 Supervisor의 결정 목록에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Supervisor는 다음 중 하나를 결정할 수 있다.
 
@@ -584,10 +551,6 @@ flowchart TB
   S2 --> W4["Worker"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-Hierarchical Agents 그림이 사라져 본문(하위 Supervisor 배치, Branching Factor $b=2$, 깊이 $d=2$인 트리)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 계층 구조는 관리자의 Context 부담을 분산할 수 있지만, 계층이 깊어질수록 정보 전달 과정에서 중요한 세부 정보가 손실될 수 있다.
 
 ### 4.6 Decentralized Swarm
@@ -618,10 +581,6 @@ flowchart LR
   A1 <-->|메시지| A3
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-Decentralized Swarm 그림이 사라져 본문의 Contract Net Protocol 설명(공고, 입찰, 최소 비용 배정)과 Agent 간 직접 메시지 교환에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Decentralized 구조는 유연하지만 전역적인 종료 조건, 중복 작업, 메시지 순환, 충돌 해결이 어렵다.
 
 ### 4.7 Blackboard Architecture
@@ -645,10 +604,6 @@ flowchart LR
   B -->|읽기| A2
   B -->|읽기| A3
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-Blackboard Architecture 그림이 사라져 위 수식(Agent의 변경 사항 $\Delta_i$로 공유 상태 $B_t$를 갱신)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 실제로는 PostgreSQL, Redis, Event Store, Object Storage 등으로 구현할 수 있다.
 
@@ -678,10 +633,6 @@ flowchart LR
   T --> IT
   IT --> DOC["문서화 · Review"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-API 개발 작업 DAG 그림이 통째로 사라져, 본문의 정의(Task를 Node로, 의존 관계를 Edge로 표현)에 맞춰 일반적인 API 개발 단계로 새로 그렸습니다. Task 이름과 의존 관계는 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 전체 작업의 연산량은,
 
@@ -727,10 +678,6 @@ viewof amdahl_p = Inputs.range([1, 32], {value: 4, step: 1, label: "Worker Agent
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 기본값(80%, Worker 4), 결과 숫자(2.50×, 40.0초)만 남아 있어 위 Amdahl's Law 수식으로 Observable JS 시뮬레이터를 다시 구현했습니다. 입력 범위(0~100%, Worker 1~32)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 Agent 호출 비용, 통신 오버헤드, API Rate Limit, GPU 자원 경합은 제외한 이상적인 계산이다.
 
@@ -786,7 +733,6 @@ async def execute_dag(tasks, max_workers=4):
             for task in pending.values()
             if all(
                 dep in completed
-                # ---- 여기부터 복원한 코드 ----
                 for dep in task.dependencies
             )
         ]
@@ -806,10 +752,6 @@ async def execute_dag(tasks, max_workers=4):
 
     return completed
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `if all(dep in completed`에서 끊겼습니다. 표시한 지점부터는 바로 아래 본문(각 Wave의 모든 작업이 끝날 때까지 기다리는 Barrier가 있는 구현)에 맞춰, 실행 가능한 작업을 Wave 단위로 `asyncio.gather()`로 실행하고 실행 가능한 작업이 없으면 Cycle로 판단하도록 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 구현은 이해하기 쉽지만 각 Wave의 모든 작업이 완료될 때까지 기다리는 Barrier가 존재한다.
 
@@ -915,10 +857,6 @@ viewof router_mu = Inputs.range([0, 1], {value: 0.20, step: 0.01, label: "지연
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 λ·μ 기본값(0.30, 0.20), 품질과 Utility 결과표, 선택된 Agent만 남아 있어 위 Utility 수식으로 시뮬레이터를 다시 구현했습니다. 원문에 없던 정규화 비용 $C$와 지연 시간 $L$은 남은 Utility 값을 재현하도록 역산해 임의로 정했습니다(Small Specialist 0.10/0.12, General Model 0.35/0.40, Large Reasoning Model 0.80/1.00). 원본의 값과 다를 수 있습니다.
-:::
-
 품질·비용·지연 시간은 알고리즘 설명을 위한 가상의 정규화된 값이다.
 
 Chapter 11\~12에서 배운 Distillation과 Model Specialization이 여기서 활용된다.
@@ -965,10 +903,6 @@ viewof comm_m = Inputs.range([100, 4000], {value: 500, step: 100, label: "메시
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 기본값(Agent 8개, 메시지당 500 Token)과 결과 숫자만 남아 있어 위 Topology 표의 메시지 전달 횟수에 메시지 크기 $M$을 곱하는 방식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 각 연결에서 한 번씩 메시지를 전달하는 경우다. 실제 API 과금량은 Context 재사용 및 메시지 구성에 따라 달라진다.
 
@@ -1049,10 +983,6 @@ flowchart LR
   B -->|MCP| D["Database / Search"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 라벨(Agent A, A2A, Agent B, MCP, GitHub / Files, Database / Search)로 그림을 다시 그렸습니다. 어느 Agent가 어느 MCP 서버에 연결되는지는 라벨 순서로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 공식 자료는 [Model Context Protocol](https://modelcontextprotocol.io/)과 [A2A Protocol](https://a2a-protocol.org/)에서 확인할 수 있다.
 
 ## Part 8. Shared Memory와 Blackboard 구현
@@ -1090,10 +1020,6 @@ sequenceDiagram
   B->>S: 다른 수정 결과 쓰기
   Note over S: Agent A의 변경이 덮어써짐 (Lost Update)
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-Race Condition 그림이 통째로 사라져, 두 Agent가 같은 State를 읽은 뒤 각자 쓰면서 앞의 변경이 사라지는 상황(Lost Update)을 아래 Optimistic Concurrency Control 설명에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 이것은 AI 모델의 문제가 아니라 분산 시스템의 동시성 문제다.
 
@@ -1201,10 +1127,6 @@ Plot.plot({
 })
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 항목 이름과 비율(10%, 15%, 15%, 30%, 20%, 10%)로 막대 차트를 다시 그렸습니다. 수치는 원문 그대로이고 차트 형태는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 비율은 설명을 위한 예시이며 실제 최적 Context 구성은 작업마다 다르다.
 
 ### 9.2 Context Selection의 수학적 모델링
@@ -1288,10 +1210,6 @@ viewof ctx_cap = Inputs.range([2000, 64000], {value: 8000, step: 1000, label: "�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(20 Step, Step당 1000 Token, 상한 8,000)과 결과 숫자(230.0k, 139.0k, 39.6%)만 남아 있어 위 $N_{\text{input}}$ 수식과 "관리된 Context는 상한에서 멈춘다"는 가정으로 다시 구현했습니다. 차트는 Step마다 호출 1번에 들어가는 Input Token을 그린 것이며, 원본 차트가 무엇을 그렸는지는 남아 있지 않아 원본과 다를 수 있습니다.
-:::
-
 초기 Context 2,000 Token을 가정한다. 요약 비용과 정보 손실, Prefix Cache 효과는 제외한다.
 
 ### 9.4 Context Engineering의 대표적인 방법
@@ -1360,10 +1278,6 @@ viewof vote_n = Inputs.radio([3, 5, 9, 15], {value: 5, label: "Agent 수", forma
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(정확도 70%, Agent 수 버튼), 결과 숫자, Agent 수별 정확도 목록만 남아 있어 위 Majority Voting 수식으로 시뮬레이터와 막대 차트를 다시 구현했습니다. 선택한 Agent 수의 기본값 5는 남아 있는 결과(83.7%)에 맞춰 정했으며, 화면 구성은 원본과 다를 수 있습니다.
-:::
-
 각 Agent의 정답 여부가 독립적이며 이진 정답 문제라고 가정한다. 실제 LLM에서는 오류가 서로 상관될 수 있다.
 
 개별 Agent의 정확도가 50%보다 낮다면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다.
@@ -1391,10 +1305,6 @@ simCards([
   ["Effective Sample Size", (ess_n / (1 + (ess_n - 1) * ess_rho)).toFixed(2)]
 ])
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Agent 10개, ρ 0.50)과 결과 숫자(10, 1.82)만 남아 있어 위 $N_{\text{eff}}$ 수식으로 계산기를 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 평균 추정의 분산 관점에서 계산한 유효 표본 크기다. Majority Voting 정확도 자체를 계산하는 공식은 아니다.
 
@@ -1470,10 +1380,6 @@ simCards([
 ])
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Agent 5개, Action 10개)과 결과 숫자(100,000)만 남아 있어 위 $K^N$ 수식으로 계산기를 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 모든 Agent의 행동 조합을 직접 탐색하는 방식은 Agent 수가 증가하면 급격히 어려워진다.
 
 LLM Agent의 행동은 자연어 생성과 Tool Argument까지 포함할 수 있으므로 실제 Action Space는 훨씬 복잡하다.
@@ -1502,10 +1408,6 @@ flowchart TB
   end
   TRAIN -->|학습된 Policy 배포| EXEC
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-CTDE 그림이 통째로 사라져, 본문 설명(학습 시 Critic이 전체 상태와 다른 Agent의 행동을 관찰하고, 실행 시 각 Agent가 자신의 관측값만 사용)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 이 구조를 사용하는 대표적인 알고리즘에는 MADDPG와 MAPPO가 있다.
 
@@ -1588,7 +1490,6 @@ for step in range(3000):
     ]
     actions = [
         dist.sample()
-        # ---- 여기부터 복원한 코드 ----
         for dist in distributions
     ]
 
@@ -1616,10 +1517,6 @@ for step in range(3000):
 for i, agent in enumerate(agents):
     print(f"agent {i}", agent().probs.detach())
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `actions = [dist.sample()`에서 끊겼습니다. 표시한 지점부터는 본문(두 Agent가 같은 행동을 선택하면 Reward를 받는 Coordination Game)에 맞춰 공동 Reward, 이동 평균 Baseline, REINFORCE Loss로 1차 복원한 코드이며, 원본 코드와 다를 수 있습니다.
-:::
 
 이 코드는 Agent의 행동을 학습시키는 가장 단순한 예시다.
 
@@ -1702,7 +1599,6 @@ async def research(state: State):
         + state["goal"]
     )
     return {
-        # ---- 여기부터 복원한 코드 ----
         "findings": [result.content]
     }
 
@@ -1739,10 +1635,6 @@ builder.add_edge("synthesize", END)
 
 graph = builder.compile()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `research` Node의 `return {`에서 끊겼습니다. 표시한 지점부터는 아래 본문(`research`와 `critic`이 병렬 Node이고 `operator.add` Reducer가 `findings`를 합치며, 실행 코드가 `graph`를 사용)에 맞춰 `critic`, 결과를 종합하는 `synthesize` Node와 Graph 구성을 1차 복원한 코드입니다. `synthesize` Node와 각 Prompt 문구는 추정한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 `research`와 `critic`은 병렬로 실행 가능한 Node다.
 
@@ -1788,10 +1680,6 @@ sequenceDiagram
   R->>P: APPROVED
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 발화자와 메시지 문구로 대화 예시를 Sequence Diagram으로 다시 그렸습니다. 문구는 원문 그대로이고, 각 메시지를 누가 받는지는 대화 흐름으로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 #### 실제 코드
 
 AutoGen 0.4 계열 AgentChat API를 기준으로 작성한 예시다.
@@ -1834,7 +1722,6 @@ async def main():
         model_client=model_client,
         system_message=(
             "Review correctness and edge cases. "
-            # ---- 여기부터 복원한 코드 ----
             "Reply with APPROVED when the implementation is correct."
         ),
     )
@@ -1862,21 +1749,13 @@ async def main():
 asyncio.run(main())
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `reviewer`의 `system_message` 중간에서 끊겼습니다. 표시한 지점부터는 아래 본문(Reviewer의 언어적 승인으로 종료)과 앞의 import(`RoundRobinGroupChat`, `TextMentionTermination`, `MaxMessageTermination`)에 맞춰 AutoGen 0.4 AgentChat API로 1차 복원한 코드입니다. 과제 문구와 최대 메시지 수(10)는 임의로 정한 값이며, 마지막 줄의 `model_client.close()`는 autogen-ext 0.4.9 이후 버전에만 있습니다. 원본 코드와 다를 수 있습니다.
-:::
-
 이 코드는 Reviewer의 언어적 승인으로 종료하는 예시다. 실제 코딩 시스템에서는 테스트 실행 결과를 종료 조건에 포함해야 한다.
 
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-`OpenAIChatCompletionClient(model=os.environ["AGENT_MODEL"])`는 `AGENT_MODEL`이 autogen-ext가 알고 있는 OpenAI 모델 이름일 때만 동작합니다. 다른 이름(로컬 vLLM 모델 등)을 쓰면 `model_info`를 함께 넘기지 않을 경우 `ValueError: model_info is required when model name is not a valid OpenAI model`이 발생합니다. 출처: [autogen-ext `_openai_client.py`](https://github.com/microsoft/autogen/blob/main/python/packages/autogen-ext/src/autogen_ext/models/openai/_openai_client.py)
-:::
+`AGENT_MODEL`에 OpenAI 모델이 아닌 이름(로컬 vLLM 모델 등)을 쓰면 `OpenAIChatCompletionClient`에 `model_info`를 함께 넘겨야 한다. 넘기지 않으면 `ValueError: model_info is required when model name is not a valid OpenAI model`이 발생한다. 마지막 줄의 `model_client.close()`는 autogen-ext 0.4.9 이상에서 쓸 수 있다.
 
 공식 자료: [AutoGen Documentation](https://microsoft.github.io/autogen/stable/)
 
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-2026년 12월 확인 기준으로 [microsoft/autogen 저장소](https://github.com/microsoft/autogen)는 보관(archived) 상태이며, README에 더 이상 유지보수(버그·보안 수정, 새 기능)를 하지 않고 새 사용자는 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 쓰라고 안내되어 있습니다. 개념 학습용으로는 유효하지만 12.4절의 학습 순서와 16.4절의 프레임워크 비교에서 AutoGen을 실무 도구로 쓰는 것은 다시 판단해야 합니다.
-:::
+2026년 12월 기준으로 [microsoft/autogen 저장소](https://github.com/microsoft/autogen)는 보관(archived) 상태이고, 새 사용자에게는 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 안내한다. 개념 학습용으로는 유효하지만, 12.4절의 학습 순서와 16.4절의 프레임워크 비교에서 AutoGen을 실무 도구로 고를 때는 다시 판단해야 한다.
 
 ### 12.3 OpenAI Agents SDK
 
@@ -1904,10 +1783,6 @@ flowchart LR
   H -->|결과 반환| M
   M -->|최종 응답| U
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-두 비교 그림은 제목만 남고 통째로 사라져, 아래 본문(Handoff는 제어권을 넘기고, Agents-as-Tools는 Manager가 결과를 받아 최종 결정)과 아래 코드의 Agent 이름에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Handoff는 다른 Agent에게 실행 제어권을 넘긴다.
 
@@ -1955,7 +1830,6 @@ triage_agent = Agent(
         math_agent,
     ],
 )
-# ---- 여기부터 복원한 코드 ----
 
 
 async def main():
@@ -1968,10 +1842,6 @@ async def main():
 
 asyncio.run(main())
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `triage_agent` 정의에서 끝나 import한 `asyncio`와 `Runner`를 쓰지 않았습니다. 실행 부분이 잘린 것으로 보고 표시한 지점부터 `Runner.run()`으로 `triage_agent`를 실행하는 코드를 1차 복원했습니다. 입력 문구는 임의로 정한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 #### Agents-as-Tools 구현
 
@@ -2058,10 +1928,6 @@ viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Agent 수(4), 호출 횟수(5), Input·Output Token(8,000, 1000)과 결과 숫자(20회, 180.0k, \$0.480, \$480.00)만 남아 있고 단가와 월간 실행 횟수 값은 사라졌습니다. 위 $C_{\text{total}}$ 수식($C_{\text{tools}}$ 제외)으로 계산기를 다시 구현했고, 남은 결과를 재현하도록 Input 단가 \$2 / 1M tokens, Output 단가 \$8 / 1M tokens, 월간 실행 1,000회를 역산해 임의로 정했습니다. 원본의 값과 다를 수 있습니다.
-:::
-
 초기 단가는 가상의 예시다. 실제 모델 단가, Cached Input, Tool 비용을 반영하려면 별도 조정이 필요하다.
 
 ### 13.2 Agent Latency와 Model Serving의 관계
@@ -2121,10 +1987,6 @@ viewof lat_ttft = Inputs.range([0.1, 10], {value: 1.0, step: 0.1, label: "TTFT (
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Worker 4, Output 500 Token, 50 tok/s, TTFT 1.0s), 실행 순서 차트의 라벨, 결과 숫자(43.9s, 11.0s)만 남아 있어 위 $T_{\text{LLM}}$ 수식으로 Worker 1개의 시간을 구하고, Sequential은 그 합, Ideal Parallel은 $T_{\text{dispatch}}$와 $T_{\text{aggregate}}$를 0으로 둔 최댓값으로 다시 구현했습니다. 차트 형태와 입력 범위는 새로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 모든 Worker가 동일한 속도로 독립 실행된다고 가정한다. 실제로는 GPU 경합, Queueing, Rate Limit, Aggregation 비용이 추가된다.
 
 ### 13.3 Agent Parallelism과 GPU Parallelism
@@ -2161,10 +2023,6 @@ flowchart TB
   end
   IE --> GC["<b>GPU Cluster</b><br/>TP · PP · EP · CUDA Kernels · NCCL"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 라벨을 위에서 아래 순서(Agent → Request Router → Inference Engine → GPU Cluster)로 연결해 구조도로 다시 그렸습니다. 라벨은 원문 그대로이고 연결 관계는 라벨 순서로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Chapter 1\~12에서 공부한 기술이 모두 이 구조에 들어간다.
 
@@ -2214,21 +2072,13 @@ flowchart TB
   WA & WB & WC -.-> OB
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 구성 요소 라벨과 설명을 그대로 써서 전체 시스템 구조도를 다시 그렸습니다. 구성 요소 사이의 연결 관계는 라벨 순서와 본문(Agent Runtime, Model Serving, Tool Execution을 분리)에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 Agent Runtime, Model Serving, Tool Execution을 별도의 계층으로 분리하는 것이 중요하다.
 
 Agent가 어떤 모델을 사용하는지 변경하더라도 나머지 Workflow를 유지할 수 있어야 한다.
 
 ### 14.2 Failure Handling
 
-LLM Agent 시스템에서 발생하는 실패는 크게 두 종류다.
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-본문은 실패가 "크게 두 종류"라고 하지만 바로 아래 표에는 Infrastructure, Semantic, State, Resource, Security, Coordination의 여섯 종류가 있습니다. 원문 안에서 서로 맞지 않으며, "두 종류"가 Infrastructure Failure와 Semantic Failure를 가리킨 것인지(표 아래 문장이 이 둘을 대비함) 원문만으로는 확인할 수 없습니다.
-:::
+LLM Agent 시스템에서 발생하는 실패는 다음과 같이 나눌 수 있다.
 
 | 실패 종류                  | 예시                    | 대응                         |
 | ---------------------- | --------------------- | -------------------------- |
@@ -2295,10 +2145,6 @@ stateDiagram-v2
   Failed --> [*]
   Cancelled --> [*]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-Agent State Machine 그림이 통째로 사라져, 본문(Runtime이 허용된 State Transition을 검증)과 14.2·14.5의 실패 처리·승인 정책 설명에 맞춰 상태와 전이를 새로 정해 그렸습니다. 상태 이름과 전이 조건은 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 LLM의 출력만으로 작업 상태를 결정하지 않고 Runtime이 허용된 State Transition을 검증한다.
 
@@ -2385,10 +2231,6 @@ viewof multi_p = Inputs.range([1, 100], {value: 85, step: 1, label: "성공률 (
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 성공률(60%, 85%)과 결과 숫자(\$0.333, \$0.706, +25%p)만 남아 있고 작업당 비용 값은 사라졌습니다. 위 $C/p$ 수식으로 비교 계산기를 다시 구현했고, 남은 결과를 재현하도록 작업당 비용을 Single-Agent \$0.20, Multi-Agent \$0.60으로 역산해 임의로 정했습니다. 원본의 값과 다를 수 있습니다.
-:::
-
 Multi-Agent의 정확도가 높더라도 비용 대비 효율이 반드시 높은 것은 아니다.
 
 ### 15.3 공정한 Ablation Study
@@ -2438,10 +2280,6 @@ Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋�
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-Pareto Frontier 차트가 통째로 사라져, 15.3 표의 실험 A~G를 같은 글자 라벨의 점으로 찍고 비용이 더 낮으면서 성공률이 더 높은 실험이 없는 점을 이어 Pareto Frontier로 그렸습니다. 아래 원문 문장대로 가상의 결과이며, 각 점의 비용과 성공률 값은 임의로 정한 것이라 원본 차트와 다릅니다.
-:::
 
 
 가상의 실험 결과다. 비용은 낮고 성공률은 높은 방향이 좋다. 실제 성능은 반드시 동일한 평가 환경에서 측정해야 한다.
@@ -2542,10 +2380,6 @@ flowchart TB
   EB --> VR["<b>Verifier → Report Agent</b><br/>사실 검증 및 최종 브리핑 작성"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 라벨과 설명을 위에서 아래 순서로 연결해 실행 시나리오 흐름도로 다시 그렸습니다. 라벨은 원문 그대로이고 연결 관계는 라벨 순서로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 기존 Collector는 Raw Data 수집에만 집중하고, Agent Runtime은 분류·분석·검증·보고서 생성을 담당한다.
 
 이렇게 구성하면 지금까지 학습한 시스템 설계 기술을 실제로 사용하고 있는 프로젝트와 연결할 수 있다.
@@ -2639,10 +2473,6 @@ flowchart TB
 - [PettingZoo (GitHub)](https://github.com/Farama-Foundation/PettingZoo): Multi-Agent Reinforcement Learning 환경
 - [OpenHands (GitHub)](https://github.com/OpenHands/OpenHands): 실제 소프트웨어 개발 Agent 시스템
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문의 자료 카드는 제목이 `{p.t}`로 깨지고 사이트 아이콘(anthropic.com 1개, github.com 5개)과 설명 문구만 남아 있었습니다. 설명 문구와 이 챕터에서 다룬 도구로 원래 자료를 추정해 제목과 링크를 복원했습니다. 특히 PettingZoo(다른 후보: SMAC, EPyMARL)와 OpenHands(다른 후보: SWE-agent, MetaGPT)는 추정의 확실성이 낮아 원본과 다를 수 있습니다.
-:::
-
 이번 챕터의 논문은 개념의 출발점과 대표적인 연구를 중심으로 선정했다. 최신 연구 전체를 조사한 Systematic Review는 아니다. Python 코드는 실제 알고리즘과 API를 바탕으로 작성했지만 외부 LLM API를 호출하거나 설치 환경에서 실행 검증하지 않았으므로 라이브러리 버전에 따른 수정이 필요할 수 있다.
 
 ## Part 18. 이해도 검증
@@ -2660,9 +2490,6 @@ flowchart TB
 
 해설(1.1절): Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **2. Tool Calling에서 실제 함수를 실행하는 것은?**
@@ -2676,9 +2503,6 @@ flowchart TB
 
 해설(2.3절): 모델은 호출할 도구와 인자를 생성할 뿐이고, 실제 함수 실행은 Agent Runtime의 책임이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **3. MoE와 Multi-Agent의 핵심 차이는?**
@@ -2692,9 +2516,6 @@ flowchart TB
 
 해설(3.3절): MoE는 Neural Network 내부에서 Token Hidden State 단위로, Multi-Agent는 Application Layer에서 Task·Message 단위로 Routing한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **4. 전체 작업량 100초, Critical Path 30초, Worker 10개라면 실행 시간 하한은?**
@@ -2708,9 +2529,6 @@ flowchart TB
 
 해설: 5.1절의 $T_P\ge\max(W/P,L)$에 따라 $\max(100/10,30)=30$초다. Worker를 늘려도 Critical Path보다 빠를 수 없다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **5. Full Mesh Communication의 메시지 전달 복잡도는?**
@@ -2724,9 +2542,6 @@ flowchart TB
 
 해설(7.1절): Full Mesh의 메시지 전달 횟수는 $N(N-1)$이므로 Agent 수의 제곱에 비례한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **6. Blackboard Architecture의 핵심은?**
@@ -2740,9 +2555,6 @@ flowchart TB
 
 해설(4.7절): Blackboard Architecture는 Agent끼리 모든 메시지를 직접 주고받는 대신 공유 상태를 읽고 수정하면서 협력한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **7. 전체 History를 매 Step마다 다시 입력하면 누적 Input Token 복잡도는?**
@@ -2756,9 +2568,6 @@ flowchart TB
 
 해설(9.3절): 누적 입력량은 $TC_0+mT(T-1)/2$이므로 $O(T^2)$로 증가한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **8. 개별 Agent의 정확도가 40%인 독립적인 이진 분류에서 Majority Voting은?**
@@ -2772,9 +2581,6 @@ flowchart TB
 
 해설(10.1절): 개별 Agent의 정확도가 50%보다 낮으면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **9. 같은 LLM을 사용하는 Agent를 여러 개 만들 때 주의할 점은?**
@@ -2788,9 +2594,6 @@ flowchart TB
 
 해설(10.2절): 같은 LLM·Prompt·검색 자료를 쓰는 Agent들은 오류가 상관되어 Effective Sample Size가 실제 Agent 수보다 작아진다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **10. CTDE의 의미는?**
@@ -2804,9 +2607,6 @@ flowchart TB
 
 해설(11.3절): 학습할 때는 Critic이 전체 상태와 다른 Agent의 행동을 관찰하고, 실행할 때는 각 Agent가 자신의 관측값만으로 행동한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **11. Credit Assignment Problem이란?**
@@ -2820,9 +2620,6 @@ flowchart TB
 
 해설(11.5절): 최종 Reward만으로는 어떤 Agent가 성공에 기여했는지 알 수 없어 Counterfactual Baseline 등으로 기여도를 추정한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **12. Handoff와 Agents-as-Tools의 차이는?**
@@ -2836,9 +2633,6 @@ flowchart TB
 
 해설(12.3절): Handoff는 다른 Agent에게 실행 제어권을 넘기고, Agents-as-Tools는 Manager가 결과를 받아 최종 결정을 내린다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **13. Agent 10개를 asyncio.gather로 실행하면?**
@@ -2852,9 +2646,6 @@ flowchart TB
 
 해설(13.3절): `asyncio.gather()`로 요청을 동시에 보내도 GPU 연산 능력이 늘어나지 않으며, 같은 Serving Engine에서 Continuous Batching으로 처리된다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **14. Multi-Agent의 효과를 공정하게 평가하는 방법은?**
@@ -2868,9 +2659,6 @@ flowchart TB
 
 해설(15.3절): Multi-Agent가 더 많은 Token과 추론 시간을 써서 좋아진 것인지 구분하려면 확장된 Token Budget의 Single-Agent(실험 B)와 비교해야 한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **15. 실제 코딩 Agent의 결과를 검증할 때 가장 강력한 방법은?**
@@ -2884,9 +2672,6 @@ flowchart TB
 
 해설(10.3절): 코딩 문제라면 Agent의 투표보다 컴파일러, Unit Test, Integration Test가 더 강력한 검증 수단이 될 수 있다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## Chapter 13 핵심 수식 정리

@@ -31,10 +31,6 @@ flowchart TB
   G1 -.->|Backward Gradient| G0
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례 문구(Forward Activation, Backward Gradient)만 남아 있어 바로 아래 본문(32개 Block을 GPU 4개에 8개씩 분할)에 맞춰 Stage 사이를 오가는 Activation과 Gradient 흐름도로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 32개의 Transformer Block을 GPU 4개에 분할하면 각 GPU는 8개의 Block을 담당한다.
 
 | Parallelism | 분할 대상         | 주요 통신                      |
@@ -193,10 +189,6 @@ ppTimeline = (r, {kinds = ["Forward", "Backward", "Idle"], xLabel = "시간 (Slo
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Forward, Backward, Idle)와 결과 숫자(GPU 활용률 25%, Pipeline Bubble 75%)만 남아 있어 아래 의존성 수식($F_0\rightarrow\cdots\rightarrow B_0$)대로 GPU 4개가 Batch 1개를 처리하는 타임라인을 다시 그렸습니다. Forward와 Backward 시간은 같다고 두었으며 원본 그림과 다를 수 있습니다.
-:::
-
 GPU 4개를 사용하고 있지만 동시에 하나의 GPU만 연산하고 있다.
 
 Stage 사이에 데이터 의존성이 존재하기 때문이다.
@@ -218,10 +210,6 @@ Batch를 여러 개의 작은 Batch로 분할하면 어떨까?
   return ppTimeline({p: 4, ops, makespan: d3.max(ops, (o) => o.end)}, {kinds: ["Forward", "Idle"]});
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라져 제목(Microbatch 6개의 Forward Pipeline)과 바로 아래 본문(GPU 0이 Microbatch 2를 계산하는 동안 GPU 1은 Microbatch 1을 계산)에 맞춰 GPU 4개의 Forward 타임라인을 새로 그렸습니다. 칸 안의 숫자는 Microbatch 번호입니다. 원본 그림과 다를 수 있습니다.
-:::
 
 GPU 0이 Microbatch 2를 계산하는 동안 GPU 1은 Microbatch 1을 계산할 수 있다.
 
@@ -296,10 +284,6 @@ viewof eff_v = Inputs.radio([1, 2, 4, 8], {value: 1, label: "Virtual Pipeline De
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름, 선택지(PP 2~32, VPP 1~8), Microbatch 기본값 16과 결과 숫자(69.57%, 30.43%)만 남아 있어 위 $\eta$ 식과 6.2절의 Interleaved 식 $\eta=m/(m+(p-1)/v)$로 다시 구현했습니다. 선택된 PP=8과 VPP=1은 결과 숫자를 재현하도록 역산한 값이고, Microbatch 범위(1~128)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Stage 균등 분할, 통신 비용 무시, 이상적인 스케줄 기준.
 
 ### Microbatch는 많을수록 좋을까?
@@ -335,10 +319,6 @@ GPipe는 모든 Microbatch의 Forward를 먼저 실행하고, 이후 모든 Back
 ```{ojs}
 ppTimeline(ppSimulate(4, 4, "gpipe"))
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 타임라인 그림이 통째로 사라져 제목(PP=4, Microbatch=4)과 Fill-drain 방식 설명에 맞춰 14번 절의 Simulator와 같은 규칙으로 새로 그렸습니다. 칸 안의 숫자는 Microbatch 번호입니다. 원본 그림과 다를 수 있습니다.
-:::
 
 시각화를 위해 Forward와 Backward 시간이 동일하다고 가정했다.
 
@@ -389,10 +369,6 @@ GPipe에서는 모든 Forward가 끝날 때까지 Backward가 시작되지 않�
 
 파란 점: Forward에서 생성 / 주황 점: Backward에서 해제
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 제목과 범례 문구만 남아 있어 위 GPipe(PP=4, Microbatch=4) 타임라인에서 각 Microbatch의 Activation이 Forward 시작 시점에 생성되고 Backward 종료 시점에 해제된다고 보고 GPU별 보관 구간을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Microbatch 하나에 필요한 Activation Memory가 $A_i$라면,
 
 $$ \boxed{M_{\text{GPipe},i}\approx mA_i} $$
@@ -425,10 +401,6 @@ viewof cmp_schedule = Inputs.radio(["GPipe", "1F1B"], {value: "1F1B", label: "Sc
     ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 GPipe와 1F1B 선택 버튼, 범례, 결과 숫자(GPU별 최대 동시 저장 4·3·2·1, 총 실행 슬롯 14, Pipeline Efficiency 57.14%)만 남아 있어 14번 절의 Simulator와 같은 규칙으로 다시 구현했습니다. 원문에 남은 숫자가 1F1B의 결과이므로 1F1B를 기본 선택으로 두었고, PP=4, Microbatch=4, Forward와 Backward 시간이 같다는 조건은 결과 숫자를 재현하도록 역산한 값이라 원본과 다를 수 있습니다.
-:::
 
 여기서 굉장히 중요한 사실이 있다.
 
@@ -489,10 +461,6 @@ viewof mem_a = Inputs.range([0.05, 2], {value: 0.5, step: 0.05, label: "Microbat
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 기본값(Stage 8개, Microbatch 32개, 0.50 GiB), GPU별 1F1B 값(4.00~0.50 GiB)과 결과 숫자(16.00 GiB, 4.00 GiB)만 남아 있어 4.2절의 $M_{\text{GPipe},i}\approx mA_i$와 5.2절의 $M_{\text{1F1B},i}\approx\min(m,p-i)A_i$로 다시 구현했습니다. 선택된 Stage 수 8은 GPU 목록(GPU 0~7)에서 역산했고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Activation만 계산하며 Parameter, Optimizer State, 통신 버퍼는 제외한다.
 
 GPipe의 Activation Memory 복잡도는 $O(mA)$인 반면, 1F1B는 $O(\min(m,p)A)$다.
@@ -550,10 +518,6 @@ ppBlockMap(1)
 ppBlockMap(2)
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목만 남아 있어 본문(32개 Block, GPU 4개, 논리적 Stage 8개, 6.3절의 Round-robin 배치)에 맞춰 GPU별 Block 배치도를 새로 그렸습니다. Block 번호 구간은 균등 분할을 가정해 계산한 값이며 원본 그림과 다를 수 있습니다.
-:::
-
 물리적인 GPU는 4개지만 논리적인 Stage는 8개다.
 
 GPU 하나가 여러 개의 Model Chunk를 담당한다.
@@ -597,10 +561,6 @@ $$ \boxed{ \eta_{\text{interleaved}} =\frac{m}{m+(p-1)/v} } $$
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 VPP별 효율 숫자(69.6%, 82.1%, 90.1%, 94.8%)를 위 $\eta_{\text{interleaved}}$ 식($p=8$, $m=16$)으로 다시 계산해 막대 차트로 그렸습니다. 차트 모양은 새로 만든 것이라 원본과 다를 수 있습니다.
-:::
 
 균등한 Stage와 이상적인 Interleaved Schedule을 가정한다.
 
@@ -706,10 +666,6 @@ Weight Gradient인 $G_W$는 이전 Stage의 Backward 실행과 직접적인 의�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Input Backward, Weight Backward)와 아래 설명 문구만 남아 있어 본문(이전 Stage에 필요한 것은 $G_X$뿐이고 $G_W$는 나중에 계산)에 맞춰 Microbatch 1개의 Backward가 Stage 3에서 Stage 0까지 전달되는 부분 타임라인을 새로 그렸습니다. Input Backward와 Weight Backward 시간은 같다고 두었으며 원본 그림과 다를 수 있습니다.
-:::
-
 전체 스케줄이 아닌 Backward 의존성 단축을 설명하기 위한 부분 타임라인.
 
 이것이 Zero Bubble Pipeline Parallelism의 핵심 아이디어다.
@@ -776,10 +732,6 @@ $$ \min \max_o(s_o+t_o) $$
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 아래 설명 문구만 남아 있어 그 내용(Stage 0→7, Stage 3과 4가 같은 GPU)과 ZB-V 논문의 V자 배치(GPU $i$가 Stage $i$와 Stage $2p-1-i$를 담당)에 맞춰 GPU 4개의 배치도를 새로 그렸습니다. 원 안의 숫자는 Stage 번호이고, 앞쪽 Stage 0~3과 뒤쪽 Stage 4~7을 다른 색으로 표시했습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Stage 0→1→2→3→4→5→6→7. Stage 3과 4는 같은 GPU에 위치한다.
 
@@ -883,10 +835,6 @@ $$ M_{\text{1F1B},i} \approx\min(m,p-i)cB_\mu SHbL_i $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례 문구(저장된 Activation, Backward 시 재계산)만 남아 있어 아래 본문 설명에 맞춰 Stage 하나(Layer 8개)에서 Layer 4개마다 Checkpoint만 저장하고 나머지는 Backward에서 재계산하는 모식도를 새로 그렸습니다. Checkpoint 간격은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 Activation Checkpointing은 중간 Activation을 저장하지 않고 Backward에서 Forward를 재실행하는 방식이다.
 
 Dense Transformer의 학습 FLOPs를
@@ -971,10 +919,6 @@ viewof comm_bw = Inputs.radio(
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 기본값(Microbatch Size 2, Sequence 4096, Hidden 4096, PP 4, Microbatch 16), 선택지와 결과 숫자(64.0 MiB, 2.684 ms, 3, 6.00 GiB)만 남아 있어 9.1절의 $Q=B_\mu SHb$($b=2$), $T=Q/BW$, 6.3절의 경계 수 $pv-1$과 $V=2m(pv-1)Q$로 다시 구현했습니다. 선택된 VPP=1과 25 GB/s(1 GB = $10^9$ Bytes)는 결과 숫자를 재현하도록 역산한 값이고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 BF16, Round-robin 배치, 전체 Hidden State 전송 기준. Latency와 통신 중첩은 제외했다.
 
 ### 9.3 PP는 왜 노드 사이에 배치하기 좋은가?
@@ -1030,10 +974,6 @@ viewof ovl_k = Inputs.range([0, 30], {value: 4, step: 1, label: "Communication T
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Serial·Overlapped 선택 버튼, 기본값(Compute 10 ms, Communication 4 ms)과 결과 숫자(44 ms, 1.27×)만 남아 있어 아래 설명대로 Compute와 통신이 독립적으로 실행되는 2단계 Pipeline 모델로 다시 구현했습니다. 원문에 남지 않은 작업 개수 4개와 기본 선택 Overlapped는 결과 숫자(Serial 56 ms, Overlapped 44 ms)를 재현하도록 역산한 값이라 원본과 다를 수 있습니다.
-:::
 
 Compute와 통신이 독립적으로 실행 가능한 이상적인 2단계 Pipeline 모델이다.
 
@@ -1141,10 +1081,6 @@ flowchart LR
 
 전체 경계 전송량: Q
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목과 전체 경계 전송량(4Q, Q)만 남아 있어 위 본문(복제된 $[B_\mu,S,H]$를 그대로 전송하는 경우와 $[B_\mu,S/4,H]$만 전송하는 경우)에 맞춰 TP Rank 사이의 전송 그림을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 단순히 TP와 PP를 결합하는 것뿐 아니라 Tensor Layout까지 설계해야 효율적인 통신이 가능하다.
 
 ### 11.3 FSDP와 PP 사이의 충돌
@@ -1224,10 +1160,6 @@ viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 Gi
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 선택지, 범례와 결과 숫자(필요 GPU 64개, GPU당 16.30 GiB, 남은 예산 63.70 GiB)만 남아 있어 8.1절의 16 Bytes/Parameter 표와 $M_{\text{persistent}}\approx 16P/(dpt)$(DDP는 $16P/(pt)$)로 다시 구현했습니다. 선택된 70B, FSDP Full Shard, 80 GiB는 결과 숫자를 재현하도록 역산한 값이고, TP·PP·DP 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 16 Bytes/Parameter, 균등 Full Sharding 가정. Activation과 일시적인 All-Gather Memory는 제외했다.
 
 실제 Peak Memory는 다음과 같이 계산해야 한다.
@@ -1262,10 +1194,6 @@ flowchart TB
 ```
 
 노드 내부 TP Collective, 노드 사이 PP P2P 통신.
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 아래 설명 문구만 남아 있어 그 내용과 본문(GPU 8개 서버 4대, TP=8, PP=4)에 맞춰 노드별 TP Group과 노드 사이 PP 통신 구성도를 새로 그렸습니다. GPU 번호 배정은 연속 배치를 가정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 | Parallelism | 통신 빈도 및 특성       | 우선 고려할 배치 |
 | ----------- | ---------------- | --------- |
@@ -1322,7 +1250,6 @@ def simulate(p, m, schedule, tf=1, tb=1):
 
     while any(queues):
         candidates = []
-        # ---- 여기부터 복원한 코드 ----
         for i in range(p):
             if not queues[i]:
                 continue
@@ -1359,10 +1286,6 @@ if __name__ == "__main__":
             order = " ".join(f"{kind}{j}" for _, _, kind, j in ops)
             print(f"  GPU {i}: {order}")
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `candidates = []` 줄에서 잘려 있어, 표시한 지점 뒤의 후보 선택, 의존성 검사, 타임라인 기록과 실행 예시를 본문 설명(각 GPU의 실행 순서와 Stage 간 의존성으로 GPipe와 1F1B 타임라인 생성)에 맞춰 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 Simulator에 다음 기능을 추가하면 실제 Pipeline 연구를 위한 좋은 출발점이 된다.
 
@@ -1412,7 +1335,6 @@ def main():
         model = nn.Linear(
             hidden, hidden
         ).to(device)
-    # ---- 여기부터 복원한 코드 ----
 
     optimizer = torch.optim.SGD(model.parameters(), lr=1e-2)
     optimizer.zero_grad()
@@ -1457,10 +1379,6 @@ def main():
 if __name__ == "__main__":
     main()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 Stage별 모델을 만드는 부분에서 잘려 있어, 표시한 지점 뒤의 Microbatch Forward·Backward와 `dist.send()`/`dist.recv()` 교환 부분을 15.1절의 설명(`h.detach()` 전송, `requires_grad_(True)`, `h.grad` 회신, `h.backward(gradient)`)에 맞춰 1차 복원했습니다. 실행 검증은 하지 않았고 원본 코드와 다를 수 있습니다.
-:::
 
 실행:
 
@@ -1566,7 +1484,6 @@ class Block(nn.Module):
             nn.GELU(),
             nn.Linear(hidden * 4, hidden),
         )
-    # ---- 여기부터 복원한 코드 ----
 
     def forward(self, x):
         h = self.norm1(x)
@@ -1661,10 +1578,6 @@ def main():
 if __name__ == "__main__":
     main()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `Block.__init__`의 MLP 정의에서 잘려 있어, 표시한 지점 뒤의 `forward`, 인자 처리, Stage 분할, `PipelineStage`와 `ScheduleGPipe`/`Schedule1F1B` 구성, Step Time 측정 부분을 아래 실행 명령(`--schedule`, `--microbatches`)과 본문 설명(일반 Attention과 MSE Loss)에 맞춰 1차 복원했습니다. 실행 검증은 하지 않았고 원본 코드와 다를 수 있습니다.
-:::
 
 실행:
 
@@ -1838,10 +1751,6 @@ viewof imb_c2 = Inputs.range([5, 50], {value: 20, step: 1, label: "Stage 2 서�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Stage별 서비스 시간(10, 10, 20, 10 ms)과 결과 숫자(50.0 Microbatches/s, 62.5%)만 남아 있어 아래 $R\leq 1/\max_i c_i$와 $\eta_{\text{balance}}$ 식으로 다시 구현했습니다. Stage 2 입력 범위(5~50 ms)는 임의로 정한 값이고, 가장 느린 Stage를 다른 색으로 표시한 차트 모양은 새로 만든 것이라 원본과 다를 수 있습니다.
-:::
-
 Stage별 Microbatch 서비스 시간이 $c_i$라면 처리량은 가장 느린 Stage에 의해 제한된다.
 
 $$ R\leq\frac{1}{\max_i c_i} $$
@@ -1903,10 +1812,6 @@ viewof vo_a = Inputs.range([0, 5], {value: 0.5, step: 0.1, label: "노출된 통
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 기본값(Microbatch 16, Stage Compute 20 ms, 통신 비용 0.5 ms), 범례와 VPP별 결과(476.0, 422.0, 419.0, 465.5 ms)만 남아 있어 위 $T_{\text{step}}$ 식을 $mc+(p-1)c/v+2mv\alpha$로 두고 다시 구현했습니다. 선택된 PP=8은 결과 숫자를 재현하도록 역산한 값이고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 노출된 통신 비용을 2mv에 비례한다고 가정한 교육용 근사 모델이다.
 
 통신 비용을 증가시켜 보면 VPP가 높을수록 항상 빠른 것은 아니라는 점을 확인할 수 있다.
@@ -1940,10 +1845,6 @@ viewof mfu_tps = Inputs.range([1000, 500000], {value: 50000, step: 1000, label: 
   return simCards([["Model FLOPs Utilization", `${(100 * mfu).toFixed(2)}%`]]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 기본값(70B, GPU 64개, 989 TFLOPS, 50,000 tokens/s)과 결과 숫자(33.18%)만 남아 있어 위 $MFU\approx 6PR_{\text{tokens}}/(N_{\text{GPU}}P_{\text{peak}})$ 식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 6P 근사식 기준. 긴 Sequence의 Attention FLOPs와 Embedding 등의 영향은 별도로 고려해야 한다.
 
@@ -1981,10 +1882,6 @@ with torch.cuda.nvtx.range("pipeline_step"):
 ```{ojs}
 ppTimeline(ppSimulate(4, 6, "1f1b", 1, 2, 0.3), {kinds: ["Forward", "Backward", "NCCL"], xLabel: "시간 (상대 단위)"})
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Forward, Backward, NCCL)와 아래 설명 문구만 남아 있어 1F1B(PP=4, Microbatch 6개)에서 Backward를 Forward의 2배 시간으로 두고 Stage 경계 전송마다 NCCL 구간을 넣은 모식도를 새로 그렸습니다. 회색 구간은 Idle이며, 시간 값은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 실제 측정 결과가 아닌 Profiling 분석용 모식도.
 
@@ -2069,9 +1966,6 @@ Serving에서 PP는 특히 모델 수용량과 다중 요청 처리량을 확장
 
 해설(3절): Bubble 비율은 $\beta=(p-1)/(m+p-1)$이므로 $7/(16+7)=7/23\approx30.43\%$다. A의 12.5%는 $1/p$, C의 43.75%는 분모를 $m$으로 둔 $(p-1)/m$이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 10문항 중 1번 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 나머지 9문항은 원문에 남아 있지 않아 복원하지 않았습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## 24. 실습 프로젝트 — Mini Pipeline Engine
@@ -2156,11 +2050,7 @@ Microbatching, Fill-drain Pipeline, Activation Recomputation.\
 SOSP 2019
 
 1F1B 계열 스케줄, Weight Staleness, 비동기 학습.\
-[논문 읽기](https://arxiv.org/abs/1806.03377)
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-링크한 arXiv 1806.03377은 SOSP 2019 논문이 아니라 2018년 6월에 공개된 이전 버전 "PipeDream: Fast and Efficient Pipeline Parallel DNN Training"(Harlap 외)입니다. 제목의 SOSP 2019 논문(Narayanan 외)은 ACM Digital Library(DOI 10.1145/3341301.3359646)에 실려 있어 링크와 제목이 서로 다른 자료를 가리킵니다. arXiv 초록 페이지와 Crossref의 DOI 정보에서 제목, 저자, 공개 시점을 확인했습니다.
-:::
+[논문 읽기](https://doi.org/10.1145/3341301.3359646)
 
 **Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM**
 

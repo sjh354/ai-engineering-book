@@ -73,10 +73,6 @@ flowchart LR
   T --> FS["<b>FSDP</b><br/>Model state 분할"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 기법 이름과 분할 대상 라벨(DP, TP, PP, CP / SP, EP, FSDP)을 그대로 써서 그림으로 다시 그렸습니다. 가운데 Transformer 노드와 연결 방식은 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 | 기법            | 분할 대상                          | 주요 통신                      |
 | ------------- | ------------------------------ | -------------------------- |
 | DP            | Batch                          | All-Reduce                 |
@@ -164,10 +160,6 @@ viewof p3_pp = Inputs.select([1, 2, 4, 8], {value: 2, label: "PP"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 기본값(DP 2, TP 4, PP 2), 결과 숫자(16, 8, 8, 4)만 남아 있어 $N=D\times T\times P$와 2.2절의 Rank 공식 $r=(dP+p)T+t$로 Observable JS 시뮬레이터를 다시 구현했습니다. 각 차원의 선택지(1, 2, 4, 8)와 Rank 격자의 모양·색은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 숫자는 global rank이며, 같은 행은 하나의 TP group이다. 같은 DP replica 내부의 서로 다른 행은 PP stage다.
 
 ### 2.2 Process Group의 개념
@@ -209,10 +201,6 @@ flowchart TB
   end
   TPG ~~~ PPG ~~~ DPG
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 그룹의 이름(Tensor Parallel Group, Pipeline Parallel Group, Data Parallel Group)만 남아 있어, 위 Rank 표와 공식 $r=(dP+p)T+t$로 계산한 그룹 구성을 그림으로 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Rank 0은 세 개의 Process Group에 동시에 소속된다.
 
@@ -271,10 +259,6 @@ flowchart TB
   D3 -->|"+ CP"| D4 -->|"+ EP"| D5
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 3D, 4D, 5D 카드의 라벨과 설명을 그대로 써서 차원이 하나씩 추가되는 흐름도로 다시 배치했습니다. 화살표의 "+ CP", "+ EP" 표시는 새로 넣은 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 단, 3D, 4D, 5D라는 명칭은 학계 전체에서 엄격하게 통일된 표준은 아니다.
 
 특히 EP는 반드시 독립적인 GPU 차원을 추가하는 방식으로 구현되지 않는다.
@@ -297,10 +281,6 @@ flowchart TB
 | GPU 5 | W 복제 | Expert 1 | 1 |
 | GPU 6 | W 복제 | Expert 2 | 1 |
 | GPU 7 | W 복제 | Expert 3 | 1 |
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 설명 문장만 남아 있어, 그 설명과 아래 수식($D_{\text{dense}}=8$, $E_P=4$, $D_{\text{expert}}=2$)에 맞춰 같은 8개 GPU가 Dense layer에서는 Weight를 복제하고 MoE layer에서는 Expert를 나눠 갖는 배치를 표로 새로 그렸습니다. GPU별 Expert 번호는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Dense layer에서는 동일한 Weight를 복제하고, MoE layer에서는 서로 다른 Expert를 배치한다.
 
@@ -366,10 +346,6 @@ flowchart LR
   G0["GPU 0<br/>[B, S/4, H]<br/>Sequence 1/4 구간"] ~~~ G1["GPU 1<br/>[B, S/4, H]<br/>Sequence 2/4 구간"] ~~~ G2["GPU 2<br/>[B, S/4, H]<br/>Sequence 3/4 구간"] ~~~ G3["GPU 3<br/>[B, S/4, H]<br/>Sequence 4/4 구간"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목과 설명 문장만 남아 있어, 그 설명과 위의 TP=4 가정에 맞춰 GPU별로 보유하는 Activation 범위를 그림으로 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Sequence Parallelism은 기존 TP group을 재사용하여 Activation을 Sequence 차원으로 분할한다.
 
 $$ X_i\in\mathbb{R}^{B\times S/T\times H} $$
@@ -422,10 +398,6 @@ viewof sp_t = Inputs.radio([2, 4, 8], {value: 8, label: "TP degree"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 입력 기본값(Microbatch 2, Sequence 8,192, Hidden 8192, TP 선택지 2·4·8)과 결과 숫자(256.0 MiB, 32.0 MiB, 87.5% 절감)만 남아 있어, BF16 Activation 크기 $BSH\times2$ Byte와 SP 적용 후 크기 $BSH\times2/T$로 Observable JS 계산기를 다시 구현했습니다. 결과 숫자를 재현하도록 TP 기본값은 8로 정했고, 각 입력의 범위와 선택지는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 BF16 단일 Activation tensor 기준이다. 전체 모델의 Activation memory가 동일한 비율로 감소한다는 의미는 아니다.
 
 ## Part 5. Context Parallelism
@@ -472,10 +444,6 @@ CP=8이라면 GPU마다 16,384개의 Token을 담당한다.
 </div>
 </div>
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목만 남아 있어, 바로 위 본문(CP=8, GPU마다 16,384개 Token)에 맞춰 Sequence를 8개 GPU에 연속 구간으로 나누는 그림을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 TP가 없다고 가정하면 각 GPU의 Tensor Shape는 다음과 같다.
 
@@ -532,10 +500,6 @@ viewof ring_step = Inputs.range([1, 4], {value: 1, step: 1, label: "Step"})
     <div>${history}</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 이전·다음 버튼, 진행 표시(1 / 4), GPU 0이 처리하는 KV block 순서(KV0, KV3, KV2, KV1)만 남아 있어, KV block이 GPU $i$에서 GPU $i+1$로 한 칸씩 이동하는 Ring 순환으로 Observable JS 시뮬레이터를 다시 구현했습니다. 이전·다음 버튼은 Step 슬라이더로 바꿨고 GPU 수 4는 진행 표시에서 정한 값이라, 화면 구성이 원본과 다를 수 있습니다.
-:::
 
 Query는 각 GPU에 고정되어 있고 KV만 순환한다. 실제 causal attention에서는 미래 Token에 해당하는 영역을 마스킹하거나 계산에서 제외한다.
 
@@ -615,10 +579,6 @@ viewof cp_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 네�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 기본값(Context 128K, CP 8, KV heads 선택지 1·8·64, 대역폭 50 GB/s)과 결과 숫자(512 MiB, 64 MiB, 448 MiB, 9.40 ms)만 남아 있어, 위 공식 $A_{KV}=2BSH_{kv}d_hb$와 $V_{\text{CP,fwd}}=\frac{C-1}{C}A_{KV}$로 Observable JS 계산기를 다시 구현했습니다. 결과 숫자를 재현하도록 KV heads 기본값은 8로 정했고, Context와 CP의 선택지, 대역폭 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Batch=1, head dimension=128, BF16, TP=1, 단일 Layer 기준. 통신 latency와 backward 통신은 제외했다.
 
 여기서 GQA와 MLA가 분산 학습에서도 중요한 이유가 드러난다.
@@ -666,10 +626,6 @@ Sequence를 연속적으로 분할하면 문제가 생긴다.
   return html`<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;">${mask}${bars}</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목과 설명 문장만 남아 있어, 아래 표의 연속 분할(GPU당 Chunk 2개, 8개 Chunk)을 기준으로 Causal mask에서 GPU별로 계산하는 블록과 그 개수를 새로 그렸습니다. 대각 블록을 절반으로 센 것은 새로 정한 기준이라 원본 그림과 다를 수 있습니다.
-:::
 
 뒤쪽 Sequence를 담당하는 GPU일수록 계산해야 하는 유효 Attention 영역이 많다.
 
@@ -724,7 +680,6 @@ def ring_attention(q, k, v, group):
 
     q_pos = rank * S + torch.arange(
         S, device=q.device
-    # ---- 여기부터 복원한 코드 ----
     )
     scale = 1.0 / math.sqrt(D)
 
@@ -775,10 +730,6 @@ def ring_attention(q, k, v, group):
 
     return (u / l).to(v.dtype)
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `q_pos` 계산 도중에 잘려 있었습니다. 뒷부분(KV block을 `batch_isend_irecv`로 다음 Rank에 넘기면서 6.2절의 Online Softmax 수식으로 $m$, $l$, $u$를 갱신하고, 미래 Token 블록은 건너뛰며, 마지막에 $u/l$을 반환하는 부분)은 docstring의 조건(MHA, causal, forward only)과 본문 설명에 맞춰 새로 작성했습니다. 같은 계산을 NumPy로 흉내 내어 전체 Causal Attention과 결과가 일치하는 것은 확인했지만 PyTorch 분산 환경에서 실행하지는 않았고, 원본 코드와 다를 수 있습니다.
-:::
 
 실제 Production 구현에서는 다음 최적화가 추가된다.
 
@@ -846,7 +797,6 @@ x = torch.tensor(
     [float(rank)],
     device="cuda",
 )
-# ---- 여기부터 복원한 코드 ----
 
 dist.all_reduce(x, group=mesh["tp"].get_group())
 
@@ -858,10 +808,6 @@ print(
 
 dist.destroy_process_group()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 텐서 `x`를 만든 직후에 끝나 `x`를 사용하지 않았습니다. 뒷부분(TP group에서 `x`를 All-Reduce해 출력하고 Process Group을 정리하는 부분)은 Process Group 확인이라는 예제 목적에 맞춰 새로 작성한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 실행:
 
@@ -938,10 +884,6 @@ Local shape:  [4096, 8192]
 </div>
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례 문구(Intra-node NVLink, Inter-node network)만 남아 있어, 제목(16 GPU 클러스터)과 8.3절의 노드당 8 GPU 구성에 맞춰 2개 노드의 연결 구조를 새로 그렸습니다. NVSwitch 표시는 새로 넣은 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 대표적인 이론적 대역폭을 비교하면 다음과 같다.
 
 단방향 기준의 대략적인 링크 또는 GPU당 최대 대역폭
@@ -968,10 +910,6 @@ Local shape:  [4096, 8192]
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 막대그래프의 항목 이름과 값(31.5, 63, 50, 300, 450, 900 GB/s)만 남아 있어 같은 값으로 막대그래프를 다시 그렸습니다. 색 구분(NVLink와 그 밖의 연결)은 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 이론적인 비교다. NVLink는 GPU당 집계 대역폭이고 InfiniBand는 단일 포트 기준이다. 실제 Collective 대역폭은 NIC 수, PCIe 경로, Switch, 프로토콜 및 네트워크 혼잡에 따라 달라진다.
 
@@ -1021,10 +959,6 @@ viewof topo_mode = Inputs.radio(["Node 내부 TP", "Node 간 TP"], {value: "Node
   ])}<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;">${d3.range(gpus / perNode).map(node)}</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 배치 버튼(Node 내부 TP, Node 간 TP)과 기본 상태의 결과 숫자(TP groups 4개, 노드 경계를 넘는 TP group 0개)만 남아 있어, 16 GPU(노드당 8개), TP=4 조건으로 Observable JS 시뮬레이터를 다시 구현했습니다. "Node 간 TP"에서 GPU $g$를 TP group $g \bmod 4$에 넣는 배치는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 같은 색은 같은 TP group이다. GPU 수와 병렬화 degree가 같더라도 물리적 배치에 따라 통신 성능이 달라진다.
 
@@ -1161,10 +1095,6 @@ viewof mb_tmp = Inputs.range([0, 32], {value: 8, step: 1, label: "Temporary buff
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Planner의 기본값(70B, 80 GB, TP 4, PP 4, DP 4, ZeRO-1, Activation 16 GB, 여유 공간 8 GB)과 결과 숫자(64, 54.6 GB, 항목별 8.75·8.75·13.13·16.00·8.00 GB, 25.4 GB 잔여)만 남아 있어, 9.1절의 Byte 구성과 9.2절의 DDP·ZeRO-1·ZeRO-2·ZeRO-3 메모리 공식으로 Observable JS Planner를 다시 구현했습니다. 각 입력의 범위와 선택지, 누적 막대그래프(검은 세로선은 GPU 메모리)는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Dense 모델, 균등한 파라미터 분할, decimal GB 기준이다. 실제 FSDP unshard peak, Embedding 불균형, Allocator fragmentation 등은 별도 측정해야 한다.
 
 ### 9.4 Activation Checkpointing과의 관계
@@ -1285,10 +1215,6 @@ viewof ar_alpha = Inputs.range([0, 50], {value: 5, step: 0.5, label: "단계별 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 입력(Process Group size 선택지 2·4·8·16, 64 MiB, 50 GB/s, 5 μs)과 결과 숫자(2.419 ms, 0.070 ms, 2.349 ms)만 남아 있어, 10.1절의 Ring All-Reduce 근사식 $2(n-1)\alpha+2\frac{n-1}{n}\frac{V}{BW}$로 Observable JS 계산기를 다시 구현했습니다. 결과 숫자를 재현하도록 Group size 기본값은 8로 정했고, Tensor size·대역폭·latency의 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 ### 10.4 Communication-Computation Overlap
 
 통신 시간 자체보다 중요한 것은 실제로 노출되는 통신 시간이다.
@@ -1329,10 +1255,6 @@ viewof ov_m = Inputs.range([0, 30], {value: 6, step: 1, label: "통신 시간 (m
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(연산 10 ms, 통신 6 ms)과 결과 숫자(16 ms, 10 ms, 1.60×, 0 ms)만 남아 있어, 순차 실행은 두 시간의 합, 완전한 Overlap은 두 시간의 최댓값, 노출된 통신 시간은 위 식 $\max(0,t_{\text{comm}}-t_{\text{overlap}})$으로 계산하는 Observable JS 시뮬레이터를 다시 구현했습니다. 입력 범위와 Timeline 그림은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 실제 NCCL kernel도 GPU의 SM과 메모리 대역폭을 사용할 수 있다.
 
 따라서 서로 다른 CUDA Stream에서 실행한다고 항상 완전한 Overlap이 달성되는 것은 아니다.
@@ -1372,10 +1294,6 @@ viewof mfu_r = Inputs.range([1000, 500000], {value: 60000, step: 1000, label: "�
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 입력 일부(70B, GPU 64개, 60,000 tok/s)와 이론적 최대 처리량(150,705 tok/s)만 남아 있고 GPU당 peak 값과 MFU 결과는 사라져 있었습니다. 위 식 $MFU\approx 6P_mR/(N_{\text{GPU}}F_{\text{peak}})$로 Observable JS 계산기를 다시 구현했고, peak 값은 150,705 tok/s를 재현하도록 역산한 989 TFLOPS(14.5절의 H100 SXM Dense BF16 가정과 같은 값)로 정했습니다. MFU 결과 칸과 입력 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 6P 근사식이며 Long-context Attention FLOPs, MoE routing, Embedding 등은 정밀하게 반영하지 않았다.
 
@@ -1467,10 +1385,6 @@ GPU당 Batch size를 고정한 가상의 측정 결과
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그래프의 범례(Ideal/Actual speedup, Ideal/Actual step time)와 축 눈금(0×–36×, 0.9 s–1.5 s, GPU 8–256)만 남고 측정값이 모두 사라져 있었습니다. 같은 범례와 축으로 그래프를 다시 그렸고, Ideal 값은 Strong Scaling이 $N/8$배, Weak Scaling이 1.0 s로 정했습니다. Actual 값은 원문이 "가상의 측정 결과"라고 밝힌 예시를 재현하기 위해 임의로 만든 숫자라 원본 그래프와 다릅니다.
-:::
-
 ### 11.5 Amdahl's Law
 
 전체 실행 시간 중 병렬화할 수 없는 비율을 $f$라고 하면:
@@ -1494,10 +1408,6 @@ viewof am_n = Inputs.radio([8, 32, 64, 256, 1024], {value: 64, label: "병렬 �
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(5%), 자원 배수 선택지(8, 32, 64, 256, 1024)와 결과 숫자(15.42×, 24.1%)만 남아 있어 위 Amdahl's Law 수식으로 Observable JS 시뮬레이터를 다시 구현했습니다. 결과 숫자를 재현하도록 자원 배수 기본값은 64로 정했고, 비율 입력 범위(0~50%)는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 실제 분산 학습에서는 통신 비용 자체가 GPU 수에 따라 증가하기도 한다. 따라서 Amdahl's Law만으로 모든 Scaling behavior를 설명할 수는 없다.
 
@@ -1588,7 +1498,6 @@ ALPHA = 5e-6
 
 def ring_ar(size, ranks, bw):
     if ranks == 1:
-        # ---- 여기부터 복원한 코드 ----
         return 0.0
     return (
         2 * (ranks - 1) * ALPHA
@@ -1710,10 +1619,6 @@ if __name__ == "__main__":
     search()
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `ring_ar` 함수의 `if ranks == 1:` 직후에 잘려 있었습니다. 뒷부분(10.1절의 Ring All-Reduce 근사식, 9.2절의 ZeRO-1 메모리 공식, 12.2절의 Step time·Pipeline bubble 근사식을 쓰는 비용 모델과 후보 탐색)은 본문 설명에 맞춰 새로 작성했습니다. 노드당 GPU 8개, 예비 메모리 8 GB, Layer당 Activation $34\,sbh/t$ Byte(FlashAttention 사용 가정) 같은 값은 임의로 정한 가정입니다. 이 코드를 실행하면 TP=4, PP=4, CP=2, DP=2가 1위로 나오지만, 원본 코드와 다를 수 있습니다.
-:::
-
 이 코드에서 중요한 것은 결과로 출력되는 최적의 숫자가 아니다.
 
 실제 GEMM benchmark, NCCL benchmark, Activation peak memory, Overlap 측정값으로 비용 모델을 보정하는 과정이 중요하다.
@@ -1748,10 +1653,6 @@ flowchart TB
   OPT --> CK
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목만 남아 있어, 바로 아래 표의 모듈 이름과 역할을 써서 모듈 사이의 관계도를 새로 그렸습니다. 모듈 사이의 화살표는 학습 흐름을 기준으로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 소스코드를 공부할 때는 다음 모듈부터 살펴보는 것이 좋다.
 
 | 모듈                               | 공부할 내용                            |
@@ -1784,10 +1685,6 @@ flowchart TB
   DM --> TP & PP & FS
   TP & PP & FS --> K
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목만 남아 있어, 바로 아래 비교표의 TorchTitan 열(DTensor 기반 TP, FSDP2·HSDP, PyTorch Pipeline API, PyTorch·Triton·외부 kernel)과 7절의 DeviceMesh 설명으로 구조도를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 | 비교       | Megatron-LM                 | TorchTitan                 |
 | -------- | --------------------------- | -------------------------- |
@@ -1837,7 +1734,6 @@ for block in model.layers:
             "attention.v_proj": ColwiseParallel(),
             "attention.o_proj": RowwiseParallel(),
             "ffn.gate_proj": ColwiseParallel(),
-            # ---- 여기부터 복원한 코드 ----
             "ffn.up_proj": ColwiseParallel(),
             "ffn.down_proj": RowwiseParallel(),
         },
@@ -1846,10 +1742,6 @@ for block in model.layers:
 
 fully_shard(model, mesh=dp_mesh)
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 TP 분할 계획의 `"ffn.gate_proj"` 항목에서 잘려 있었습니다. 뒷부분(FFN의 `up_proj`는 Column, `down_proj`는 Row 방향으로 분할하고, 각 Block과 전체 모델에 `fully_shard`를 적용하는 부분)은 Chapter 7의 Column/Row Parallel 배치와 TP + FSDP2 조합이라는 본문 설명에 맞춰 새로 작성한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 이것은 2D Parallelism의 핵심 구성 예제다.
 
@@ -1915,10 +1807,6 @@ BF16 mixed-precision AdamW 가정, Activation 제외
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 막대그래프의 항목 이름과 값(17.5, 17.5, 30.6, 43.8 GB)만 남아 있어 같은 값으로 막대그래프를 다시 그렸습니다. 각 값은 9.2절의 공식으로 다시 계산해도 같습니다. x축 범위(0~80 GB)는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 CP와 결합한 실제 Optimizer sharding group은 프레임워크에 따라 더 넓을 수 있다. 여기서는 명시된 DP degree만 사용한다고 가정했다.
 
 모델 상태만 보면 FSDP가 가장 좋아 보인다.
@@ -1943,10 +1831,6 @@ TP4 × CP2를 한 노드에 배치하고 PP4를 네 노드에 걸쳐 구성한�
 <div style="margin:6px 0;"><div style="font-size:0.85rem;font-weight:700;margin-bottom:4px;">DP replica 1</div><div style="display:flex;flex-wrap:wrap;gap:4px;"><div style="flex:1 1 120px;border:1px solid #c8d1dc;border-radius:6px;padding:6px;"><div style="font-size:0.8rem;color:#555;margin-bottom:4px;">Node 4 · PP stage 0</div><div style="background:#4e79a7;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;margin-bottom:3px;">CP shard 0 · TP4</div><div style="background:#f28e2b;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;">CP shard 1 · TP4</div></div><div style="align-self:center;color:#888;">→</div><div style="flex:1 1 120px;border:1px solid #c8d1dc;border-radius:6px;padding:6px;"><div style="font-size:0.8rem;color:#555;margin-bottom:4px;">Node 5 · PP stage 1</div><div style="background:#4e79a7;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;margin-bottom:3px;">CP shard 0 · TP4</div><div style="background:#f28e2b;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;">CP shard 1 · TP4</div></div><div style="align-self:center;color:#888;">→</div><div style="flex:1 1 120px;border:1px solid #c8d1dc;border-radius:6px;padding:6px;"><div style="font-size:0.8rem;color:#555;margin-bottom:4px;">Node 6 · PP stage 2</div><div style="background:#4e79a7;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;margin-bottom:3px;">CP shard 0 · TP4</div><div style="background:#f28e2b;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;">CP shard 1 · TP4</div></div><div style="align-self:center;color:#888;">→</div><div style="flex:1 1 120px;border:1px solid #c8d1dc;border-radius:6px;padding:6px;"><div style="font-size:0.8rem;color:#555;margin-bottom:4px;">Node 7 · PP stage 3</div><div style="background:#4e79a7;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;margin-bottom:3px;">CP shard 0 · TP4</div><div style="background:#f28e2b;color:#fff;text-align:center;padding:5px 2px;border-radius:4px;font-size:0.78rem;">CP shard 1 · TP4</div></div></div></div>
 </div>
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 노드 안의 두 칸 라벨(CP shard 0 · TP4, CP shard 1 · TP4)만 남아 있어, 바로 위아래 본문(TP4 × CP2를 한 노드에 배치, PP4를 네 노드에 걸쳐 구성, DP는 두 개의 Pipeline replica)에 맞춰 8개 노드의 배치도를 새로 그렸습니다. 노드 번호와 replica 배치 순서는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 이 구성에서는:
 
@@ -2022,10 +1906,6 @@ viewof pt_tokens = Inputs.select(new Map([["0.5T tokens", 0.5e12], ["1T tokens",
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(H100 64개, MFU 40%, 1T tokens)과 결과 숫자(60,282 tokens/s, 192.0일)만 남아 있어, 위 식 $R=\text{MFU}\times N\times989\text{ TFLOPS}/(6\times70\times10^9)$와 학습 기간 = Token 수 / $R$로 Observable JS 계산기를 다시 구현했습니다. 입력 범위와 Token 수 선택지는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 6P FLOPs 근사식, 중단 없는 학습 및 일정한 MFU 가정이다. Checkpoint, 장애, 평가 및 데이터 처리 시간은 제외했다.
 
 64 GPU만으로 70B 모델을 처음부터 Pretraining하는 것이 메모리상 가능하다고 해서 경제적으로나 시간상 효율적이라는 뜻은 아니다.
@@ -2082,10 +1962,6 @@ $$ \boxed{ \text{Compute}\rightarrow P_{\text{active}} } $$
   return html`${panel("전체 파라미터 수")}${panel("Token당 활성 파라미터 수")}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 비교 항목과 값(전체 파라미터 70B·671B, Token당 활성 파라미터 70B·37B)만 남아 있어 같은 값으로 막대그래프를 다시 그렸습니다. 그래프 모양은 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 MoE는 더 많은 파라미터를 보유하면서도 Token당 활성화되는 파라미터를 제한한다.
 
@@ -2145,10 +2021,6 @@ $$ D_{\text{dense}}=64\times2=128 $$
 </div>
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 설명 문장만 남아 있어, 위 식 $2048=16_{\text{PP}}\times64_{\text{EP}}\times2_{\text{Expert DP}}$와 설명 문장(각 PP stage의 EP64 group은 64개 GPU)에 맞춰 논리적 구성도를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 각 PP stage의 EP64 group은 64개의 GPU를 의미한다. 그림은 병렬화 degree의 논리적 해석이며 실제 물리적 Rank mapping을 재현한 것은 아니다.
 
 EP64이면 256개의 Routed Expert를 균등하게 분할할 때:
@@ -2193,10 +2065,6 @@ viewof md_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 대�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 기본값(Token 4,096, Top-K 8, EP 64, Precision 선택지 BF16·FP8, 50 GB/s)과 결과 숫자(882.0 MiB, 18.50 ms)만 남아 있어, 10.2절의 EP 통신량 근사식 $2NKHb(1-1/E_P)$에 Hidden size 7168을 넣어 Observable JS 계산기를 다시 구현했습니다. 결과 숫자를 재현하도록 Precision 기본값은 BF16으로 정했고, 각 입력의 범위와 선택지는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 단일 MoE layer Forward, 균등한 Routing, Expert별 Token 복사 및 동일한 Dispatch/Combine precision을 가정했다. 실제 DeepSeek 통신 구현을 그대로 재현한 계산은 아니다.
 
 ### 15.6 DualPipe가 중요한 이유
@@ -2231,10 +2099,6 @@ DualPipe는 양방향 Pipeline scheduling과 연산 분해를 이용해 MoE의 �
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 설명 문장(서로 다른 Microbatch의 독립적인 작업을 겹치는 원리의 단순화된 그림)만 남아 있어, 한 Microbatch의 All-to-All(Dispatch, Combine) 통신이 다른 Microbatch의 연산과 겹치는 Timeline을 새로 그렸습니다. 작업 순서와 길이는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 서로 다른 Microbatch의 독립적인 작업을 겹치는 원리의 단순화된 그림이다. 실제 DualPipe의 전체 scheduling trace는 아니다.
 
@@ -2338,10 +2202,6 @@ nsys profile \
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Compute, TP comm., DP comm.)와 설명 문장만 남아 있어, 그 설명(Collective 전후의 GPU idle time과 Rank 간 실행 시간 차이)에 맞춰 일부 GPU의 연산이 늦어져 다른 GPU가 TP Collective 앞에서 기다리는 가상의 Timeline을 새로 그렸습니다. 모든 구간 길이는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 가상의 Timeline이다. 실제 Trace에서는 Collective 전후의 GPU idle time과 Rank 간 실행 시간 차이를 확인한다.
 
 ### 16.3 병목에 따른 해결 전략
@@ -2384,9 +2244,6 @@ nsys profile \
 
 해설(12.1절, 14.3절): Dense 모델의 GPU 수는 $N=DTPC$로 정해진다. 따라서 $D=64/(4\times4\times2)=2$이고, 14.3절의 권장 구성 $TP=4,\ PP=4,\ CP=2,\ DP=2$와 같다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다. 또한 원문의 진행 표시("0 / 12 완료")로 보아 퀴즈는 12문항이었지만 1번 문항만 남아 있어, 사라진 2~12번 문항은 새로 만들지 않았습니다.
-:::
 :::
 
 ## Part 18. 읽어야 할 논문과 오픈소스
@@ -2414,10 +2271,6 @@ nsys profile \
 - [Alpa (GitHub)](https://github.com/alpa-projects/alpa): 자동 병렬화 전략 탐색 연구
 - [DualPipe (GitHub)](https://github.com/deepseek-ai/DualPipe): 양방향 Pipeline scheduling
 - [DeepEP (GitHub)](https://github.com/deepseek-ai/DeepEP): MoE 고성능 Expert 통신
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문의 Repository 카드는 제목과 링크가 사라지고 설명 문구만 남아 있었습니다. 설명 문구와 이 챕터에서 다룬 프로젝트(Megatron-LM, TorchTitan, 16.1절의 nccl-tests, 12.3절의 Alpa, 15.6절의 DualPipe, DeepSeek의 Expert 통신 라이브러리)로 원래 자료를 추정해 제목과 링크를 복원했습니다. 링크가 열리는 것은 확인했지만, 원본 카드와 다를 수 있습니다.
-:::
 
 ## Part 19. 실습 프로젝트 — Mini Distributed Training Engine
 

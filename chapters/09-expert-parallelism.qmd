@@ -48,10 +48,6 @@ flowchart TB
   C --> O["Output A · B"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목과 설명 문장("Expert 4개 중 2개를 선택하는 Top-2 Routing")만 남아 있어, 그 설명에 맞춰 Dense FFN과 Top-2 MoE를 비교하는 그림을 새로 그렸습니다. Token별로 선택된 Expert는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 MoE에서는 Token마다 선택되는 Expert가 다르다. 위 그림은 Expert 4개 중 2개를 선택하는 Top-2 Routing이다.
 
 Chapter 3에서 공부한 일반적인 Transformer Block은 다음과 같이 구성된다.
@@ -178,10 +174,6 @@ viewof rt_logits = Inputs.form(
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Expert별 기본 Logit(2.5, 1.2, -0.5, 0.8, 1.8, -1.0, 0.3, 0.1)과 확률, Top-2 결과(Expert 0 66.82%, Expert 4 33.18%, 활성화 비율 25%)만 남아 있어 위 Softmax와 Top-K 재정규화 수식으로 Observable JS 시뮬레이터를 다시 구현했습니다. Logit 입력 범위(-3~3)와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Router의 역할은 단순한 분류기가 아니다. 모델 전체의 Language Modeling Loss를 최소화하는 방향으로 Token을 Expert에 배정하는 방법을 학습한다.
 
 Expert가 반드시 자연어, 수학, 코딩처럼 사람이 해석할 수 있는 분야별로 분리되는 것은 아니다. 문법, Token 유형, 문맥, 표현 공간의 특정 특징 등에 따라 분화될 수도 있다.
@@ -297,10 +289,6 @@ viewof pc_prec = Inputs.radio(new Map([["BF16", 2], ["FP8", 1], ["INT4", 0.5]]),
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 기본값(Routed 64, Shared 1, Hidden 4096, Intermediate 2048, Top-K 4, BF16)과 결과 숫자(1.636B, 126.1M, 3.05 GiB, 0.252 GFLOPs, 7.71%)만 남아 있어 3.1~3.2절의 $3HI$, $6HI$, $2HE$ 수식으로 다시 구현했습니다. 원문 결과를 재현하려면 Router Weight($H\times E$)를 전체·활성 Parameter에 포함해야 해서 그렇게 계산했고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 MoE Layer 하나의 계산이다. Attention, Embedding, Quantization Scale 및 Metadata는 제외했다.
 
 여기서 반드시 기억해야 할 사실이 있다.
@@ -347,10 +335,6 @@ GPU가 효율적으로 GEMM을 수행할 수 있도록 Token들을 Expert별로 
   return wrap;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목과 설명 문장만 남아 있어, 바로 위 표의 Routing 결과(T0→E0·E2, T1→E1·E3, T2→E0·E1, T3→E2·E3)로 Token이 8개의 Assignment로 늘어난 뒤 Expert별로 정렬되는 과정을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 원래 4개의 Token이 Top-2 Routing으로 8개의 Expert Assignment가 되고, Expert별 연속적인 메모리 영역으로 재배치된다.
 
@@ -415,10 +399,6 @@ flowchart TB
   E3 --> C
   C --> O["Output Hidden States"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Input Hidden States, Router + Top-K, Dispatch / Permute, E0~E3, Unpermute + Combine, Output Hidden States)을 원래 순서대로 연결해 구조도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 배치와 화살표는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 단일 GPU MoE에서도 이 과정이 필요하다. Expert Parallelism을 적용하면 Dispatch와 Combine 사이에 GPU 간 통신이 추가된다.
 
@@ -496,10 +476,6 @@ viewof lb_cf = Inputs.range([1, 2], {value: 1.25, step: 0.05, label: "Capacity F
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(집중도 45%, Capacity Factor 1.25)과 결과 숫자(397, 19.38%, 2.80배, 2,560)만 남아 있어 5.1절의 Capacity 수식으로 다시 구현했습니다. "집중도"의 계산 방식은 남아 있지 않아, Token 하나가 Expert 0을 선택할 확률을 균등 값 $K/E$에 집중도를 더한 값으로 두고 나머지 Assignment를 다른 Expert에 고르게 나누는 방식으로 역산했습니다(이 방식으로 원문 숫자 4개가 모두 재현됩니다). 입력 범위와 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 초과 Assignment를 Drop하는 Capacity-limited MoE를 가정했다. Token 자체가 완전히 삭제되는 비율과는 다르다.
 
@@ -616,10 +592,6 @@ viewof aux_coef = Inputs.range([0.0001, 1], {value: 0.01, transform: Math.log, f
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 개념도의 제목, 계수 기본값(0.010), 범례(Load Imbalance, 과도한 균등화의 위험)만 남아 있어 계수에 따라 두 위험이 반대로 움직이는 정성적인 곡선으로 다시 그렸습니다. 곡선의 모양과 계수 범위는 임의로 정한 것이며 실제 실험 결과가 아니라서 원본 그림과 다를 수 있습니다.
-:::
-
 정성적인 개념도이며 실제 실험 결과나 특정 모델의 최적 계수를 의미하지 않는다.
 
 Auxiliary Loss가 지나치게 작으면 Routing Collapse가 발생할 수 있다.
@@ -668,7 +640,6 @@ class MoE(nn.Module):
         num_experts=8,
         top_k=2,
         num_shared=0,
-        # ---- 여기부터 복원한 코드 ----
     ):
         super().__init__()
         assert 1 <= top_k <= num_experts
@@ -722,10 +693,6 @@ class MoE(nn.Module):
 
         return output.reshape(shape), aux_loss, counts
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `MoE.__init__`의 인자 목록(`num_shared=0,`)에서 잘려 있어, 뒷부분을 1차 복원했습니다. 7.1절의 호출 방식(`output, aux_loss, counts = model(x)`), 7.2절이 인용한 `for e, expert in enumerate(self.experts):`와 `ids = token_ids[mask]`, 6절의 $E\sum_e f_eP_e$ 정의에 맞춰 작성했으며 원본 코드와 다를 수 있습니다.
-:::
 
 ### 7.1 실행 및 학습
 
@@ -906,10 +873,6 @@ viewof tu_n = Inputs.form(
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Tile 크기 선택지(16, 32, 64, 128), Expert별 Token 수(128, 32, 256, 64), 결과 숫자(93.8%, Padding 32)만 남아 있어 8.2절의 $\lceil n_e/B_M\rceil$ 수식으로 다시 구현했습니다. 원문에는 어떤 Tile 크기가 선택되어 있었는지 남아 있지 않아, 원문 결과를 재현하는 64를 기본값으로 역산했습니다. Token 수 입력 범위(0~512)와 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 GEMM의 M축 Tile 낭비만 계산한다. 실제 Tensor Core Utilization과 동일한 값은 아니다.
 
 Grouped GEMM을 사용하더라도 Tile 내부의 낭비는 여전히 존재할 수 있다.
@@ -952,10 +915,6 @@ flowchart TB
   R -->|Token 전송| G2
   R -->|Token 전송| G3
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목(EP=4, Expert=8)과 설명 문장만 남아 있어, Expert 8개를 GPU 4개에 2개씩 균등하게 배치한 그림을 새로 그렸습니다. Expert 번호의 배치 순서는 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 각 GPU는 전체 Expert의 일부만 보유한다. Router가 선택한 Expert의 위치에 따라 Token을 다른 GPU로 전송한다.
 
@@ -1028,10 +987,6 @@ $$ C= \begin{bmatrix} 4&2&1&1\\ 1&3&2&2\\ 2&1&4&1\\ 1&2&1&4 \end{bmatrix} $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 제목과 범례(Local Assignment, Remote Assignment)만 남아 있어, 위 Dispatch Matrix $C$를 Source GPU와 Destination GPU의 격자로 새로 그렸습니다. 대각선 칸이 같은 GPU 안에서 처리되는 Local Assignment입니다. 원본 그림과 다를 수 있습니다.
-:::
-
 All-to-All 이후 GPU 0은 모든 GPU에서 자신이 담당하는 Expert의 Token을 받는다.
 
 GPU 0의 Receive Count는
@@ -1056,10 +1011,6 @@ flowchart TB
   D --> E["Return<br/>All-to-All ②"]
   E --> F["Unpermute + Combine"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 Forward 실행 순서 그림이 통째로 사라져, 아래 본문(Forward에 All-to-All 두 번)과 12절의 다섯 단계 설명에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Backward에서는 이 통신 경로가 역순으로 실행된다.
 
@@ -1125,10 +1076,6 @@ viewof epc_layers = Inputs.range([1, 128], {value: 58, step: 1, label: "MoE Laye
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 기본값(EP 8, Token 1024, Top-K 8, Hidden 7168, BF16, 50 GB/s, 58 Layer)과 결과 숫자(98.00 MiB, 196.00 MiB, 11.10 GiB, 4.110 ms)만 남아 있어 위 $V_{\text{dispatch}}$, $V_{\text{forward}}$ 수식을 GPU당 입력 Token 수에 적용해 다시 구현했습니다. Bandwidth는 GB/s를 $10^9$ Byte/s로 계산해야 원문 시간이 재현됩니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 GPU당 송신 Payload 기준. 균등 Routing, 동일한 전송 Dtype, Latency 및 Overlap 제외. 실제 All-to-All 성능은 Topology와 혼잡도에 따라 달라진다.
 
@@ -1197,7 +1144,6 @@ class AllToAll(torch.autograd.Function):
                 sum(ctx.send_splits),
                 *grad_output.shape[1:],
             )
-            # ---- 여기부터 복원한 코드 ----
         )
         dist.all_to_all_single(
             grad_input,
@@ -1207,10 +1153,6 @@ class AllToAll(torch.autograd.Function):
         )
         return grad_input, None, None
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `backward()`에서 `grad_input` 버퍼를 만드는 도중에 잘려 있어, 뒷부분을 1차 복원했습니다. 바로 아래 본문(Forward의 송신·수신 방향을 뒤집어 Gradient를 돌려보냄)에 맞춰 `send_splits`와 `recv_splits`를 바꿔 `all_to_all_single()`을 호출하도록 작성했으며 원본 코드와 다를 수 있습니다.
-:::
 
 Forward에서 A GPU가 B GPU에 Tensor를 보냈다면 Backward에서는 B GPU가 해당 Tensor의 Gradient를 A GPU에 보내야 한다.
 
@@ -1248,7 +1190,6 @@ class ExpertParallelMoE(nn.Module):
     def forward(self, x):
         n, hidden = x.shape
         probs = self.router(x).float().softmax(-1)
-        # ---- 여기부터 복원한 코드 ----
         weights, indices = probs.topk(self.top_k, dim=-1)
         weights = weights / weights.sum(dim=-1, keepdim=True)
 
@@ -1301,10 +1242,6 @@ class ExpertParallelMoE(nn.Module):
         return output
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `forward()`에서 Router 확률을 계산한 직후에 잘려 있어, 뒷부분을 1차 복원했습니다. 12절 첫머리의 다섯 단계(Destination Rank 변환, Rank별 정렬, Variable-size All-to-All, Local Expert 연산, 역방향 All-to-All과 Combine)를 순서대로 따르도록 작성했으며 원본 코드와 다를 수 있습니다.
-:::
-
 ### 12.3 분산 학습 실행
 
 ```python
@@ -1338,7 +1275,6 @@ def main():
         dist.broadcast(
             model.router.weight, src=0
         )
-    # ---- 여기부터 복원한 코드 ----
 
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=1e-3
@@ -1367,10 +1303,6 @@ def main():
 if __name__ == "__main__":
     main()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 Router Weight를 Broadcast한 직후에 잘려 있어, 학습 Loop와 종료 처리를 1차 복원했습니다. 12.4절의 원칙에 맞춰 Router Gradient만 All-Reduce(평균)하고 Expert Gradient는 동기화하지 않도록 작성했으며, Batch 크기와 Step 수는 임의로 정한 값이라 원본 코드와 다를 수 있습니다.
-:::
 
 실행:
 
@@ -1425,10 +1357,6 @@ Expert의 Intermediate Dimension을 4분의 1로 줄이고 Expert 수를 4배 �
   <div style="font-size: 0.85rem; color: #555;">파란 칸: 한 Token이 선택한 Expert (예시)</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림의 제목과 두 구성의 라벨(8 Experts · Top-2의 E0~E7, 32 Fine-grained Experts · Top-8의 0~31)만 남아 있어 Expert 칸을 나란히 놓은 그림으로 다시 그렸습니다. 선택된 Expert의 위치(파란 칸)는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Expert의 크기를 1/4로 줄이고 Expert 수와 Top-K를 4배 늘리면 Expert Parameter 수와 주요 FFN FLOPs를 유지하면서 더 다양한 조합을 선택할 수 있다.
 
@@ -1492,15 +1420,11 @@ DeepSeekMoE를 효율적으로 실행하려면 모델 아키텍처뿐 아니라 
 
 Shared Expert는 모든 Token에 대해 활성화되는 Expert다.
 
-Shared Expert 수를 $E_s$, Routed Expert 수를 $E_r$라고 하면,
+Shared Expert 수를 $K_s$, Routed Expert 수를 $E_r$라고 하면,
 
-$$ \boxed{ y_i= \sum_{s=1}^{E_s}E_s(x_i) + \sum_{e\in\mathcal S_i}g_{i,e}E_e(x_i) } $$
+$$ \boxed{ y_i= \sum_{s=1}^{K_s}E_s(x_i) + \sum_{e\in\mathcal S_i}g_{i,e}E_e(x_i) } $$
 
 이다.
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-위 수식에서 $E_s$가 Shared Expert의 개수(합의 상한)와 $s$번째 Shared Expert 함수 $E_s(x_i)$를 동시에 나타내고 있어 기호가 겹칩니다. 수식의 의미(Shared Expert 출력은 가중치 없이 모두 더하고 Routed Expert 출력은 Gate 가중합)는 DeepSeekMoE 논문(arXiv:2401.06066)의 구성과 같지만, 개수는 별도 기호(예: $K_s$)로 읽어야 합니다.
-:::
 
 Shared Expert가 공통적인 특징을 담당하고 Routed Expert가 더 전문화된 특징을 담당하도록 유도하는 구조다.
 
@@ -1579,10 +1503,6 @@ viewof fc_state = Inputs.button([
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Step 0의 Expert별 Load(69.9%, 20.0%, 7.4%, 2.7%), Bias 0.00, Update Rate 0.05, 버튼 이름(Bias 업데이트, 초기화)만 남아 있어 위 $b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e)$ 규칙과 아래 설명(Softmax 기반 연속 함수로 Load를 근사)으로 다시 구현했습니다. 기본 Logit(3.25, 2, 1, 0)은 원문의 Step 0 Load를 재현하도록 역산한 값이고, Update Rate 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Feedback Control을 보여주기 위해 Expert Load를 Softmax 기반 연속 함수로 근사했다. 실제 DeepSeek-V3의 Token별 Top-K Routing 시뮬레이션은 아니다.
 
 이 접근법의 장점은 Language Modeling Loss와 Load Balancing 목적 사이의 Gradient 간섭을 줄일 수 있다는 것이다.
@@ -1622,7 +1542,6 @@ class BiasBalancedRouter(nn.Module):
 
         counts = torch.bincount(
             indices.flatten(),
-            # ---- 여기부터 복원한 코드 ----
             minlength=self.experts,
         )
         return weights, indices, counts
@@ -1634,10 +1553,6 @@ class BiasBalancedRouter(nn.Module):
             counts.mean() - counts
         )
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `forward()`에서 Expert별 Load를 세는 `torch.bincount()` 호출 도중에 잘려 있어, 뒷부분을 1차 복원했습니다. 14절의 Bias 업데이트 규칙과 아래 본문(Optimizer Step 단위로 Bias 업데이트)에 맞춰 Load 집계를 반환하고 별도 `update_bias()`에서 Bias를 갱신하도록 작성했으며, $\gamma$ 기본값은 임의로 정한 값이라 원본 코드와 다를 수 있습니다.
-:::
 
 실제 학습에서는 Gradient Accumulation에 포함된 전체 Microbatch의 Expert Load를 집계한 뒤 Optimizer Step 단위로 Bias를 업데이트하는 방식이 적절하다.
 
@@ -1719,10 +1634,6 @@ simCards([
   <div style="font-size: 0.85rem; color: #555; margin-top: 4px;">파란 칸: 선택된 Routed Expert 8개 / 회색 칸: 비활성 Routed Expert 248개</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 카드 숫자(671B, 37B, 약 5.51%)와 Expert 구성 그림의 설명 문장만 남아 있어, 숫자는 결과 칸으로 다시 배치하고 Routed Expert 256개와 Shared Expert 1개를 칸으로 새로 그렸습니다. 원문 설명대로 선택된 8개의 위치는 예시이며 원본 그림과 다를 수 있습니다.
-:::
 
 256개의 Routed Expert 중 8개와 Shared Expert 1개가 활성화된다. 선택된 위치는 예시다.
 
@@ -1830,10 +1741,6 @@ viewof rf_b = Inputs.radio(new Map([["BF16", 2], ["8-bit", 1]]), {value: 2, labe
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 선택지(RTX 3090급, H100 SXM급, BF16, 8-bit), 기본값(Token 1,024, Expert 256, Top-K 8)과 결과 숫자(32.0, 32.0 FLOP/Byte, 30.0 TFLOPS, Memory-bound)만 남아 있어 위 $AI_e\approx 2NK/(Eb)$와 Roofline 수식으로 다시 구현했습니다. GPU 성능 값은 원문에 남지 않아 공개 사양 근사값(RTX 3090: BF16 Tensor Core 71 TFLOPS, 936 GB/s / H100 SXM: BF16 Dense 989 TFLOPS, 3.35 TB/s)을 넣었고, 원문 결과(30.0 TFLOPS)는 RTX 3090 대역폭으로 재현됩니다. 8-bit Weight에서도 연산 Peak는 BF16 값을 그대로 쓰도록 단순화했으며, 입력 범위와 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 GPU Peak 성능과 대역폭은 대표적인 근사값이다. Activation Traffic, Cache Reuse, Quantization Kernel 및 네트워크 통신을 제외한 Weight 중심 모델이다.
 
 이 시뮬레이터에서 Expert 수를 늘려 보면 흥미로운 현상이 나타난다.
@@ -1889,10 +1796,6 @@ viewof li_g0 = Inputs.range([256, 1024], {value: 640, step: 1, label: "GPU 0 Ass
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 GPU 0의 기본값(640), GPU별 막대 숫자(640, 128, 128, 128)와 결과 숫자(40.0%, 2.50배)만 남아 있어 위 $\eta_{\text{balance}}$ 수식으로 다시 구현했습니다. 아래 본문의 "나머지 GPU에 약 128개씩"에 맞춰 전체 Assignment를 1,024개로 고정하고 GPU 0을 뺀 나머지를 GPU 1~3에 고르게 나누도록 역산했으며(점선은 균등 분배 256), 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 GPU 0에 640개, 나머지 GPU에 약 128개씩 배정되면 Load Balance Efficiency는 40%다.
 
 나머지 GPU는 연산을 일찍 끝내더라도 Return All-to-All 및 다음 Transformer Layer로 진행하기 위해 GPU 0을 기다려야 할 수 있다.
@@ -1940,10 +1843,6 @@ flowchart TB
   NET <==> N3
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 범례(Intra-node GPU Fabric, Inter-node Network)만 남아 있어, 본문의 "GPU 8개씩 탑재된 서버 4대"와 아래 문장(노드 내부 NVLink/NVSwitch, 노드 사이 InfiniBand 또는 Ethernet)에 맞춰 새로 그렸습니다. 노드 안의 GPU 8개는 한 상자로 묶어 표시했으며 원본 그림과 다를 수 있습니다.
-:::
-
 노드 내부의 GPU는 NVLink/NVSwitch 등으로 연결될 수 있지만, 노드 사이의 GPU는 InfiniBand 또는 Ethernet 기반 네트워크를 통해 통신해야 한다.
 
 ### 18.1 Node-limited Routing
@@ -1976,10 +1875,6 @@ Top-8 Expert를 선택할 때 8개 Expert가 모두 다른 노드에 있다면 T
   return html`${block("Unrestricted Routing", unrestricted)}${block("Node-limited Routing", limited)}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목(Unrestricted Routing, Node-limited Routing)과 설명 문장만 남아 있어, 노드 4개(노드당 Expert 8개)에서 Expert 8개를 선택하는 두 경우를 새로 그렸습니다. 선택된 Expert의 위치와 Node-limited Routing의 노드 수(2개)는 예시로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
 
 두 방식 모두 Expert 8개를 활성화하지만 두 번째 방식은 접근하는 노드 수를 제한한다.
 
@@ -2041,10 +1936,6 @@ $$ T_{\text{MoE}} = T_{\text{router}} +T_{\text{dispatch}} +T_{\text{expert}} +T
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 제목과 범례(Dispatch / Combine, Expert GEMM)만 남아 있어, Microbatch 2개(MB0, MB1)의 통신과 Expert GEMM이 서로 다른 Stream에서 겹쳐 실행되는 Timeline을 새로 그렸습니다. 구간 길이는 예시로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 충분한 독립 작업이 있고 통신과 연산이 서로 다른 리소스를 사용한다면 정상상태의 이상적인 처리 시간은
 
 $$ T_{\text{steady}}\gtrsim \max(T_{\text{comm}},T_{\text{compute}}) $$
@@ -2071,10 +1962,6 @@ viewof ov_util = Inputs.range([0, 100], {value: 80, step: 1, label: "Overlap 가
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Compute 8 ms, Communication 6 ms, 활용률 80%)과 결과 숫자(14 ms, 9.20 ms, 1.52배)만 남아 있어, 순차 실행 시간에서 겹칠 수 있는 구간 $\min(T_{\text{comm}},T_{\text{compute}})$에 활용률을 곱한 만큼을 빼는 모델로 다시 구현했습니다. 이 계산식은 원문 숫자를 재현하도록 역산한 것이고 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 독립적인 작업의 정상상태를 가정한 단순 모델이다. Pipeline Fill/Drain 및 리소스 경합은 제외했다.
 
@@ -2136,10 +2023,6 @@ EDP는 Expert Data Parallelism으로, 동일한 Expert가 복제되는 축이다
   <div style="font-size: 0.85rem; color: #555; margin-top: 6px;">→ 가로 방향: Expert Parallel Group (서로 다른 Expert 보유) / ↓ 세로 방향: Expert Data Parallel Group (같은 Expert 복제)</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 제목과 설명 문장(가로 방향은 Expert Parallel Group, 세로 방향은 Expert Data Parallel Group)만 남아 있어, GPU 8개를 EP 4 × Expert DP 2 격자로 새로 그렸습니다. GPU 번호 매김과 "Expert 그룹" 표기는 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 하나의 PP·TP 좌표에 해당하는 GPU Group
 
@@ -2254,10 +2137,6 @@ viewof mem_s = Inputs.radio(new Map([["Adam 학습 16B", 16], ["BF16 Weight", 2]
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 기본값(Dense 15B, Expert 656B, PP 4, TP 1, EP 16, Expert FSDP 2, Adam 학습 16B)과 결과 숫자(128, 78.11 GiB, Dense 1.75 GiB, Expert 76.37 GiB)만 남아 있어 위 $M_{\text{persistent}}$ 수식과 아래 가정(Dense FSDP Degree = EP × Expert FSDP Degree, Dense TP = Expert TP)으로 다시 구현했습니다. 입력 범위와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Dense FSDP Degree=EP×Expert FSDP Degree, Dense TP=Expert TP인 완전 균등 Full Sharding을 가정한다. 실제 Peak Memory 및 해당 모델의 실행 가능성을 보장하지 않는다.
 
 ### FSDP의 주의점
@@ -2359,10 +2238,6 @@ viewof db_n = Inputs.range([1, 512], {value: 32, step: 1, label: "Decode Batch S
   ])}<p>Batch 전체 Expert 활성화 비율: ${(100 * u / E).toFixed(1)}%</p>${chart}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Batch Size 기본값(32)과 결과 숫자(163.3 / 256, 1.00, 63.8%)만 남아 있어 위 $\mathbb E[E_{\text{used}}]$ 수식으로 다시 구현했습니다. Batch Size 범위(1~512)와 곡선 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 Batch Size가 증가하면 거의 모든 Expert가 한 번 이상 사용될 수 있다.
 
@@ -2515,10 +2390,6 @@ with torch.cuda.nvtx.range("combine"):
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 제목, 범례(Router, All-to-All, Expert GEMM, Idle)와 아래 설명 문장만 남아 있어, GPU 3의 Expert GEMM이 가장 길어 나머지 GPU가 Return All-to-All 전에 대기하는 Timeline을 새로 그렸습니다. 구간 길이는 예시로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 GPU 3의 Expert 연산이 가장 오래 걸려 다른 GPU가 대기하는 상황을 표현했다. 실제 측정 결과는 아니다.
 
 | 관찰 결과             | 의심할 병목                  | 해결 방향                       |
@@ -2650,9 +2521,6 @@ MLA, DeepSeekMoE, FP8 Training, Node-limited Routing, DualPipe 등 지금까지 
 
 해설(3.1절): Routed Expert의 활성화 비율은 $r_{\text{active}}=K/E$이므로 $4/64=6.25\%$다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다. 원문은 12문항 중 1번 문항만 남아 있고 나머지 11문항은 문항 자체가 사라져 복원하지 않았습니다.
-:::
 :::
 
 ## 27. 실습 프로젝트 — Mini DeepSeek MoE

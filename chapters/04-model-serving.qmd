@@ -67,10 +67,6 @@ flowchart LR
   API --> C
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 아키텍처 그림이 통째로 사라지고 캡션만 남아 있어, 바로 아래 구성 요소 표의 이름과 역할에 맞춰 요청이 흐르는 순서로 구조도를 새로 그렸습니다. 구성 요소 사이의 연결은 표의 역할 설명으로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 Serving Engine의 개념적 아키텍처. 실제 프레임워크에서는 Scheduler와 Memory Manager 등이 하나의 엔진 프로세스에 통합되기도 한다.
 
 | 구성 요소            | 역할                  |
@@ -103,10 +99,6 @@ flowchart LR
   D -.->|토큰 스트리밍| U([사용자])
   F1 -.-> U
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 요청 생명주기 그림이 사라지고 아래 캡션 문장만 남아 있어, 이 장에서 다루는 기본 단계(Queue 대기, Prefill, Decode 반복, 종료)로 흐름도를 새로 그렸습니다. 캡션이 말하는 Preemption, 재계산, 취소 상태는 원문 설명대로 그림에서 뺐습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 실제 엔진에서는 메모리 부족으로 요청이 일시 중단되는 Preemption, KV Cache 재계산, 요청 취소 등의 상태가 추가된다.
 
@@ -191,10 +183,6 @@ Plot.plot({
 })
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 Prefill과 Decode를 비교하는 그림이 사라지고 아래 캡션만 남아 있어, 2.2절 표의 수치(가중치 14 GB, 가중치 관련 연산 28.67 TFLOPs와 14 GFLOPs)로 막대 차트를 새로 그렸습니다. 원본 그림이 무엇을 어떤 형태로 보여 주었는지는 남아 있지 않아 원본과 다를 수 있습니다.
-:::
-
 Batch size 1 기준. Decode에서는 동일한 크기의 가중치를 읽으면서 훨씬 적은 연산을 수행한다.
 
 ### 2.2 FLOPs와 Arithmetic Intensity
@@ -272,10 +260,6 @@ $$ AI_{\text{ridge}}= \frac{312}{2.039}\approx153 $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 Roofline 그림이 사라지고 아래 캡션만 남아 있어, 위 A100 사양(312 TFLOPS, 2.039 TB/s)과 Ridge Point(약 153)로 Roofline 차트를 새로 그렸습니다. 표시한 점(Decode Batch 1·16, Prefill 2,048 tokens)은 2.2절의 $AI_{\text{weights}}\approx N$ 근사로 위치를 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 Roofline 개념도. 실제 달성 성능은 커널 효율, KV Cache 접근, 통신 및 기타 메모리 트래픽에 따라 달라진다.
 
 Decode가 느린 이유는 GPU가 계산을 못해서가 아니라, 계산에 필요한 데이터를 가져오는 데 많은 시간을 소비하기 때문이다.
@@ -328,10 +312,6 @@ viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]
   현재 병목: <b>${memTime >= compTime ? "Memory Bandwidth" : "Compute"}</b></p>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 입력 기본값(7B, Batch 16, Context 2,048, 2039 GB/s, BF16)과 결과 숫자(14.00 GB, 4.29 GB, 8.97 ms, 1,783 tokens/s, Compute time 0.77 ms)만 남아 있어 2.1절 모델 구조와 3.1절의 토큰당 KV Cache 식으로 다시 구현했습니다. Memory time은 (가중치 + KV Cache) / 대역폭, Compute time은 가중치 연산 $2PB$에 Attention 연산(토큰당 $4LH_Qd_h\times$ Context)을 더해 312 TFLOPS로 나눈 값이며, 0.77 ms를 재현하도록 Attention 연산을 포함했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 312 TFLOPS, 고정된 GQA 구조, BF16 KV Cache를 가정한 이상적 모델이다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
 
@@ -393,10 +373,6 @@ Context가 8,192인 요청 32개를 동시에 처리한다면 KV Cache만 32 GiB
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 요청별 사용량(5/16, 11/16, 3/16), 범례, 결과 숫자(39.6%, 60.4%)만 남아 있어 요청마다 16칸을 예약한 슬롯 그림으로 다시 그렸습니다. 활용률은 사용 토큰 19개를 예약 슬롯 48개로 나눈 값입니다. 칸 모양과 배치는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 이 방식에서는 세 가지 문제가 발생한다.
 
 - **Internal Fragmentation:** 할당된 공간 내부에서 사용되지 않는 메모리
@@ -443,10 +419,6 @@ KV Cache를 고정된 크기의 Block으로 분할하고, Logical Block과 Physi
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 매핑 그림이 사라지고 아래 캡션만 남아 있어, 캡션의 내용(Request A의 논리 블록이 3번, 0번, 5번 물리 블록에 분산)과 Block Table 설명에 맞춰 구조도를 새로 그렸습니다. 물리 블록의 개수와 나머지 블록의 표시는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Request A의 논리적으로 연속된 KV Cache가 실제 GPU에서는 3번, 0번, 5번 블록에 분산되어 있다.
 
@@ -525,10 +497,6 @@ viewof alloc_c = Inputs.range([1, 32], {value: 3, step: 1, label: "Request C (to
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Block Size 선택지(2, 4, 8, 16), 요청별 토큰 수(5, 11, 3), 결과 숫자(19, 24, 79.2%, 5 slots)만 남아 있어 요청마다 $\lceil n/S\rceil$개의 Block을 할당하는 방식으로 다시 구현했습니다. 원문에 선택된 Block Size가 남아 있지 않아 결과 숫자를 재현하는 4를 기본값으로 정했고, 토큰 수의 입력 범위(1\~32)도 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 Block Size가 작을수록 마지막 블록의 낭비가 감소하지만 Block Table 관리와 메모리 접근 오버헤드가 증가할 수 있다.
 
@@ -615,7 +583,6 @@ def paged_attention(
         scores = (k @ q) / math.sqrt(d)
 
         new_m = torch.maximum(m, scores.max())
-        # ---- 여기부터 복원한 코드 ----
         scale = torch.exp(m - new_m)
         p = torch.exp(scores - new_m)
 
@@ -627,10 +594,6 @@ def paged_attention(
 
     return u / l
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `new_m = torch.maximum(m, scores.max())`에서 끊겼습니다. 표시한 지점부터는 3.6절의 Online Softmax 갱신식($m'$, $l'$, $u'$)과 마지막 정규화 $O=u/l$을 그대로 옮겨 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 실제 CUDA/Triton 구현에서는 Python 반복문을 제거하고 여러 Block을 병렬로 처리하며, warp reduction과 shared memory 등을 이용한다.
 
@@ -688,10 +651,6 @@ Static Batching에서는 배치 전체가 완료될 때까지 새로운 요청�
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목과 캡션만 남아 있어, 본문의 요청 A·B·C(출력 3, 7, 5 tokens)를 배치 슬롯 3개에 놓고 iteration별로 칠한 그림으로 새로 그렸습니다. 뒤이어 대기하는 요청 D·E·F와 그 길이(4, 3, 3 tokens)는 비교를 보여 주려고 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
 
 각 열은 하나의 Decode iteration을 의미한다. 새 요청의 Prefill 비용은 비교를 위해 생략했다.
 
@@ -756,10 +715,6 @@ $$ Throughput(B)=\frac{1000B}{7+0.15B} $$
   return html`<div style="display:flex;flex-wrap:wrap;gap:12px">${left}${right}</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그래프의 축 눈금(0\~8천 tok/s, 0\~60 ms, Batch Size 1\~256)만 남아 있어, 위 $T_{\text{step}}(B)$와 $Throughput(B)$ 식으로 두 그래프를 다시 그렸습니다. 오른쪽 그래프가 무엇을 그렸는지는 남아 있지 않아, 아래 본문(개별 사용자의 토큰 생성 속도 감소)에 맞춰 $T_{\text{step}}$을 그렸으므로 원본과 다를 수 있습니다.
-:::
 
 두 그래프를 함께 봐야 한다.
 
@@ -847,10 +802,6 @@ Attention layer에서는 sequence boundary와 Block Table을 이용하여 다른
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 이름("일반적인 Prefill", "Chunked Prefill")과 캡션만 남아 있어, 5.1절의 상황(10명이 Decode 중일 때 32K 토큰 Prompt 도착)을 스케줄링 단위로 나눈 타임라인으로 새로 그렸습니다. 막대의 길이와 Chunk 개수(4개)는 설명을 위해 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 실제 엔진에서는 Decode와 Prefill 토큰을 동일한 배치에 포함할 수 있다. 위 그림은 스케줄링 단위를 표현한다.
 
 ### 5.2 Chunked Prefill의 수학적 원리
@@ -926,10 +877,6 @@ viewof budget_prompt = Inputs.range([1024, 131072], {value: 16384, step: 1024, l
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력값(Budget 2048, Decode 64, Prompt 16,384)과 결과(Decode 64 tokens, Prefill 1984 tokens, 최소 9 iteration)만 남아 있어 $\lceil 16384 / (2048-64)\rceil$을 계산하는 방식으로 다시 구현했습니다. 입력 범위와 Budget 막대 그림은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Decode 요청 수와 예산이 일정하고 별도의 메모리 제한이 없다고 가정한다.
 
 Token Budget이 작으면 Decode latency를 보호하기 쉽지만 Prefill이 오래 걸린다. 반대로 크게 설정하면 Prefill 효율이 높아질 수 있지만 Decode의 지연이 증가한다.
@@ -974,10 +921,6 @@ flowchart LR
   A1 -->|KV Cache 생성| KV
   KV -->|Cache Hit| B1
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Request A, System Prompt, Question A, Shared Prefix KV Cache, 2,000 tokens · 250 MiB, Request B, Cache Hit, Question B)을 그대로 써서 공유 관계 그림으로 다시 배치했습니다. 화살표 방향과 배치는 본문 설명으로 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 ### 6.2 Prefix Caching의 FLOPs 절약
 
@@ -1058,10 +1001,6 @@ flowchart TB
   DA --> Q2["Question 2<br/>(Request 2)"]
   DB --> Q3["Question 3<br/>(Request 3)"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 Radix Tree 그림이 사라지고 아래 캡션만 남아 있어, 캡션 내용(모든 요청이 System Prompt를 공유하고 Document A를 쓰는 두 요청이 추가로 공유)에 맞춰 트리를 새로 그렸습니다. Document B와 Question 3·4 가지는 비교를 위해 임의로 넣은 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 System Prompt를 모든 요청이 공유하고, Document A를 사용하는 두 요청은 추가적인 KV Cache까지 공유한다.
 
@@ -1146,10 +1085,6 @@ GPU 연산 자체가 매우 짧다면 CPU의 Python/C++ 실행, CUDA API 호출,
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림의 범례(CPU Launch, GPU Kernel)만 남아 있어, Eager 실행에서는 Kernel마다 CPU Launch가 앞서고 CUDA Graph에서는 한 번의 Launch 뒤 Kernel이 연달아 실행되는 타임라인으로 새로 그렸습니다. 막대 길이와 Kernel 개수(6개)는 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
 
 CUDA Graph는 반복되는 GPU 작업의 의존 관계를 미리 Capture한 뒤 재실행하는 기술이다.
 
@@ -1270,10 +1205,6 @@ flowchart TB
   class V4 gone;
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(현재 Context, Draft 후보 is · Paris · , · a, Target 검증, 최종 확정 토큰 is Paris .)을 그대로 써서 단계별 그림으로 다시 배치했습니다. 채택(✔)·거절(✘)·폐기 표시는 바로 아래 캡션(앞의 두 토큰 채택, 거절 위치에서 새 토큰 선택, 이후 후보 폐기)에 맞춰 넣은 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 앞의 두 토큰은 채택하고, 거절된 위치에서는 Target 분포에 따라 새로운 토큰을 선택한다. 그 이후의 Draft 후보는 폐기한다.
 
 작은 모델이 후보 토큰을 여러 개 생성하고 큰 모델이 이를 검증한다.
@@ -1379,10 +1310,6 @@ viewof spec_verify = Inputs.range([100, 300], {value: 120, step: 5, label: "전�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 기본값(Draft Length 5, Acceptance Rate 80%, Draft step 비용 10%, Verification 비용 120%)과 결과 숫자(3.69, 2.17×)만 남아 있어 위 $E[N]$과 Speedup 식($T_t=1$, $T_d$와 $T_v(k)$는 Target 대비 비율)으로 다시 구현했습니다. 입력 범위와 빠름·느림 판정 문구의 동작은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 현재 가정에서는 일반 Decode보다 빠르다. 채택 확률이 일정하고 독립적이라고 단순화한 모델이며 실제로는 후보 길이에 따라 검증 비용도 변한다.
 
 Speculative Decoding이 항상 빠른 것은 아니다. Draft Model의 비용, Target Model과의 분포 차이, GPU의 기존 Batch Size, KV Cache 사용량에 따라 달라진다.
@@ -1459,10 +1386,6 @@ viewof kvt_bw = Inputs.select(new Map([
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Context Length(8,192 tokens), 대역폭 선택지 5개, 결과 숫자(1.00 GiB, 21.47 ms)만 남아 있어 토큰당 128 KiB의 KV Cache를 선택한 대역폭으로 나누는 방식으로 다시 구현했습니다. 원문에 선택된 대역폭이 남아 있지 않아 21.47 ms를 재현하는 400 Gbps Network를 기본값으로 정했고, Context Length의 입력 범위도 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 Disaggregation이 유리하려면 Prefill과 Decode를 분리해서 얻는 이익이 KV Cache 전송 비용과 추가 시스템 비용보다 커야 한다.
 
@@ -1686,10 +1609,6 @@ $$ Goodput= \frac{1}{\Delta t} \sum_i \mathbf1[ TTFT_i\leq SLO_1 \land TPOT_i\le
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Throughput, Goodput)와 축 눈금(0\~60 req/s, Request Rate 5\~80)만 남아 있어 선 그래프로 다시 그렸습니다. 원문 캡션대로 가상 결과이며, 각 점의 값은 아래 본문(포화 후 Throughput 정체, Goodput 감소)에 맞춰 임의로 정한 것이라 원본 그래프와 다릅니다.
-:::
-
 설명용 가상 부하 테스트 결과. 실제 측정값이 아니다.
 
 서비스가 포화되면 Throughput은 더 이상 증가하지 않고 Queue 대기 시간과 토큰 지연이 증가한다.
@@ -1754,10 +1673,6 @@ $$ W=\frac{1}{\mu-\lambda} $$
 NVIDIA GPU에 특화된 고성능 추론 라이브러리 및 Serving Stack. 하드웨어별 Kernel과 저정밀도 연산 최적화에 강점이 있다.
 
 [GitHub](https://github.com/NVIDIA/TensorRT-LLM) · [Documentation](https://nvidia.github.io/TensorRT-LLM/)
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 엔진의 사진이 이미지가 아닌 링크로만 남아 있어 같은 주소를 이미지로 다시 넣었습니다. 사진 파일은 images.openai.com의 해당 주소에서 내려받아 `images/` 폴더에 저장했고, 캡션은 원문 링크 문구(사진 출처 페이지 제목)를 그대로 썼습니다.
-:::
 
 ### 12.2 기능 비교
 
@@ -1864,7 +1779,6 @@ class BlockManager:
             return False
 
         table = self.tables.setdefault(
-            # ---- 여기부터 복원한 코드 ----
             request_id, []
         )
         for _ in range(required):
@@ -1881,10 +1795,6 @@ class BlockManager:
         for block in self.tables.pop(request_id, []):
             self.free_blocks.append(block)
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `allocate()`의 `self.tables.setdefault(`에서 끊겼습니다. 표시한 지점부터는 필요한 Block을 `free_blocks`에서 꺼내 Block Table에 붙이도록 1차 복원했고, 13.5절과 13.6절 코드가 호출하는 `get_slot()`(3.3절의 $	ext{Slot}=pS+o$)과 `free()`도 함께 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 구현만으로도 Paged KV Cache의 기본적인 메모리 관리 원리를 확인할 수 있다.
 
@@ -1986,7 +1896,6 @@ class Scheduler:
 
             end = req.num_computed_tokens + n
 
-            # ---- 여기부터 복원한 코드 ----
             if not self.block_manager.can_allocate(
                 req.id, end
             ):
@@ -2002,10 +1911,6 @@ class Scheduler:
 
         return batch
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `end = req.num_computed_tokens + n`에서 끊겼습니다. 표시한 지점부터는 바로 아래 본문(Decode 우선 처리와 Chunked Prefill)과 13.2절 `BlockManager`의 `can_allocate()`·`allocate()`에 맞춰, `end`까지 Block을 확보한 요청만 배치에 넣고 Token Budget을 차감하며 처음 실행되는 요청을 `running`으로 옮기도록 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 Scheduler는 Decode 우선 처리와 Chunked Prefill의 기본적인 구조를 구현한다.
 
@@ -2087,17 +1992,12 @@ class Engine:
 
             if req.finished:
                 self.scheduler.block_manager.free(
-                    # ---- 여기부터 복원한 코드 ----
                     req.id
                 )
                 self.scheduler.running.remove(req)
 
         return results
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `self.scheduler.block_manager.free(`에서 끊겼습니다. 표시한 지점부터는 완료된 요청의 KV Block을 반환하고 `running` 목록에서 제거한 뒤 생성된 토큰 목록을 돌려주도록 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이제 다음 개념이 하나로 연결된다.
 
@@ -2110,10 +2010,6 @@ flowchart LR
   MR --> EN["Engine.step<br/>토큰 추가 · 완료 요청 Block 해제"]
   EN -->|다음 iteration| SC
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 "다음 개념이 하나로 연결된다" 뒤의 그림이 사라져 있어, 13.2\~13.6절에서 구현한 구성 요소와 앞 Part의 개념(Paged KV Cache, Chunked Prefill, Flattened Batch)을 연결하는 흐름도로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 이 코드는 학습용 Skeleton이다. 실제 모델의 `forward()`와 PagedAttention Kernel이 연결되어 있지 않으므로 그대로 실행 가능한 완성형 Serving Engine은 아니다. EOS 처리, 요청 취소, Preemption, 동시성 제어, OOM 처리 등도 추가해야 한다.
 
@@ -2254,10 +2150,6 @@ Nsight Systems의 Timeline에서는 다음과 같은 문제를 찾는다.
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 Timeline 그림이 사라지고 아래 캡션만 남아 있어, 캡션이 구분하라고 한 네 가지(Kernel 사이의 Idle Gap, CPU 병목, 메모리 전송, GPU 간 통신)를 각각 한 줄로 보여 주는 개념적 Timeline을 새로 그렸습니다. 구간의 위치와 길이는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 실제 측정 화면이 아닌 개념적 Timeline이다. Kernel 사이의 Idle Gap, CPU 병목, 메모리 전송, GPU 간 통신을 구분해서 분석한다.
 
 ### 14.4 추천 실험
@@ -2360,11 +2252,7 @@ Feature 기반 Speculative Decoding을 이해하기 위한 논문.
 
 [arXiv:2401.15077](https://arxiv.org/abs/2401.15077)
 
-소스 코드 분석을 시작할 때에는 vLLM 개발진의 [Inside vLLM: Anatomy of a High-Throughput LLM Inference System](https://vllm.ai/blog/2025-09-05-anatomy-of-vllm) 글을 함께 읽는 것을 추천한다. 엔진 초기화부터 Scheduler, KV Cache Manager, Model Runner까지 연결해서 이해하기 좋다.
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-이 글은 vLLM 공식 블로그에 2025년 9월 5일 게시되었지만, 글쓴이는 Aleksa Gordić이고 본문에 "Originally posted on Aleksa Gordic's website"라고 적혀 있습니다. 감사의 말에서 vLLM 핵심 기여자(Nick Hill, Kaichao You)가 초안을 검토했다고 밝히고 있어, "vLLM 개발진의 글"이라기보다 vLLM 블로그에 실린 외부 기여자의 글로 보는 것이 정확합니다. 출처: [Inside vLLM: Anatomy of a High-Throughput LLM Inference System](https://vllm.ai/blog/2025-09-05-anatomy-of-vllm)
-:::
+소스 코드 분석을 시작할 때에는 vLLM 공식 블로그에 실린 Aleksa Gordić의 [Inside vLLM: Anatomy of a High-Throughput LLM Inference System](https://vllm.ai/blog/2025-09-05-anatomy-of-vllm) 글을 함께 읽는 것을 추천한다. 엔진 초기화부터 Scheduler, KV Cache Manager, Model Runner까지 연결해서 이해하기 좋다.
 
 ## Chapter 4. 최종 개념 정리
 
@@ -2436,9 +2324,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(3.2\~3.5절): PagedAttention은 KV Cache를 고정 크기 Block으로 나누고 Block Table로 매핑해서 연속 할당 방식의 Internal/External Fragmentation과 Over-reservation을 줄인다. Attention의 수학적 결과나 연산량은 그대로다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **2. Batch Size를 증가시키면 Decode Throughput이 증가하는 주요 이유는?**
@@ -2453,9 +2338,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(4.2절): Batch Size가 $B$이면 가중치를 한 번 읽어 $B$개의 토큰을 처리하므로 토큰 하나당 가중치 메모리 접근 비용이 $Pb/B$로 줄어든다. 다만 요청별 KV Cache 읽기 비용은 계속 늘어난다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **3. Chunked Prefill의 주요 목적은?**
@@ -2470,9 +2352,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(5.1\~5.2절): Chunked Prefill은 긴 Prefill을 여러 scheduling iteration으로 나눠 기존 사용자의 Decode가 오래 밀리지 않게 한다. 전체 causal attention pair 수 $T(T+1)/2$는 그대로이므로 FLOPs를 줄이는 기술이 아니다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **4. Prefix Cache Hit가 발생해도 여전히 필요한 연산은?**
@@ -2487,9 +2366,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(6.2절): 캐시된 Prefix 자체의 계산은 제거되지만, 새 토큰은 여전히 기존 Prefix에 Attention을 수행해야 하므로 새 토큰이 Prefix를 읽는 비용은 남는다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **5. Lossless Speculative Sampling의 채택 확률은?**
@@ -2504,9 +2380,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(8.3절): Draft 분포 $q$에서 뽑은 후보 $x$를 $a(x)=\min(1, p(x)/q(x))$의 확률로 채택하고, 거절되면 보정 분포 $r(x)$에서 다시 뽑아야 최종 출력 분포가 Target 분포 $p$와 일치한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **6. Prefill-Decode Disaggregation의 주요 추가 비용은?**
@@ -2521,9 +2394,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(9.2\~9.3절): Prefill과 Decode를 별도의 GPU Pool에서 실행하므로 Prefill GPU가 만든 KV Cache를 Decode GPU로 보내야 한다. 8,192-token Context라면 1 GiB를 전송해야 한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **7. Throughput이 높지만 Goodput이 낮은 상황은?**
@@ -2538,9 +2408,6 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 
 해설(11.3절): Goodput은 SLO(TTFT, TPOT 등)를 만족한 요청만 센 처리량이다. 처리한 요청이 많아도 상당수가 SLO를 위반하면 Throughput은 높고 Goodput은 낮다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## 다음 챕터

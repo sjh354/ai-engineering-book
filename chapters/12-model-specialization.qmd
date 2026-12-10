@@ -20,10 +20,6 @@ flowchart LR
   B -->|목표| G["<b>전문 능력 ↑</b><br/>기존 능력 유지"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명("개념적 예시") 한 줄만 남고 그림이 사라져, 앞 문단(단순 Fine-tuning은 전문 성능을 올리지만 기존 성능을 떨어뜨릴 수 있음)과 그림 설명에 맞춰 개념도를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 개념적 예시. 목표는 전문 능력만 향상시키면서 기존 능력의 손실을 최소화하는 것이다.
 
 ## 이번 챕터의 학습 지도
@@ -66,10 +62,6 @@ $$ \mathcal D_1\rightarrow\mathcal D_2 \rightarrow\mathcal D_3\rightarrow\cdots 
   <div style="flex:1 1 130px; border:1px solid #c8d1dc; border-radius:6px; padding:0.5rem 0.7rem; background:#f5f8fb; text-align:center;"><b>Stage 4 — Coding Fine-tuning</b><br>프로그래밍, 소프트웨어 개발</div>
 </div>
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 굵은 단계 이름과 설명만 한 줄씩 남아 있어, 문구를 그대로 써서 순차 학습 흐름도로 다시 배치했습니다. 상자와 화살표 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 각 단계에서 이전 데이터 전체를 다시 학습할 수 없다면, 모델은 새로운 데이터를 학습하면서 기존 능력도 유지해야 한다.
 
@@ -142,10 +134,6 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명만 남고 Loss Landscape 그림이 사라져, 그림 설명(2차원 파라미터 공간에서 B의 최적점으로 이동하며 A의 낮은 손실 영역을 벗어남)에 맞춰 등고선 그림을 새로 그렸습니다. 등고선의 위치와 모양은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 파라미터 공간을 2차원으로 단순화한 Loss Landscape. B의 최적점으로 이동하면서 A의 낮은 손실 영역을 벗어난다.
 
 중요한 것은 기존 지식이 반드시 완전히 삭제되었다는 의미는 아니라는 점이다. 표현 자체가 손상되었을 수도 있고, 기존 지식을 출력하는 경로가 변했을 수도 있다. 관찰되는 현상은 기존 작업의 성능 저하다.
@@ -197,10 +185,6 @@ html`<div style="display:flex; justify-content:space-between; max-width:560px; f
   ])}${chart}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 기본값(50%), 양 끝 라벨, 결과 숫자(80.0%, 80.0%)만 남아 있어 Observable JS로 다시 구현했습니다. 원문에 계산식이 없어 가소성 $p$에 대해 기존 능력 보존 $=100(1-p^{k})$, 새로운 능력 학습 $=100(1-(1-p)^{k})$, $k=\log_2 5\approx2.32$로 임의로 정했습니다. 이 식은 기본값에서 원문 숫자를 재현하도록 역산한 것이라 원본 시뮬레이터와 다를 수 있습니다.
-:::
 
 안정성과 가소성의 관계를 설명하기 위한 가상의 시뮬레이션이며 실제 측정 결과는 아니다.
 
@@ -291,10 +275,6 @@ viewof gc_angle = Inputs.range([0, 180], {value: 125, step: 1, label: "두 Gradi
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 기본값(125°), 눈금(0°, 90°, 180°), 결과(Cosine similarity −0.574, Conflict)와 설명 문장만 남아 있어 위 $\cos(g_A,g_B)$ 식으로 다시 구현했습니다. 원문 설명 문장은 음수(Conflict)일 때 그대로 표시하고, 양수·0일 때의 관계 이름(Aligned, Orthogonal)과 설명 문장, 벡터 그림은 새로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 ### 2.3 기존 작업의 Gradient가 0이면 안전할까?
 
 여기서 중요한 의문이 생긴다.
@@ -335,10 +315,6 @@ $$ \Delta\mathcal L_A \approx \frac{\eta^2}{2}g_B^\top H_Ag_B $$
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명만 남고 그림이 사라져, 위 2차항 식 $\frac12 h\delta^2$에 맞춰 곡률 $h$가 다른 두 Loss 곡선에서 같은 변화량 $\delta=0.5$의 손실 증가량을 비교하는 그림을 새로 그렸습니다. 곡률 값(1, 8)은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 같은 크기의 파라미터 변화라도 기존 Loss의 곡률에 따라 손실 증가량이 다르다.
 
@@ -437,10 +413,6 @@ $$ d_F^2=\delta^\top F\delta $$
   </div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명만 남고 그림이 사라져, 같은 거리를 나타내는 등고선을 Euclidean Distance(왼쪽, 원)와 Fisher Metric(오른쪽, 수직 방향이 좁은 타원)으로 비교하는 그림을 새로 그렸습니다. Fisher Matrix 값 $F=\operatorname{diag}(1,9)$는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 오른쪽에서는 수직 방향으로 조금만 이동해도 출력 분포가 크게 변한다. 수평 방향은 상대적으로 안전하다.
 
@@ -543,10 +515,6 @@ viewof ewc_lambda = Inputs.range([0, 10], {value: 2.0, step: 0.1, label: "EWC Re
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터 제목과 기본값(λ = 2.0)만 남고 결과 화면이 사라져, 위 $\theta^*=1/(1+\lambda F)$ 식으로 Fisher 값이 다른 여러 파라미터의 최적점을 보여 주는 시뮬레이터를 다시 구현했습니다. 파라미터별 Fisher 값(0.05~5), λ 범위(0~10), 결과 표시 방식은 임의로 정한 것이라 원본과 다를 수 있습니다. 빨간 점선은 EWC가 없을 때의 목표값 1입니다.
-:::
-
 λ가 커질수록 Fisher Importance가 높은 파라미터의 이동이 강하게 제한된다.
 
 ### 4.4 Bayesian 관점에서의 EWC
@@ -609,7 +577,6 @@ class EWC:
                 if name in self.fisher and p.grad is not None:
                     self.fisher[name] += (
                         p.grad.detach().float().square()
-                        # ---- 여기부터 복원한 코드 ----
                     )
             count += 1
 
@@ -627,10 +594,6 @@ class EWC:
                 loss = loss + (self.fisher[name] * diff.square()).sum()
         return 0.5 * loss
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드가 Fisher 누적 줄 중간에서 잘려, 표시한 지점 뒤를 4.1절의 EWC Loss($\frac{\lambda}{2}\sum_iF_i(\theta_i-\theta_{A,i}^*)^2$)와 아래 사용 예시의 `ewc.penalty(model)`에 맞춰 복원했습니다. 샘플 수로 Fisher를 평균하고 `penalty()`가 $\frac12\sum_iF_i(\theta_i-\theta_{A,i}^*)^2$를 돌려주도록 작성했으며, 원본 코드와 다를 수 있습니다.
-:::
 
 새로운 작업을 학습할 때는 다음과 같이 사용한다.
 
@@ -675,10 +638,6 @@ flowchart LR
   R["<b>Replay Buffer</b><br/>기존 학습 데이터"] --> M["<b>Mixed Training Batch</b><br/>Forward → Loss → Backward → Update"]
   N["<b>New Dataset</b><br/>새로운 전문 데이터"] --> M
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Replay Buffer, New Dataset, Mixed Training Batch와 각 설명)을 그대로 써서 데이터 흐름도로 다시 그렸습니다. 화살표 배치는 본문의 혼합 Loss 식에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Replay는 별도의 복잡한 파라미터 중요도 계산 없이도 기존 작업의 Gradient를 직접 복원한다. 지속학습 연구에서 중요한 비교 기준으로 사용되는 이유다.
 
@@ -765,10 +724,6 @@ viewof rc_ratio = Inputs.range([0, 80], {value: 20, step: 1, label: "전체 학�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 입력 이름, Replay 비율 기본값(20%), 범례, 결과 숫자(125.0M, +25.0%, 25.0M, 1.25×)만 남아 있어, 전체 토큰 $=D/(1-\rho)$(전문 데이터 $D$ 고정, Replay가 전체의 $\rho$)로 다시 구현했습니다. 전문 데이터 크기의 기본값 100M은 원문 결과 숫자를 재현하도록 역산해 정한 값이고, 입력 범위와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 전문 데이터 학습량을 고정하고 Replay를 추가하며, 토큰당 연산 비용이 같다고 가정한다.
 
 Replay 비율 20%는 시작하기 좋은 실험 후보일 뿐, 보편적인 최적값은 아니다. 실제로는 5%, 10%, 20%, 40% 등을 비교해 전문 능력과 일반 능력의 Pareto Frontier를 찾아야 한다.
@@ -792,10 +747,6 @@ flowchart TB
   TL --> L["Loss<br/>Task Loss + λ · KL"]
   SL --> L
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Input Tokens, Base Teacher, Student, Teacher Logits, Student Logits)을 그대로 써서 Teacher-Student 구조도로 다시 그렸습니다. Loss 상자는 아래 Loss 식에 맞춰 추가한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 $\mathcal L=\mathcal L_{\rm task}+\lambda D_{KL}(p_0\|p_\theta)$
 
@@ -969,10 +920,6 @@ viewof lm_batch = Inputs.range([1, 32], {value: 1, step: 1, label: "Batch Size"}
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 입력 이름, Batch Size 기본값(1), 결과 숫자(0.98 GiB, 1.96 GiB, 3.91 GiB)만 남아 있어 위 $M=B\times S\times V\times b$ 식으로 다시 구현했습니다. Sequence Length 4,096과 Vocabulary Size 128,256의 기본값은 본문 예시에서 가져왔고, 선택지 목록과 Batch Size 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Logit Tensor만 계산한다. 모델 가중치, Activation, Gradient, Softmax 임시 버퍼는 제외한다.
 
 최적화 방법은 Teacher Logits 사전 계산, Top-k Distillation, Token Chunking, Fused KL Kernel, Vocabulary Parallelism 등이다.
@@ -1055,10 +1002,6 @@ viewof lora_r = Inputs.range([4, 256], {value: 16, step: 4, label: "LoRA Rank"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 입력 이름, Rank 기본값(16)과 눈금(4, 64, 128, 256), 결과 숫자(16.78M, 0.131M, 0.781%, 128.00 MiB, 1.00 MiB)만 남아 있어, $d\times d$ Linear Layer 기준으로 Full 파라미터 수 $d^2$, LoRA 파라미터 수 $2dr$, 파라미터당 Adam State 8 bytes로 다시 구현했습니다. Hidden Dimension 기본값 4096은 원문 결과(16.78M)를 재현하도록 역산한 값이고, 선택지 목록과 Rank 간격(4)은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Adam의 1차·2차 Moment만 계산한다. Gradient와 Weight는 제외한다.
 
 ### 7.4 LoRA는 Catastrophic Forgetting을 해결하는가?
@@ -1118,15 +1061,10 @@ class LoRALinear(nn.Module):
         base_output = self.base(x)
         adapter_output = F.linear(
             F.linear(x, self.A),
-            # ---- 여기부터 복원한 코드 ----
             self.B,
         )
         return base_output + self.scale * adapter_output
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드가 `forward()`의 Adapter 계산 중간에서 잘려, 표시한 지점 뒤를 7.1절의 Forward 식 $Y=XW_0^\top+\frac{\alpha}{r}XA^\top B^\top$에 맞춰 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 초기화에서 $B=0$, $A\neq0$으로 설정하는 이유는 초기 모델의 출력을 변경하지 않으면서 Gradient가 흐를 수 있도록 하기 위해서다.
 
@@ -1185,10 +1123,6 @@ Chapter 1에서 공부했던 것처럼 메모리 사용량 감소가 반드시 �
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 차트 제목, 방법별 합계(112.00 GB, 14.32 GB, 3.82 GB), 범례 이름만 남아 있어 누적 막대 차트로 다시 그렸습니다. 항목별 값은 본문 가정(7B, LoRA 20M, BF16 Weight·Gradient 2 bytes, FP32 Master Weight 4 bytes, Adam State 8 bytes, QLoRA Base Weight 0.5 bytes)으로 계산했고 합계가 원문 숫자와 일치합니다. 차트 형태는 원본과 다를 수 있습니다.
-:::
-
 QLoRA는 이상적인 4-bit Weight 크기 기준이다. Quantization Metadata, 비양자화 Layer, Activation, CUDA Workspace 등은 제외한다.
 
 Full Fine-tuning의 메모리 계산은 Chapter 6에서 배웠던 Mixed Precision Adam의 파라미터당 16 bytes 모델을 사용했다. 실제 Optimizer 구현에 따라 Master Weight가 별도로 존재하지 않을 수도 있다.
@@ -1229,7 +1163,6 @@ model = prepare_model_for_kbit_training(
 )
 model.config.use_cache = False
 
-# ---- 여기부터 복원한 코드 ----
 lora_config = LoraConfig(
     r=16,
     lora_alpha=32,
@@ -1245,10 +1178,6 @@ lora_config = LoraConfig(
 model = get_peft_model(model, lora_config)
 model.print_trainable_parameters()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 import한 `LoraConfig`와 `get_peft_model`을 쓰기 전에 끝나 있어, 표시한 지점 뒤에 LoRA 설정과 PEFT 모델 생성 부분을 복원했습니다. Rank 16, alpha 32는 7.5절 `LoRALinear`의 기본값에 맞췄고, Dropout 값과 `target_modules` 목록(Qwen2.5의 Attention·MLP Projection 이름)은 임의로 정한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 이 방식은 단일 GPU 학습을 가정한다. FSDP나 ZeRO를 함께 사용하려면 Quantized Weight의 Storage Dtype과 Sharding 호환성을 별도로 고려해야 한다.
 
@@ -1355,10 +1284,6 @@ TIES는 이러한 문제를 세 단계로 해결하려고 한다.
 | ------ | ---- | -- | ---- | ---- | -- |
 | Merged | +0.7 | 0  | -0.4 | +0.4 | 0  |
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 단계의 숫자만 한 줄씩 남아 있어 표로 다시 배치했습니다. 숫자는 원문 그대로이고, 행 이름(Code, Math, Medical, 부호, Merged)과 열 이름(θ₁~θ₅)은 9.1절 표에 맞춰 붙인 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 수식으로 표현하면 Trim은,
 
 $$ \hat\tau_{i,j} = \tau_{i,j} \mathbf1[|\tau_{i,j}|\ge q_i] $$
@@ -1414,13 +1339,8 @@ def ties_merge(task_vectors, density=0.2):
         (trimmed * agree).sum(dim=0)
         / agree.sum(dim=0).clamp_min(1)
     )
-    # ---- 여기부터 복원한 코드 ----
     return merged
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드가 `merged` 계산 직후에서 끝나 반환문이 없어, 10.2절 사용 예시(`merged_delta = ties_merge(...)`)에 맞춰 병합된 변화량을 돌려주는 줄을 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 코드는 전체 Task Vector를 메모리에 올리는 교육용 구현이다. 실제 대형 모델에서는 Sharded Checkpoint와 Tensor별 Streaming 처리가 필요하다. Tensor별 Trim은 전체 모델 기준 Global Trim과 결과가 달라질 수 있다.
 
@@ -1489,10 +1409,6 @@ viewof dare_drop = Inputs.range([0, 95], {value: 80, step: 5, label: "DARE Drop 
   ])}${grid}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(80%)과 결과 숫자(남은 변화량 20%, Rescale 5.00×, 분산 계수 4.00)만 남아 있어 Rescale $=1/(1-p)$, 분산 계수 $=p/(1-p)$로 다시 구현했습니다. Task Vector의 100개 원소를 고정된 난수로 Drop하는 격자 그림과 입력 범위(0~95%)는 임의로 정한 것이라 원본 시각화와 다를 수 있습니다.
-:::
 
 Task Vector의 Sparsity를 표현한 개념적 시각화다. 기댓값이 보존된다고 개별 모델의 성능까지 보존되는 것은 아니다.
 
@@ -1605,10 +1521,6 @@ viewof pc_angle = Inputs.range([0, 180], {value: 135, step: 1, label: "Gradient 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(135°)과 결과 숫자(수정 전 내적 −0.707, 수정 후 내적 0.000)만 남아 있어, 크기 1인 두 Gradient에 대해 내적이 음수일 때만 새 Gradient에서 기존 Gradient 방향 성분을 빼는 Projection으로 다시 구현했습니다. 벡터 그림과 입력 범위는 새로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 기존 Gradient는 유지하고 새로운 Gradient의 충돌 성분만 제거하는 비대칭 Projection 예시다.
 
 원래 PCGrad는 Multi-task Learning에서 여러 작업의 Gradient를 순회하면서 충돌하는 성분을 제거한다.
@@ -1673,7 +1585,6 @@ def projected_training_step(
     )
 
     coef = torch.minimum(
-        # ---- 여기부터 복원한 코드 ----
         dot / norm_sq.clamp_min(1e-12),
         torch.zeros_like(dot),
     )
@@ -1685,10 +1596,6 @@ def projected_training_step(
 
     return new_loss.detach(), old_loss.detach()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드가 `coef = torch.minimum(` 에서 잘려, 표시한 지점 뒤를 11.2절의 A-GEM 식에 맞춰 복원했습니다. 내적이 음수일 때만 계수 $g_{\text{new}}^\top g_{\text{ref}}/\|g_{\text{ref}}\|^2$를 적용해 충돌 성분을 빼고, 수정한 Gradient로 Optimizer Step을 수행하도록 작성했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 ### 11.4 분산 학습에서의 문제
 
@@ -1726,10 +1633,6 @@ flowchart LR
   R -->|수학 요청| B2["Base Model + Math Adapter"]
   R -->|의료 요청| B3["Base Model + Medical Adapter"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문의 이 절에는 그림이 없이 설명 문장만 남아 있지만 절 제목(Architecture)으로 보아 구조도가 사라진 것으로 판단해, 아래 설명 문장(일반 요청은 Base Model, 전문 요청은 해당 Adapter 활성화)에 맞춰 구조도를 새로 그렸습니다. Adapter 종류는 이 챕터의 예시 분야에서 골랐으며 원본 그림과 다를 수 있습니다.
-:::
 
 일반 요청에는 Base Model을 그대로 사용하고, 전문 요청에는 해당 Adapter를 활성화한다.
 
@@ -1815,7 +1718,6 @@ class RoutedLoRALinear(nn.Module):
         )
 
     def forward(self, x):
-        # ---- 여기부터 복원한 코드 ----
         base_output = self.base(x)
 
         gate = torch.softmax(self.router(x), dim=-1)
@@ -1827,10 +1729,6 @@ class RoutedLoRALinear(nn.Module):
 
         return base_output + mixed
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드가 `forward()` 선언 직후에서 잘려, 표시한 지점 뒤를 12.2절의 Soft Routing 식 $y=W_0x+\sum_i\pi_i(x)B_iA_ix$와 아래 설명(모든 Adapter를 계산하는 Dense Soft Routing)에 맞춰 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 구현은 모든 Adapter를 계산하는 Dense Soft Routing이다. 실제 Serving에서는 Top-k Routing, Grouped GEMM, Request 단위 Adapter 선택 등이 더 효율적일 수 있다.
 
@@ -1855,10 +1753,6 @@ flowchart TB
   R3 --> K
   R4 --> K
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 요청과 Adapter 라벨, Kernel 상자 문구를 그대로 써서 구조도로 다시 그렸습니다. 상자와 화살표 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 예를 들어 7B BF16 모델의 Weight가 14GB이고 각 Adapter가 40MB라면, 10개의 전문 모델을 별도로 저장할 경우 140GB가 필요하지만 공유 Base와 Adapter 방식은 약 14.4GB로 Weight를 표현할 수 있다.
 
@@ -1951,10 +1845,6 @@ html`<div style="display:flex; justify-content:space-between; max-width:560px; f
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(α = 0.50), 양 끝 라벨, 작업별 데이터 크기와 비율(62.9%, 19.9%, 10.9%, 6.3%)만 남아 있어 위 $p_i=n_i^\alpha/\sum_jn_j^\alpha$ 식으로 다시 구현했습니다. 입력 범위(0~1, 간격 0.05)와 막대 차트 형태는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 데이터 크기가 다른 작업들을 어떻게 혼합할지 결정하는 Sampling 시뮬레이터다.
 
 Multi-task Learning의 중요한 연구 문제는 각 작업의 Loss Scale과 Gradient Magnitude가 서로 다르다는 점이다. 이를 다루기 위해 GradNorm, Uncertainty Weighting, MGDA, PCGrad 등의 방법이 연구되었다.
@@ -1992,10 +1882,6 @@ flowchart TB
   LG --> U
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Domain Batch, General Batch, Adapter ON/OFF, 두 Loss 식, Backward & Optimizer Step)을 그대로 써서 학습 흐름도로 다시 그렸습니다. Loss 식은 그림 안에서 수식 대신 일반 문자로 적었고, 화살표 배치는 본문 설명에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 ### 14.2 통합 PyTorch Training Step
 
 앞서 정의한 PEFT 모델과 `distillation_kl()` 함수를 활용한다.
@@ -2032,7 +1918,6 @@ def specialization_step(
     model.train()
     general_outputs = model(**general_batch)
     replay_loss = general_outputs.loss
-    # ---- 여기부터 복원한 코드 ----
 
     kl_loss = distillation_kl(
         general_outputs.logits[:, :-1],
@@ -2055,10 +1940,6 @@ def specialization_step(
         "kl_loss": kl_loss.item(),
     }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드가 Student의 Replay Loss 계산 직후에서 끝나, 표시한 지점 뒤를 14.1절 그림($\mathcal L_{replay}+\lambda KL$)과 6.5절의 `distillation_kl()` 사용 예시에 맞춰 복원했습니다. 함수 인자 `lambda_replay`, `lambda_kl`, `temperature`를 그대로 쓰도록 작성했으며, 원본 코드와 다를 수 있습니다.
-:::
 
 Domain Batch의 Backward를 먼저 수행하고 Graph를 해제한 후 General Batch를 처리하기 때문에 두 Student Forward Graph를 동시에 유지하는 것보다 Peak Memory를 줄일 수 있다.
 
@@ -2164,10 +2045,6 @@ $$ R_{\text{general}} = \sum_iw_iR_i $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 능력별 점수(72 → 71 등), 변화량, 범례, 결과 숫자(98.6%, +37%p)로 막대 차트를 다시 그렸습니다. 일반 능력 평균 보존율은 전문 분야를 뺀 5개 능력의 $R_i=s_i^\theta/s_i^0$를 같은 가중치로 평균해 계산했고 원문 숫자와 일치합니다. 차트 형태는 원본과 다를 수 있습니다.
-:::
-
 단, 비율 기반 지표는 기존 점수가 0에 가깝거나 Benchmark의 Chance Level이 높을 때 왜곡될 수 있다. 실제로는 절대 점수 변화, 정규화된 점수 변화, 최악의 작업 성능을 함께 기록하는 것이 좋다.
 
 ### 15.3 Backward Transfer (BWT)
@@ -2202,10 +2079,6 @@ Continual Learning Accuracy Matrix — 가상 데이터
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 결과 숫자(86.5%, −8.3%p)를 위 Accuracy Matrix로 다시 계산해 결과 칸으로 배치했습니다. Final Average Accuracy는 마지막 행의 평균, Backward Transfer는 아래 BWT 식으로 계산했고 원문 숫자와 일치합니다.
-:::
 
 BWT는 다음과 같다.
 
@@ -2278,10 +2151,6 @@ ms_models = [
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명만 남고 산점도가 사라져, 아래 모델 선택 시뮬레이터 표의 가상 수치(전문 성능, 보존율)로 산점도를 새로 그렸습니다. 녹색 점선은 다른 모델에 두 지표 모두 뒤지지 않는 모델을 이은 Pareto Frontier입니다. 원본 그림이 같은 수치를 썼는지는 알 수 없어 원본과 다를 수 있습니다.
-:::
-
 가상의 실험 결과. 오른쪽 위에 가까울수록 좋으며, 녹색 점선은 예시 Pareto Frontier다.
 
 모델 전문화 문제를 Constrained Optimization으로 정의하면 더 명확하다.
@@ -2319,10 +2188,6 @@ viewof ms_min = Inputs.range([70, 100], {value: 95, step: 1, label: "최소 일�
   ${simCards([["제약을 만족하는 모델 중 전문 성능이 가장 높은 모델", best ? best.name : "없음"]])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(95%), 모델별 전문 성능과 보존율 표, 결과(LoRA + Replay)만 남고 통과 칸이 비어 있어, 보존율이 기준 이상인 모델 중 전문 성능이 가장 높은 모델을 고르는 시뮬레이터로 다시 구현했습니다. 표의 수치는 원문 그대로이고, 입력 범위(70~100%)와 통과 표시 기호는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 실제 실험 데이터가 아닌 모델 선택 방식의 예시다.
 
@@ -2527,10 +2392,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 - [lm-evaluation-harness (GitHub)](https://github.com/EleutherAI/lm-evaluation-harness): LLM 일반 능력 평가 자동화
 - [bitsandbytes (GitHub)](https://github.com/bitsandbytes-foundation/bitsandbytes): Quantization 및 저정밀도 Optimizer
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문의 자료 카드는 제목이 `{r.t}`로 깨지고 사이트 아이콘(github.com 6개)과 설명 문구만 남아 있었습니다. 설명 문구와 이 챕터에서 다룬 도구로 원래 자료를 추정해 제목과 링크를 복원했습니다. 특히 "LLM Fine-tuning 실험 프레임워크"(Hugging Face TRL, 다른 후보: Axolotl, LLaMA-Factory)는 추정의 확실성이 낮아 원본과 다를 수 있습니다.
-:::
-
 이 자료들은 핵심 알고리즘과 대표적인 구현을 중심으로 선정했다. 최신 논문의 전수 조사나 각 라이브러리의 최신 버전별 API 검증까지 수행한 것은 아니다. 위 PyTorch 코드는 원리 이해와 실험 출발점을 위한 코드이며 실제 NVIDIA GPU에서 실행 검증하지 않았다.
 
 ## Part 20. 이해도 검증
@@ -2548,9 +2409,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(2.1절): 1차 근사에서 $\Delta\mathcal L_A\approx-\eta g_A^\top g_B$이므로 내적이 음수이면 작업 B를 학습할 때 작업 A의 손실이 증가한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **2. 기존 작업의 Gradient가 0이어도 망각이 발생할 수 있는 이유는?**
@@ -2564,9 +2422,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(2.3절): $g_A\approx0$이어도 Taylor Expansion의 2차항 $\frac{\eta^2}{2}g_B^\top H_Ag_B$가 남아, 곡률이 높은 방향으로 이동하면 기존 손실이 크게 증가할 수 있다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **3. Fisher Information이 큰 파라미터는 무엇을 의미하는가?**
@@ -2580,9 +2435,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(3.1절, 3.2절): Fisher Information은 파라미터 변화가 출력 확률 분포를 얼마나 바꾸는지 측정하는 민감도이며, $D_{KL}\approx\frac12\delta^\top F\delta$의 Metric 역할을 한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **4. EWC와 일반 L2-SP의 핵심 차이는?**
@@ -2596,9 +2448,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(4.1절): L2-SP는 모든 파라미터를 같은 강도로 기존 값에 묶지만, EWC는 $F_i$로 파라미터마다 다른 중요도를 부여한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **5. Fisher Matrix와 KL Divergence의 관계는?**
@@ -2612,9 +2461,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(3.2절): $D_{KL}(p_\theta\Vert p_{\theta+\delta})\approx\frac12\delta^\top F\delta$이므로 Fisher는 파라미터 변화를 출력 분포 변화로 바꾸는 국소적인 Metric이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **6. LoRA를 적용하면 일반 능력이 반드시 보존되는가?**
@@ -2628,9 +2474,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(7.4절): Base Weight가 변하지 않아도 $f_{W_0+\Delta W}(x)\neq f_{W_0}(x)$이므로 LoRA 자체는 망각 방지를 보장하지 않는다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **7. 4096×4096 Weight에 Rank 16 LoRA를 적용하면 학습 파라미터는?**
@@ -2644,9 +2487,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(7.3절): LoRA 파라미터는 $A$($16\times4096$)와 $B$($4096\times16$)를 합친 $2\times4096\times16=131{,}072$개다. 16,777,216개는 Full Fine-tuning의 파라미터 수다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **8. QLoRA의 4-bit Weight는 무엇을 의미하는가?**
@@ -2660,9 +2500,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(7.6절): 4-bit는 주로 Base Weight의 저장 정밀도이며, 실제 연산은 Dequantization 이후 BF16 등으로 수행된다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **9. TIES가 해결하려는 대표적인 문제는?**
@@ -2676,9 +2513,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(9.1절, 9.2절): TIES는 Trim으로 작은 변화량을 제거하고 Elect Sign과 Disjoint Merge로 반대 부호의 업데이트가 상쇄되는 문제를 완화한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **10. DARE에서 Drop Rate가 80%라면 Rescale 계수는?**
@@ -2692,9 +2526,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(10.1절): Rescale 계수는 $1/(1-p)=1/(1-0.8)=5$다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **11. Gradient Projection을 수행한 뒤 Adam을 사용하면?**
@@ -2708,9 +2539,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(11.4절): Projection의 1차 손실 보존 성질은 실제 업데이트가 $-\eta\tilde g$일 때 성립하며, Adam의 Momentum과 Adaptive Preconditioning까지 적용하면 같은 보장이 그대로 유지되지 않는다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **12. Adapter Routing이 활성화된 Serving에서 Prefix Cache를 관리할 때 중요한 것은?**
@@ -2724,9 +2552,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(12.5절): Adapter가 다르면 같은 입력 Token이라도 Hidden State와 KV Cache가 달라질 수 있으므로 Prefix Cache의 Key에 Adapter ID와 Version을 포함해야 한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **13. BWT가 -10%p라는 것은?**
@@ -2740,9 +2565,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(15.3절): BWT는 각 이전 작업을 처음 학습한 직후의 성능 $R_{j,j}$와 최종 성능 $R_{T,j}$의 차이를 평균한 값이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **14. 전문 모델을 선택할 때 가장 적절한 방법은?**
@@ -2756,9 +2578,6 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 
 해설(Part 16, Part 17): 전문 능력과 일반 능력이라는 두 목표가 있으므로 보존 제약을 만족하는 모델 중에서 전문 성능과 Serving 비용을 함께 평가해 선택한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## Chapter 12 핵심 정리

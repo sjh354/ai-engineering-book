@@ -145,10 +145,6 @@ flowchart LR
   F --> Y["출력 y"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목("일반적인 Eager Execution", "Fused Kernel / Fused GEMM Epilogue")만 남아 있어, 앞의 `forward` 코드와 바로 아래 본문(중간 결과를 VRAM에 저장하지 않고 Register 등에 유지)에 맞춰 두 실행 흐름을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 직접 Kernel을 구현하거나 컴파일러를 활용하면 중간 결과를 VRAM에 저장하지 않고 Register 등에 유지하면서 연산할 수 있어.
 
 Chapter 1의 Roofline Model을 다시 떠올려 봐.
@@ -205,10 +201,6 @@ flowchart TB
   SASS --> EXE
   PTX -.-> EXE
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 단계 라벨을 그대로 써서 Host Code와 Device Code로 갈라졌다가 하나의 실행 파일로 합쳐지는 흐름도로 다시 그렸습니다. 화살표 연결은 라벨 순서와 아래 표의 설명에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 핵심은 GPU 코드가 일반적으로 PTX라는 중간 표현을 거쳐 실제 GPU 명령어로 변환된다는 거야.
 
@@ -277,10 +269,6 @@ flowchart LR
 ```
 
 실행 환경이나 입력 조건에 맞춰 컴파일 가능
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 AOT와 JIT 단계 라벨을 원래 순서대로 이어 두 개의 흐름도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 CUDA Driver는 호환되는 PTX를 실행 시점에 GPU 기계어로 컴파일할 수 있어. Triton도 대표적으로 JIT Compilation을 활용하지.
 
@@ -475,10 +463,6 @@ flowchart TB
   G --> SM2
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 Grid, SM, Block 라벨을 그대로 써서 Grid의 Block이 각 SM에 배치되는 그림으로 다시 그렸습니다. 배치 모양은 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 SM에 여러 Block과 Warp가 상주하며 Scheduler가 실행 가능한 Warp를 선택한다. 그림의 Block 및 SM 개수는 설명용이다.
 
 Warp Scheduler는 실행할 준비가 된 Warp를 선택하고 해당 Warp의 명령어를 실행 유닛에 전달해.
@@ -535,10 +519,6 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Issued, Eligible, Stalled)와 설명 문장만 남아 있어, Warp 4개가 명령어를 발행한 뒤 3 Cycle 동안 Stall되고 Scheduler가 가장 오래 기다린 Eligible Warp를 고른다는 가정으로 개념도를 새로 그렸습니다. Warp 수, Cycle 수, 지연 시간은 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
 
 여러 Warp를 번갈아 실행하여 지연을 숨기는 개념도.
 
@@ -600,10 +580,6 @@ viewof occ_smem = Inputs.range([0, 100], {value: 16, step: 1, label: "Shared Mem
   ])}${grid}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 제목, 기본값(Registers 64, Shared Memory 16 KiB), 선택지(128·256·512·1024)와 결과 숫자(6·4·6·16 Blocks, 4, 66.7%)만 남아 있어 위 $B_{\text{resident}}$ 수식으로 Observable JS 계산기를 다시 구현했습니다. Threads per Block의 기본값 256은 원문 결과(Thread 제한 6 Blocks)를 재현하도록 역산한 값이고, Register(16~255)와 Shared Memory(0~100 KiB) 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 각 사각형은 Warp 하나. 실제 Occupancy는 Register 할당 단위, Shared Memory 설정, 예약 공간 등의 영향을 추가로 받는다.
 
@@ -679,10 +655,6 @@ simCards([
 ])
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 선택지(Stride 1·2·4·8), 기본값(Offset 0 elements), 결과 숫자(128 B, 4개, 128 B, 100.0%)만 남아 있어 32개 Thread가 `offset + t × stride` 번째 FP32 원소를 읽고 32B Sector(원소 8개) 단위로 전송한다는 모델로 다시 구현했습니다. Stride 기본값 1은 원문 결과(Sector 4개)를 재현하도록 정한 값이고, Offset 입력 범위(0~31)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 캐시 재사용 및 추가적인 하드웨어 전송 동작을 제외한 Sector 수준 모델.
 
 Stride를 8로 변경해 봐.
@@ -705,10 +677,6 @@ C/C++와 일반적인 PyTorch Contiguous Tensor는 Row-major 방식으로 저장
 | $i=3$ | $a_{30}$ (12) | $a_{31}$ (13) | $a_{32}$ (14) | $a_{33}$ (15) |
 
 Row-major 메모리 순서: $a_{00}, a_{01}, a_{02}, a_{03}, a_{10}, a_{11}, \ldots, a_{33}$ (괄호 안 숫자는 메모리상의 원소 위치 $iN+j$, $N=4$)
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 "다음 4×4 행렬을 생각해 보자." 뒤의 그림이 통째로 사라져, 바로 아래 주소 계산식 $\operatorname{base}+b(iN+j)$에 맞춰 각 원소의 Row-major 메모리 위치를 표시한 표로 새로 만들었습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 주소 계산은 다음과 같아.
 
@@ -794,10 +762,6 @@ viewof bank_stride = Inputs.radio([1, 2, 4, 8, 32, 33], {value: 1, label: "Warp�
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 선택지(Stride 1·2·4·8·32·33)와 결과 숫자(32/32, 1-way)만 남아 있어 Thread $t$가 원소 $t\times s$에 접근하고 Bank가 $(ts)\bmod 32$로 정해지는 6.3절의 모델로 다시 구현했습니다. 기본값 Stride 1은 원문 결과(32/32, 1-way)를 재현하도록 정한 값이고, 막대그래프는 새로 만든 것이라 원본과 다를 수 있습니다.
-:::
 
 32개 Thread가 서로 다른 FP32 Word를 읽는 경우의 단순 모델. 동일 주소 Broadcast는 제외.
 
@@ -902,10 +866,6 @@ padBankGrid(9)
 Padding으로 각 행의 Bank 배치가 한 칸씩 이동
 :::
 ::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목과 설명 문구만 남아 있어, 설명 문구에 적힌 "8 Bank 축소 예시"에 맞춰 8×8 배열(Padding 없음)과 8×9 배열(Padding +1)의 칸마다 Bank 번호(B0~B7)를 표시한 그림으로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 실제 CUDA Transpose Kernel은 다음과 같이 작성할 수 있어.
 
@@ -1090,10 +1050,6 @@ viewof tile_warps = Inputs.radio([4, 8], {value: 4, label: "Warps per Block"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 제목, 선택지(16·32·64·128, Warps 4·8), 기본값(Stages 2)과 결과 숫자(32.0 FLOP/B, 16.0 KiB, 0.262 MFLOP, 32.0)만 남아 있어 7.2절의 $I_{\text{tile}}$, $F$ 수식과 "입력 Buffer = Stages × $B_K(B_M+B_N)$ × 2 Bytes", "Accumulator 원소 = $B_MB_N$ / (Warp 수 × 32)"라는 가정으로 다시 구현했습니다. 기본값 BLOCK_M=64, BLOCK_N=64, BLOCK_K=32, Warps=4는 원문 결과 숫자를 재현하도록 역산한 값이고, Stages 입력 범위(1~5)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 실제 컴파일러의 Buffer 배치, Register Allocation, Padding 등을 반영하지 않은 이론적 모델.
 
 Tile을 키우면 데이터 재사용률이 증가하지만 Shared Memory와 Register 사용량도 증가해.
@@ -1135,10 +1091,6 @@ $$ C,D\in\mathbb R^{16\times8} $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 결과 칸의 이름과 숫자(2,048 MACs, 4,096 FLOPs)만 남아 있어 `m16n8k16` Shape에서 $16\times8\times16$ MAC과 그 2배의 FLOPs를 계산해 보여 주는 결과 칸으로 다시 만들었습니다. 원본은 다른 Shape를 고르는 입력이 있었을 수 있어 원본과 다를 수 있습니다.
-:::
-
 C의 누적값을 포함하는 논리적 MMA 연산 Shape. 물리적인 Tensor Core 하나의 Cycle당 처리량과는 구분해야 한다.
 
 $$ F=2\times16\times8\times16=4096 $$
@@ -1173,10 +1125,6 @@ flowchart TB
   M --> TC["Tensor Core Execution Pipeline"]
   TC --> D["D Fragment<br/>다시 32개 Thread의 Register에 분산"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 세 라벨(32개 Thread가 Register에 Fragment를 보유, Warp-level MMA, Tensor Core Execution Pipeline)과 바로 아래 설명 문장(연산 결과도 Register에 분산)을 이어 흐름도로 다시 그렸습니다. 마지막 D Fragment 상자는 설명 문장에 맞춰 추가한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 연산 결과도 Warp 내 Thread들의 Register에 분산된다. 실제 Fragment 매핑은 명령어 Shape에 따라 다르다.
 
@@ -1287,16 +1235,14 @@ RTX 3090에서는 FP16, BF16, TF32 Tensor Core 연산을 활용할 수 있지만
 | 기술         | 대표 아키텍처   | 특징                                     |
 | ---------- | --------- | -------------------------------------- |
 | WMMA       | Volta 이후  | Warp-level 고수준 API                     |
-| `mma.sync` | Turing 이후 | 세밀한 Warp-level MMA 제어                  |
+| `mma.sync` | Volta 이후  | 세밀한 Warp-level MMA 제어                  |
 | `ldmatrix` | Turing 이후 | Shared Memory에서 행렬 Fragment 로딩         |
 | `cp.async` | Ampere 이후 | Global → Shared 비동기 복사                 |
 | WGMMA      | Hopper    | Warp Group 단위 행렬 연산                    |
 | TMA        | Hopper 이후 | 하드웨어 기반 Tensor 데이터 이동                  |
 | `tcgen05`  | Blackwell | 새로운 Tensor Core 명령어 및 Tensor Memory 활용 |
 
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-`mma.sync` 행의 "Turing 이후"는 단순화된 표현입니다. `mma.sync` 명령어 자체는 PTX ISA 6.4에서 Volta(`sm_70`)용 `.m8n8k4` Shape로 먼저 도입되었고, Turing(`sm_75`)에서 `.m16n8k8`, Ampere(`sm_80`)에서 본문 8.2절의 `.m16n8k16` FP16 Shape가 추가되었습니다. 출처: [PTX ISA 문서의 `mma` 명령어 절(PTX ISA Notes, Target ISA Notes)](https://docs.nvidia.com/cuda/parallel-thread-execution/)
-:::
+`mma.sync`는 Volta(`sm_70`)에서 `.m8n8k4` Shape로 처음 도입됐고, Turing(`sm_75`)에서 `.m16n8k8`, Ampere(`sm_80`)에서 8.2절의 `.m16n8k16` FP16 Shape가 추가됐어.
 
 최신 GPU에서 기존 CUDA Kernel을 그대로 실행할 수 있더라도 최신 하드웨어의 모든 기능을 활용하는 것은 아니야.
 
@@ -1362,10 +1308,6 @@ viewof pipe_n = Inputs.range([1, 12], {value: 4, step: 1, label: "Tile 개수"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 기본값(Load 4 units, Compute 6 units), 두 Timeline의 제목과 결과 숫자(40, 28, 1.43×)만 남아 있어 9.2절의 $T_{\text{serial}}$, $T_{\text{pipeline}}$ 수식으로 다시 구현했습니다. 원문에 값이 남지 않은 Tile 개수 4는 원문 결과(순차 실행 40)를 재현하도록 역산한 값이고, 입력 범위(1~10, Tile 1~12)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Load와 Compute가 독립적으로 진행되고 완전히 Overlap될 수 있다고 가정한 모델.
 
 ### 9.2 수학적 분석
@@ -1397,10 +1339,6 @@ Load와 Compute 시간이 동일할 때 최대 2배에 접근할 수 있어.
 | Pipeline Step 1 | Compute Tile 0 | Load Tile 1    |
 | Pipeline Step 2 | Load Tile 2    | Compute Tile 1 |
 | Pipeline Step 3 | Compute Tile 2 | Load Tile 3    |
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 Step별 Buffer 라벨을 원래 순서대로 표로 다시 배치했습니다. 칸의 문구는 원문 그대로이고, 표 형태는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Ampere에서는 `cp.async` 명령어를 활용해 Global Memory에서 Shared Memory로 데이터를 비동기적으로 복사할 수 있어.
 
@@ -1481,10 +1419,6 @@ flowchart TB
   LL --> PX["<b>PTX</b><br/>NVIDIA Virtual ISA"]
   PX --> CB["<b>Cubin / SASS</b><br/>GPU Native Binary"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 단계 라벨과 설명을 원래 순서대로 이어 흐름도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 NVIDIA Backend의 대표적인 컴파일 흐름. Triton 버전 및 Backend에 따라 세부 단계는 달라질 수 있음.
 
@@ -1575,7 +1509,6 @@ def add(x, y):
     assert x.is_contiguous() and y.is_contiguous()
     assert x.dtype == y.dtype
 
-    # ---- 여기부터 복원한 코드 ----
     out = torch.empty_like(x)
     n_elements = out.numel()
 
@@ -1604,10 +1537,6 @@ if __name__ == "__main__":
     torch.testing.assert_close(actual, expected)
     print("OK")
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `add()` 함수의 입력 검사(`assert`) 뒤에서 끊겼습니다. 표시한 지점부터는 출력 Tensor 할당, Grid 계산, Kernel 실행과 반환, 그리고 11.4절에서 쓰는 `x`, `y`, `actual`을 만드는 정확성 검사를 Triton 공식 Vector Addition Tutorial의 구조에 맞춰 1차 복원한 코드입니다. 원소 수(98,432)와 `BLOCK_SIZE=1024`는 임의로 정한 값이라 원본 코드와 다를 수 있습니다.
-:::
 
 #### `@triton.jit`
 
@@ -1673,10 +1602,6 @@ viewof mask_n = Inputs.range([1, 24], {value: 10, step: 1, label: "Tensor 원소
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 기본값(Tensor 원소 수 10)과 Program별 원소 번호·Valid/Masked 상태만 남아 있어, 본문의 Block Size 4와 `mask = offsets < n_elements` 규칙으로 다시 구현했습니다. 입력 범위(1~24)와 아래쪽 결과 칸(필요한 Program 수, Masked 원소 수)은 새로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 마지막 Program에서 범위를 벗어난 주소에 접근하지 않도록 Mask를 적용한다.
 
@@ -1764,7 +1689,6 @@ def matmul_kernel(
         )
 
         b_ptrs = (
-            # ---- 여기부터 복원한 코드 ----
             B
             + kk[:, None] * stride_bk
             + rn[None, :] * stride_bn
@@ -1825,10 +1749,6 @@ def matmul(a, b):
 
     return c
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 K 방향 Loop 안의 `b_ptrs = (` 에서 끊겼습니다. 표시한 지점부터는 B 포인터 계산, 경계 Mask를 건 `tl.load`, 12.2절의 `acc = tl.dot(a, b, acc)`, FP16 출력 저장과 `matmul()` Wrapper를 1차 복원한 코드입니다. Wrapper의 이름·인자(`matmul`, `m, n, k`, `*a.stride()`)는 14.3절과 16.1절에서 이 코드를 쓰는 방식에 맞췄고, 고정 Tile 크기(64×64×32)와 `num_warps=4`, `num_stages=2`는 임의로 정한 값이라 원본 코드와 다를 수 있습니다.
-:::
 
 CUDA로 같은 연산을 고성능으로 구현하려면 Shared Memory, Warp-level MMA, Synchronization, Register Fragment 등을 직접 고려해야 해.
 
@@ -1914,10 +1834,6 @@ viewof order_step = Inputs.range([0, 36], {value: 8, step: 1, label: "논리적 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 제목, 두 선택지(Row-major, Grouped Ordering)와 진행 상태(8/36)만 남아 있어, 6×6 출력 Tile에 Program ID를 배치하는 시뮬레이터로 다시 구현했습니다. Grouped Ordering은 Triton 공식 Matrix Multiplication Tutorial의 `GROUP_SIZE_M` 매핑을 따랐고, Group 크기 3과 "필요한 A 행 Tile / B 열 Tile" 결과 칸은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Grouped Ordering은 인접한 출력 Tile들이 입력 Tile을 재사용할 가능성을 높인다. 실제 GPU의 Block 실행 순서는 엄격하게 보장되지 않는다.
 
 같은 행 또는 열의 출력 Tile은 A나 B의 일부 데이터를 공유해.
@@ -2000,7 +1916,6 @@ def fused(x, scale, bias):
         (triton.cdiv(x.numel(), 1024),)
     ](
         x, y,
-        # ---- 여기부터 복원한 코드 ----
         x.numel(),
         SCALE=scale,
         BIAS=bias,
@@ -2009,10 +1924,6 @@ def fused(x, scale, bias):
 
     return y
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `fused()` Wrapper의 Kernel 호출 인자 `x, y,` 뒤에서 끊겼습니다. 표시한 지점부터는 `fused_kernel`의 나머지 인자(`N`, `SCALE`, `BIAS`, `BLOCK`)를 Grid 계산에 쓴 1024에 맞춰 넘기고 `y`를 반환하도록 1차 복원한 코드라 원본 코드와 다를 수 있습니다.
-:::
 
 이 예제에서는 Scale과 Bias를 컴파일 시점 상수로 처리했어. 값이 자주 변경되는 서비스에서는 매번 특수화된 Kernel이 생성되지 않도록 Runtime Scalar로 전달하는 방법도 고려해야 해.
 
@@ -2040,10 +1951,6 @@ flowchart TB
 flowchart LR
   L["Load"] --> R["Reduction"] --> Q["Rsqrt"] --> S["Scale"] --> ST["Store"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 "일반적인 연산으로 분리하면 다음 과정이 필요해." 뒤의 그림이 통째로 사라져, 위 RMSNorm 수식을 제곱, 평균, $\epsilon$ 더하기와 rsqrt, 정규화, weight 곱으로 나누고 단계마다 중간 결과가 VRAM을 거치는 그림으로 새로 그렸습니다. "Fused RMSNorm Kernel" 그림은 원문에 남은 단계 라벨(Load → Reduction → Rsqrt → Scale → Store)로 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Triton으로 표현하면 다음과 같아.
 
@@ -2185,10 +2092,6 @@ viewof tune_step = Inputs.range([0, 6], {value: 6, step: 1, label: "측정한 Co
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Workload 선택지(M=1, M=32, M=2048), 6개 Configuration과 그 가상 측정 시간(18·17·15·20·24·19 μs), 결과(64×128×32, 15 μs)와 "초기화", "다음 Configuration 측정" 버튼 문구만 남아 있어, 측정한 Configuration 수를 늘려 가며 최적 설정을 갱신하는 시뮬레이터로 다시 구현했습니다. 원문에 남은 측정 시간은 첫 선택지인 M=1의 값으로 보았고, M=32와 M=2048의 측정 시간과 버튼 대신 쓴 슬라이더는 임의로 정한 것이라 원본과 다를 수 있습니다. 모든 시간은 원문 설명처럼 설명용 가상 데이터입니다.
-:::
-
 ### 14.3 Triton Auto-tuning 구현
 
 앞에서 작성한 `matmul_kernel`의 `@triton.jit` 위에 다음 Decorator를 추가하면 돼.
@@ -2289,10 +2192,6 @@ flowchart TB
   TK --> GE["GPU Execution"]
   EXT --> GE
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 단계 라벨과 설명을 원래 순서대로 이어 흐름도로 다시 그렸습니다. TorchInductor 뒤에서 Triton Kernel과 External GPU Library로 갈라졌다가 GPU Execution으로 합쳐지는 연결은 바로 아래 본문에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 TorchInductor는 여러 연산을 Fusion하거나 Triton Kernel을 생성할 수 있어. 경우에 따라 cuBLAS 같은 외부 라이브러리의 구현을 사용하기도 해.
 
@@ -2397,10 +2296,6 @@ Triton Kernel을 잘 작성하는 능력만으로 완전한 서빙 엔진을 만
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 Timeline의 제목과 아래 설명 문장만 남아 있어, CPU의 Kernel 제출과 GPU의 Kernel 실행을 나란히 놓은 개념적 Timeline으로 새로 그렸습니다. 막대의 길이와 Kernel 수(3개)는 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 개념적 Timeline. CUDA Graph는 여러 Kernel의 실행을 재사용하고, Fusion은 여러 연산을 하나의 Kernel로 결합한다.
 
 CUDA Graph는 기존 Kernel 사이의 중간 메모리 접근을 자동으로 제거하지는 않아.
@@ -2451,7 +2346,6 @@ for M in [1, 16, 64, 256, 1024, 4096]:
     torch_ms = triton.testing.do_bench(
         lambda: x @ w
     )
-    # ---- 여기부터 복원한 코드 ----
     triton_ms = triton.testing.do_bench(
         lambda: matmul(x, w)
     )
@@ -2467,10 +2361,6 @@ for M in [1, 16, 64, 256, 1024, 4096]:
         f"Triton {triton_ms:.3f} ms ({triton_tflops:.1f} TFLOPS)"
     )
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 PyTorch(cuBLAS) GEMM의 `torch_ms` 측정 직후에서 끊겼습니다. 표시한 지점부터는 같은 방식으로 Triton GEMM의 실행 시간을 측정하고 $2MNK$ FLOPs로 TFLOPS를 계산해 출력하도록 1차 복원한 코드라 원본 코드와 다를 수 있습니다.
-:::
 
 위 실험에서는 단순 Triton GEMM이 cuBLAS보다 느릴 가능성이 충분히 있어.
 
@@ -2562,10 +2452,6 @@ Profiling 대상 Kernel만 실행하는 별도의 스크립트를 만드는 것�
 - **D**: 추가적인 데이터 재사용 및 Kernel Fusion
 - **E**: Tensor Core 활용 및 Pipeline 효율 개선
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 A~E 점의 이름과 설명, 아래 설명 문장만 남아 있어, 메모리 경사와 CUDA Core Compute Roof, 별도의 Tensor Core Roof(점선)를 그린 Roofline 위에 A~E가 차례로 이동하는 개념도로 새로 그렸습니다. 축의 값과 점의 위치는 설명 문구에 맞춰 임의로 정한 개념적 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 최적화 방향을 보여 주는 개념도. 실제 최적화는 Arithmetic Intensity와 실행 성능을 동시에 변화시킬 수 있으며 Tensor Core 경로에는 별도의 Compute Roof가 적용될 수 있다.
 
 이번 챕터에서 배운 기술은 크게 세 가지 방향으로 분류할 수 있어.
@@ -2601,9 +2487,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(3.1~3.2절): PTX는 GPU 하드웨어가 그대로 실행하지 않는 Virtual ISA이고, PTXAS가 이를 GPU별 Native Instruction인 SASS로 변환해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q2. 32개 Thread가 FP32 데이터를 Stride 8로 읽으면, 정렬된 Sector 기준 접근 효율은?**
@@ -2618,9 +2501,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(5.1절): Stride 8이면 Thread마다 32 Bytes씩 떨어진 주소를 읽어 32개의 Sector(1,024 Bytes)가 필요하고, 실제 필요한 데이터는 128 Bytes이므로 효율은 $128/1024=12.5\%$이야.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q3. 32 Bank Shared Memory에서 FP32 Stride 16의 Conflict Degree는?**
@@ -2635,9 +2515,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(6.3절): $D=\gcd(s,32)$이므로 $\gcd(16,32)=16$이야. 32개 Thread가 Bank 0과 Bank 16 두 개에만 몰려.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q4. Shared Memory 배열에 Padding을 추가하는 주요 목적은?**
@@ -2652,9 +2529,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(6.4절): `tile[32][33]`처럼 Padding을 넣으면 Bank 번호가 $(33t+j)\bmod 32=(t+j)\bmod 32$로 바뀌어 열 방향 접근이 서로 다른 Bank로 흩어져.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q5. Tile Size를 무한히 증가시키면 안 되는 이유는?**
@@ -2669,9 +2543,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(7.4절): Tile을 키우면 재사용률은 높아지지만 Shared Memory와 Register 사용량이 늘어 Occupancy가 낮아지고, 작은 행렬에서는 Block 수가 부족해 SM이 놀 수 있어.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q6. MMA Shape가 m16n8k16이라면 논리적인 FLOPs는?**
@@ -2686,9 +2557,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(8.1절): $F=2\times16\times8\times16=4096$이야. MAC 수는 2,048개이고 MAC 하나를 곱셈과 덧셈 2 FLOPs로 세.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q7. Tile 10개, Load 4ms, Compute 6ms일 때 이상적인 Pipeline 실행 시간은?**
@@ -2703,9 +2571,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(9.2절): $T_{\text{pipeline}}=L+C+(N-1)\max(L,C)=4+6+9\times6=64$ms이야. 순차 실행은 $10\times(4+6)=100$ms이야.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q8. Triton에서 BLOCK_SIZE=1024, num_warps=4라면 일반적인 NVIDIA 실행 모델에서 Thread 수는?**
@@ -2720,9 +2585,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(10.2절): Warp 하나는 32 Thread이므로 `num_warps=4`이면 $4\times32=128$개의 Thread가 1,024개 원소를 나누어 처리해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q9. Kernel Fusion과 CUDA Graph의 차이는?**
@@ -2737,9 +2599,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(15.4절): CUDA Graph는 반복되는 실행 그래프를 Capture하고 Replay해 CPU의 Kernel 제출 비용을 줄일 뿐, Kernel 사이의 중간 메모리 접근을 자동으로 제거하지는 않아.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q10. Auto-tuning의 핵심 목적은?**
@@ -2754,9 +2613,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 
 해설(14.2·14.4절): 여러 설정을 컴파일하고 실행 시간을 측정해 가장 빠른 것을 고르는 방식이며, 정확성 검증은 별도로 해야 해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## 18. AI Engineer 포트폴리오 실습

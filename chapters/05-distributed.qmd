@@ -34,12 +34,10 @@ Chapter 1\~4에서는 GPU가 연산을 수행하는 방법부터 Transformer의 
 | 11   | PyTorch Distributed 실제 구현         |
 | 12   | GPU Topology와 성능 분석               |
 | 13   | LLM Parallelism과 통신의 관계           |
-| 14   | 벤치마크 및 실습 프로젝트                    |
-| 15   | 논문, 학습 자료 및 이해도 확인                |
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-목차 표는 15개 Part로 되어 있지만 실제 본문은 17개 Part입니다. 본문에서 Part 14는 "벤치마크 및 실무 성능 분석", Part 15는 "분산 Roofline Model", Part 16은 "추천 실습 프로젝트", Part 17은 "주요 논문 및 학습 자료"이고, 이해도 확인은 별도 절입니다. 목차 표의 14~15번 행은 본문 구성과 맞지 않습니다.
-:::
+| 14   | 벤치마크 및 실무 성능 분석                   |
+| 15   | 분산 Roofline Model               |
+| 16   | 추천 실습 프로젝트                        |
+| 17   | 주요 논문 및 학습 자료                     |
 
 ## Part 1. 분산 컴퓨팅의 기본 원리
 
@@ -94,10 +92,6 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 
 가중치 용량만 고려한 개념도다. 실제 실행 가능 여부는 추가 메모리 요구량과 분할 방식에 따라 달라진다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림의 두 라벨("단일 GPU", "두 GPU에 가중치를 균등 분할")과 설명 문장만 남아 있어, 본문의 140 GB 가중치와 80 GB GPU 예시로 막대그림을 새로 그렸습니다. 막대의 모양과 색, 용량선 표시는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 문제는 각 GPU가 서로 다른 메모리 공간을 가진다는 것이다.
 
 GPU 0이 계산한 중간 결과를 GPU 1이 필요로 한다면 해당 데이터를 전송해야 한다.
@@ -146,10 +140,6 @@ viewof scale_c = Inputs.range([0, 10], {value: 2, step: 0.5, label: "log₂(N)�
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 입력 이름과 기본값(GPU 8개, 95%, 2%), 결과 숫자(8.00×, 5.93×, 4.37×, 54.6%, 22.9%)만 남아 있어 위 Amdahl's Law 수식에 "통신 비용 = (log₂(N)당 비용) × log₂N"을 더한 식으로 Observable JS 시뮬레이터를 다시 구현했습니다. 기본값에서 원문의 결과 숫자가 그대로 나옵니다. 입력 범위(GPU 1~64개, 통신 비용 0~10%)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 통신 비용이 log₂(N)에 비례한다고 가정한 교육용 모델이다. 실제 비용은 알고리즘, 메시지 크기, Topology에 따라 달라진다.
 
@@ -205,10 +195,6 @@ flowchart TB
   SW1 --> G3["GPU 3"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 PCIe Topology 그림이 통째로 사라져, 바로 아래 설명(GPU 0과 GPU 1은 같은 PCIe Switch, GPU 0과 GPU 3은 더 복잡한 경로)에 맞춰 Switch 2개와 GPU 4개로 된 구조도를 새로 그렸습니다. Switch 개수와 CPU 연결 방식은 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 PCIe 연결 구조의 예시. 같은 Switch 아래의 GPU와 서로 다른 Switch 아래의 GPU는 통신 성능이 다를 수 있다.
 
 GPU 0과 GPU 1은 같은 PCIe Switch에 연결되어 있지만 GPU 0과 GPU 3은 더 복잡한 경로를 거쳐야 한다.
@@ -238,10 +224,6 @@ flowchart LR
     B0["GPU 0 VRAM"] -->|"PCIe 또는 NVLink로 직접 전송"| B1["GPU 1 VRAM"]
   end
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "Host Staging", "Peer-to-Peer" 두 제목과 한 줄 설명만 남아 있어, 그 설명대로 두 전송 경로를 비교하는 그림을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 P2P는 PCIe 또는 NVLink를 통해 이루어질 수 있다. 다만 GPU, 드라이버, PCIe Topology, ACS/IOMMU 설정 등에 따라 지원 여부가 달라진다.
 
@@ -331,10 +313,6 @@ flowchart LR
   end
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "직접 연결 예시", "Switch Fabric" 두 라벨만 남아 있어, GPU 4개를 Full Mesh(6개 연결 쌍)로 잇는 그림과 NVSwitch 하나에 연결하는 그림으로 새로 그렸습니다. GPU 개수와 배치는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 NVLink는 연결 기술이고 NVSwitch는 여러 NVLink 연결을 중계하는 Switching 기술이다. 실제 서버에는 여러 Switch와 Link가 존재할 수 있다.
 
 NVSwitch 기반 시스템은 여러 GPU 사이의 통신을 높은 대역폭으로 수행하기 유리하다.
@@ -370,10 +348,6 @@ NVSwitch 기반 시스템은 여러 GPU 사이의 통신을 높은 대역폭으�
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 항목 이름과 대역폭 숫자만 한 줄씩 남아 있어, 그 값을 그대로 써서 가로 막대 차트로 다시 그렸습니다. 막대 색과 축 범위는 임의로 정한 것이라 원본 차트와 다를 수 있습니다.
-:::
 
 Interconnect는 단방향 기준이다. NVLink는 GPU당 여러 Link의 합산 수치이며 단일 Link의 속도가 아니다. HBM은 비교용 가상 사양이다.
 
@@ -440,10 +414,6 @@ flowchart LR
   N2 -->|"NIC가 직접 쓰기"| B["원격 서버의<br/>등록된 메모리 영역"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목("일반적인 Socket 기반 전송의 개념적 경로", "RDMA 기반 전송")만 남아 있어, 앞 문단(CPU, OS Network Stack, Kernel Buffer 처리 / 등록된 메모리 영역에 NIC가 직접 접근)에 맞춰 두 전송 경로를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 RDMA를 이해하려면 다음 용어도 알아야 한다.
 
 | 용어                    | 역할                     |
@@ -499,10 +469,6 @@ flowchart LR
   end
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목("Host Staging 방식", "GPUDirect RDMA 방식")과 아래 설명 문장만 남아 있어, 앞 문단(Host RAM으로 복사하는 과정 / NIC가 GPU 메모리에 직접 접근)에 맞춰 두 경로를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Host RAM을 중간 데이터 복사 공간으로 사용하지 않는 것이 핵심이다.
 
 NCCL은 지원되는 환경에서 GPUDirect RDMA를 활용하여 여러 서버의 GPU 메모리 사이에서 효율적으로 통신할 수 있다.
@@ -542,10 +508,6 @@ flowchart TB
 ```
 
 **World Size = 8**
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 Node, GPU, Global Rank, Local Rank 라벨을 원래 순서대로 묶어 Node별 배치도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 상자 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 | 용어            | 의미                             |
 | ------------- | ------------------------------ |
@@ -671,10 +633,6 @@ viewof coll_op = Inputs.radio(["All-Reduce", "All-Gather", "Reduce-Scatter", "Al
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 연산 선택 버튼 이름 6개, Rank 0~3의 Before 값(1~16), All-Reduce를 골랐을 때의 After 값(28, 32, 36, 40)과 설명 문장만 남아 있어 Observable JS로 다시 구현했습니다. All-Reduce를 고르면 원문의 After 값이 그대로 나옵니다. All-Reduce 외 5개 연산의 결과와 설명 문장은 5.3~5.8절의 정의에 맞춰 새로 작성했고, Broadcast와 Reduce의 Root를 Rank 0으로 둔 것은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 ### 5.3 All-Reduce
 
 모든 Rank가 동일한 Shape의 Tensor를 가지고 있다고 하자.
@@ -798,10 +756,6 @@ flowchart LR
   i2 --> r2 --> g2
   i3 --> r3 --> g3
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 단계 이름("각 Rank의 초기 Tensor", "Reduce-Scatter", "All-Gather")과 Rank별 값을 원래 순서대로 묶어 3단계 그림으로 다시 배치했습니다. 값과 라벨은 원문 그대로이고, 상자 배치와 화살표는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 이것은 단순한 수학적 관계이면서 동시에 Ring All-Reduce의 대표적인 실제 구현 방식이다.
 
@@ -930,10 +884,6 @@ viewof ab_log2m = Inputs.range([6, 30], {value: 16, step: 1, label: "Message Siz
   <p>현재 병목: <b>${bottleneck}</b></p>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 입력 이름과 기본값(α 5 μs, 50 GB/s, 64 KiB), 메시지 크기 눈금(64 B, 64 KiB, 8 MiB, 1 GiB), 결과(Startup 5 μs, Transfer 1.31 μs, 6.31 μs, 10.38 GB/s, 병목 Startup Latency)만 남아 있어 6.1절의 $T_{\text{comm}}=\alpha+M/B$로 Observable JS 시뮬레이터를 다시 구현했습니다. 기본값에서 원문의 결과 숫자가 그대로 나옵니다. 메시지 크기를 2의 거듭제곱 단위 슬라이더로 만든 것과 α·대역폭의 입력 범위, "Transfer가 α보다 크면 Bandwidth가 병목"이라는 판정 기준은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 메시지가 작으면 대역폭이 아무리 높아도 통신을 시작하는 고정 비용이 지배적이다.
 
@@ -1075,10 +1025,6 @@ viewof ring_step = Inputs.range([0, 6], {value: 0, step: 1, label: "Step"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "Step 0/6", "Initial State", 이전·다음 버튼 문구와 첫 단계 설명만 남아 있어, 7.3절의 두 단계(Reduce-Scatter 3 Step, All-Gather 3 Step)를 그대로 따라가는 Observable JS 시뮬레이터로 다시 구현했습니다. Step 1~6의 제목과 설명, 주황색 테두리 표시는 새로 작성한 것입니다. Step 6에서 모든 Rank가 7.4절 본문의 최종 결과 `[28, 32, 36, 40]`을 갖습니다. Chunk를 보내는 순서는 11.3절 코드와 같게 맞췄지만 원본 시뮬레이터와 다를 수 있습니다.
-:::
-
 초록색은 최종 Reduction 결과가 완성된 Chunk다. 실제 NCCL은 더 세밀한 Chunk 및 Slice 단위로 파이프라이닝할 수 있다.
 
 ### 7.5 Ring All-Reduce의 통신량 유도
@@ -1171,10 +1117,6 @@ flowchart BT
   B47 --> ROOT
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 제목("Binary Tree Reduction — 8 Ranks")과 설명 문장만 남아 있어, 8개 Rank의 부분합이 3단계에 걸쳐 위로 모이는 Tree를 새로 그렸습니다. 설명 문장의 반대 방향 Broadcast 단계는 그림에서 생략했고, 노드 표기는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 Reduction을 위쪽으로 수행한 후 반대 방향으로 결과를 Broadcast한다. 그림의 중간 노드는 논리적인 Reduction 상태를 표현한다.
 
 균형 잡힌 Binary Tree의 깊이는:
@@ -1219,10 +1161,6 @@ viewof rt_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Bandwidth (GB
   <p>이 모델에서 더 빠른 방식: <b>${faster}</b></p>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름과 기본값(World Size 선택지 4·8·16·64·256 중 8, 64 KiB, 5 μs, 50 GB/s)과 결과(72.29 μs, 37.86 μs, 14단계, 6단계, Tree 1.91×)만 남아 있어, 7.5절의 $T_{\text{ring}}$ 식과 8.1절의 단순 Tree 식으로 Observable JS 시뮬레이터를 다시 구현했습니다. 기본값에서 원문의 결과 숫자가 그대로 나옵니다. World Size 기본값 8은 "Ring 통신 단계 14"에서 역산한 값이고, 메시지 크기·α·대역폭의 입력 방식과 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 균일한 링크와 단순한 Tree 구현을 가정한다. 실제 NCCL의 알고리즘 선택이나 성능을 그대로 예측하는 모델은 아니다.
 
@@ -1276,10 +1214,6 @@ flowchart LR
   RD1 ~~~ RD2 ~~~ RD3
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 Round의 제목("Round 1 — XOR 1", "Round 2 — XOR 2", "Round 3 — XOR 4")만 남아 있어, 위 식 $peer=rank\oplus2^k$로 각 Round의 통신 상대를 계산해 그림을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 각 Round마다 알고 있는 데이터의 범위가 두 배로 증가한다.
 
 GPU 개수가 2의 거듭제곱일 때:
@@ -1308,10 +1242,6 @@ flowchart TB
   end
   s0g0 <==>|"② All-Reduce<br/>(InfiniBand)"| s1g0
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 계층적 Reduction 그림이 통째로 사라지고 "위 그림은 단순한 계층적 Reduction 방식이다."라는 문장만 남아 있어, 서버 내부 Reduce(①) → 서버 대표 GPU 간 All-Reduce(②) → 서버 내부 Broadcast(③)의 3단계로 새로 그렸습니다. 서버 수(2대)와 GPU 수(서버당 4개)는 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
 
 위 그림은 단순한 계층적 Reduction 방식이다.
 
@@ -1430,10 +1360,6 @@ flowchart TB
   s1 --> s2 --> s3 --> s4 --> s5
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 번호와 단계 이름, 설명이 붙은 채로 남은 5단계를 원래 순서대로 이어 흐름도로 다시 그렸습니다. 문구는 원문 그대로이고, 상자 모양과 화살표는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 NCCL이 Topology-aware하다는 것은 GPU 번호 순서대로 무조건 Ring을 구성하는 것이 아니라 실제 연결 관계를 고려하여 통신 경로를 선택한다는 의미다.
 
 ### 9.5 Channel
@@ -1449,10 +1375,6 @@ flowchart LR
   M --> C2["Chunk 2"] --> H2["Channel 2"]
   M --> C3["Chunk 3"] --> H3["Channel 3"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨("전체 메시지", Chunk 0~3, Channel 0~3)을 써서, 메시지를 4개 Chunk로 나누어 각 Channel에서 처리하는 그림으로 다시 그렸습니다. Chunk와 Channel을 일대일로 이은 연결은 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Channel은 병렬 통신 작업을 구성하는 논리적 단위다. 물리적인 NVLink 하나와 반드시 일대일로 대응하는 것은 아니다.
 
@@ -1579,10 +1501,6 @@ GPU가 계산을 완료할 때까지 기다린 후 통신을 수행하면 GPU �
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림의 두 라벨("Overlap 없음", "완벽한 Overlap")만 남아 있어, 아래 두 식($T_{\text{compute}}+T_{\text{comm}}$, $\max(T_{\text{compute}},T_{\text{comm}})$)을 보여 주는 Timeline으로 새로 그렸습니다. 연산 10, 통신 6이라는 길이는 아래 시뮬레이터 기본값에 맞춰 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 Overlap이 없으면:
 
 $$ T=T_{\text{compute}}+T_{\text{comm}} $$
@@ -1614,10 +1532,6 @@ viewof ov_eta = Inputs.range([0, 100], {value: 75, step: 1, label: "Overlap Effi
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름과 기본값(10 ms, 6 ms, 75%)과 결과(11.50 ms, 1.39×)만 남아 있어 위 식 $T=T_c+T_m-\eta\min(T_c,T_m)$으로 Observable JS 시뮬레이터를 다시 구현했습니다. Speedup은 Overlap이 없을 때($T_c+T_m$) 대비 값으로 계산했고, 기본값에서 원문의 결과 숫자가 그대로 나옵니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 통신과 연산의 동시 실행으로 인한 추가 자원 경합은 생략한 모델이다.
 
@@ -1782,7 +1696,6 @@ def main():
         float(rank + 1),
         device=device,
     )
-    # ---- 여기부터 복원한 코드 ----
     dist.all_reduce(x, op=dist.ReduceOp.SUM)
     show("All-Reduce", x)
 
@@ -1813,10 +1726,6 @@ def main():
 if __name__ == "__main__":
     main()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `# 1. All-Reduce`의 입력 Tensor를 만든 직후에서 끊겼습니다. 표시한 지점부터는 아래 "4 GPU 기준 예상 결과" 표가 그대로 나오도록 All-Reduce, All-Gather, Reduce-Scatter, All-to-All, Broadcast를 차례로 실행하는 코드로 1차 복원했습니다. Reduce-Scatter와 All-to-All의 입력(`arange(world) + rank * world`)과 Broadcast 값(Rank 0의 100)은 표의 결과에서 역산한 값이며, 원본 코드와 다를 수 있습니다. 결과는 float Tensor라 `[10.0, 10.0, 10.0, 10.0]`처럼 소수점이 붙어 출력됩니다.
-:::
 
 실행:
 
@@ -1880,7 +1789,6 @@ def ring_all_reduce(x):
         ]
 
         requests = dist.batch_isend_irecv(ops)
-        # ---- 여기부터 복원한 코드 ----
         for request in requests:
             request.wait()
 
@@ -1900,10 +1808,6 @@ def ring_all_reduce(x):
 
     return x
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `exchange()` 안에서 `dist.batch_isend_irecv(ops)`를 호출한 직후에서 끊겼습니다. 표시한 지점부터는 요청 완료 대기와 7.3절의 두 단계(Reduce-Scatter `N-1`번, All-Gather `N-1`번)를 1차 복원한 코드입니다. Chunk를 보내고 받는 순서는 7.4절 시뮬레이터와 같게 맞췄으며, `chunks`가 `x`의 view라서 결과가 `x`에 그대로 반영됩니다. 원본 코드와 다를 수 있습니다.
-:::
 
 검증 코드:
 
@@ -2101,10 +2005,6 @@ flowchart TB
   g3 <-.->|"DP"| g7
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 배치 예시 그림이 통째로 사라지고 제목과 설명 문장만 남아 있어, 4.2절과 11.4절의 TP Group([0, 1, 2, 3], [4, 5, 6, 7])과 DP Group([0, 4], [1, 5], [2, 6], [3, 7])을 서버 2대에 배치한 그림으로 새로 그렸습니다. 서버 내부의 고속 NVLink 연결선은 생략했으며, 원본 그림과 다를 수 있습니다.
-:::
-
 빈번한 TP 통신을 빠른 서버 내부 Fabric에 배치하고 DP 통신을 서버 사이에 배치하는 대표적인 설계다.
 
 TP는 일반적으로 Layer마다 통신하기 때문에 지연 시간에 민감하다.
@@ -2272,10 +2172,6 @@ viewof calc_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Effective B
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름과 기본값(All-Reduce, 8 GPUs, 128 MiB, 50 GB/s)과 결과(224.00 MiB, 4.698 ms, 224.00 MiB, 1.75 GiB)만 남아 있어, 아래 설명 문장의 가정(Ring 기반 AR/AG/RS, 균등 A2A)대로 Rank당 송신량을 All-Reduce는 $2\frac{N-1}{N}M$, 나머지는 $\frac{N-1}{N}M$으로 계산하는 Observable JS 계산기로 다시 구현했습니다. 기본값에서 원문의 결과 숫자가 그대로 나옵니다. 선택할 수 있는 Collective 목록과 입력 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
 
 ### 14.2 nccl-tests
@@ -2395,7 +2291,6 @@ def benchmark(num_bytes, warmup=20, repeat=100):
     end.synchronize()
 
     elapsed_ms = start.elapsed_time(end) / repeat
-    # ---- 여기부터 복원한 코드 ----
     algbw = num_bytes / (elapsed_ms / 1e3) / 1e9
     busbw = algbw * 2 * (world - 1) / world
 
@@ -2426,10 +2321,6 @@ def main():
 if __name__ == "__main__":
     main()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `benchmark()` 안에서 평균 실행 시간 `elapsed_ms`를 구한 직후에서 끊겼습니다. 표시한 지점부터는 14.3절의 `algbw`, `busbw` 정의로 두 값을 계산해 Rank 0에서 출력하는 부분과, Process Group을 초기화하고 메시지 크기를 1 KiB부터 256 MiB까지 두 배씩 늘리며 측정하는 `main()`을 1차 복원한 코드입니다. 측정 범위는 Part 16 실습 체크리스트의 Bandwidth Benchmark 항목(1 KiB\~256 MiB)에 맞춰 정했고, 출력 형식은 임의로 정한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 실행:
 
@@ -2465,10 +2356,6 @@ torchrun \
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그래프의 축 눈금(0~60 GB/s, 1 KiB~256 MiB)만 남아 있어, 6.2절의 Alpha-Beta 모델(Effective Bandwidth $=M/(\alpha+M/B)$)로 가상 곡선을 새로 그렸습니다. α=5 μs, B=50 GB/s는 6.2절의 예시 값을 가져와 임의로 정한 것이며, 원본 그래프의 곡선 모양과 다를 수 있습니다.
-:::
 
 Alpha-Beta 모델을 설명하기 위한 가상 결과다. 실제 GPU에서 측정한 값이 아니다.
 
@@ -2654,10 +2541,6 @@ nsys profile \
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Timeline의 두 행 이름(Compute, NCCL)과 설명 문장만 남아 있어, 10.2절의 DDP Gradient Bucket 예시(Layer 4부터 Backward, 준비된 Bucket부터 All-Reduce)에 맞춰 Overlap 구간과 마지막 통신 Tail이 보이는 설명용 Timeline을 새로 그렸습니다. 구간 길이와 Bucket 이름은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 설명용 Timeline. Compute와 Communication의 Overlap 및 마지막 통신 Tail을 확인한다.
 
 ### 14.9 실무 병목 분석
@@ -2738,10 +2621,6 @@ $$ P_{\text{effective}}\leq \min \left( P_{\text{peak}}, B_{\text{HBM}}I_{\text{
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 다중 자원 Roofline 그림이 통째로 사라지고 아래 설명 문장만 남아 있어, 위 $P_{\text{effective}}$ 상한 식을 그대로 그린 개념도로 새로 만들었습니다. Peak 1000 TFLOPS, HBM 3 TB/s(2.6절의 HBM 예시), Network 50 GB/s는 비교를 위해 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 HBM 및 Network의 Byte당 연산량이 동일한 비율로 변화한다고 가정한 개념도다. 실제 분석에서는 두 Intensity를 별도로 계산해야 한다.
 
 GPU의 Tensor Core 성능이 아무리 높더라도 GPU 간 통신이 병목이면 그 성능을 활용할 수 없다.
@@ -2780,10 +2659,6 @@ viewof tp_alpha = Inputs.range([0.5, 20], {value: 5, step: 0.5, label: "Ring Ste
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 고정 조건(7B BF16, 32 Layers, Hidden Size 4096, GPU당 HBM 2 TB/s), 입력 이름과 기본값(TP Size 선택지 1·2·4·8·16, Batch 1, 50 GB/s, 5 μs), 결과(Weight Loading 1.75 ms, Communication 1.94 ms, 3.69 ms, 271.3 tokens/s, 1.90×, 47.5%)만 남아 있어 Observable JS 시뮬레이터로 다시 구현했습니다. 가중치 읽기 시간은 $7\times10^9\times2/\text{TP}/(2\text{ TB/s})$, 통신 시간은 Layer당 두 번(32 Layer에서 64번)의 Ring All-Reduce를 7.5절의 $T_{\text{ring}}$ 식으로 계산했고, 메시지 크기는 13.3절처럼 Batch × 4096 × 2 Byte로 두었습니다. TP Size 기본값 4는 "Weight Loading 1.75 ms"에서 역산한 값이며, 기본값에서 원문의 결과 숫자가 그대로 나옵니다. Batch·대역폭·Latency의 입력 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 Layer당 두 번의 Ring All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정한다. KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다.
 
@@ -2840,17 +2715,13 @@ distributed-communication-lab/
 
 ### 17.1 핵심 논문
 
-#### 2007
+#### 2009
 
 **Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations**
 
 Ring 기반 All-Reduce의 대역폭 최적성을 이해하기 위한 자료. Collective Communication의 이론적인 출발점으로 좋다.
 
-[DOI: 10.1016/j.jpdc.2007.02.001](https://doi.org/10.1016/j.jpdc.2007.02.001)
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-원문의 DOI `10.1016/j.jpdc.2007.02.001`은 이 논문이 아니라 Xue Wang·Sheng Wang의 "Collaborative signal processing for target tracking in distributed wireless sensor networks"(JPDC 67권 5호, 2007)로 연결됩니다. "Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations"는 Pitch Patarasuk·Xin Yuan의 논문으로, Journal of Parallel and Distributed Computing 69권(2009) 117~124쪽에 실렸고 DOI는 [10.1016/j.jpdc.2008.09.002](https://doi.org/10.1016/j.jpdc.2008.09.002)입니다. 따라서 연도 제목 "2007"도 출판 연도(2009)와 맞지 않습니다. 출처: [Crossref 메타데이터](https://api.crossref.org/works/10.1016/j.jpdc.2007.02.001), [저자 공개 PDF](https://www.cs.fsu.edu/~xyuan/paper/09jpdc.pdf)
-:::
+[DOI: 10.1016/j.jpdc.2008.09.002](https://doi.org/10.1016/j.jpdc.2008.09.002)
 
 #### 2019
 
@@ -2999,9 +2870,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(2.2절): PCIe Gen4는 Lane당 16 GT/s이고 128b/130b Encoding을 고려하면 x16 단방향 이론적 대역폭은 약 31.51 GB/s다. 63 GB/s는 Gen4의 양방향 합계 또는 Gen5의 단방향 값이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **2. NVLink와 NVSwitch의 관계는?**
@@ -3016,9 +2884,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(2.5절): NVLink는 연결 기술이고 NVSwitch는 여러 NVLink 연결을 중계하는 Switching 기술이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **3. GPUDirect RDMA의 주요 목적은?**
@@ -3033,9 +2898,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(3.5절): GPUDirect RDMA는 NIC가 GPU 메모리에 직접 접근하게 하여 Host RAM을 중간 데이터 복사 공간으로 사용하지 않도록 한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **4. All-Reduce를 두 개의 Collective로 분해하면?**
@@ -3050,9 +2912,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(5.6절): All-Reduce = Reduce-Scatter + All-Gather이며, 이것이 Ring All-Reduce의 대표적인 실제 구현 방식이다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **5. 8 GPU Ring All-Reduce에서 1GiB Tensor의 Rank당 송신량은?**
@@ -3067,9 +2926,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(7.6절): Rank당 송신량은 $2\frac{N-1}{N}M$이므로 $2\times\frac78\times1=1.75$ GiB다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **6. 작은 메시지에서 Tree가 Ring보다 유리할 수 있는 이유는?**
@@ -3084,9 +2940,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(8.1~8.2절): Ring은 $2(N-1)$번, 단순 Tree는 $2\lceil\log_2N\rceil$번의 순차적인 통신 단계가 필요하다. 작은 메시지에서는 단계마다 드는 Startup Latency가 전체 시간을 지배하므로 단계 수가 적은 Tree가 유리하다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **7. Expert Parallelism에서 대표적으로 사용하는 Collective는?**
@@ -3101,9 +2954,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(5.7절, 13.5절): MoE의 Dispatch와 Combine은 각 GPU가 목적지 Expert별로 다른 토큰을 주고받는 All-to-All로 수행한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **8. Compute 10ms, Communication 6ms를 완벽히 Overlap하면?**
@@ -3118,9 +2968,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(10.1절): 완벽한 Overlap에서는 $T=\max(T_{\text{compute}},T_{\text{comm}})=\max(10,6)=10$ ms다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **9. Tensor Parallel Decode에서 작은 Activation을 자주 통신할 때 중요한 병목은?**
@@ -3135,9 +2982,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(13.3절): Decode에서는 All-Reduce 하나당 8KiB 정도의 작은 메시지를 토큰마다 64번 통신하므로 대역폭보다 반복적인 통신 지연 시간이 중요해진다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **10. NCCL에서 Algorithm과 Protocol의 차이는?**
@@ -3152,9 +2996,6 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 해설(9.6절): Algorithm(Ring, Tree 등)은 어떤 순서와 경로로 통신할지를, Protocol(Simple, LL, LL128)은 데이터를 어떤 방식으로 전송할지를 결정한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## 다음 챕터

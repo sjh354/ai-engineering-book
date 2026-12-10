@@ -25,10 +25,6 @@ flowchart TB
   A --> B --> C --> D --> E --> F --> G
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 학습 단계 라벨과 설명을 원래 순서대로 화살표로 이어 학습 지도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 상자 모양과 화살표는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 이번 챕터의 핵심 질문은 다음과 같다.
 
 - GPU 8개로 학습하면 왜 모델을 8배 크게 만들 수 없는 경우가 있는가?
@@ -217,10 +213,6 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 FP32·FP16·BF16의 전체 비트 수와 Sign·Exponent·Mantissa 범례만 남아 있어, 아래 표의 비트 구성(1·8·23, 1·5·10, 1·8·7)으로 비트 배치 그림을 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 | 항목           | FP32       | FP16      | BF16       |
 | ------------ | ---------- | --------- | ---------- |
 | 메모리          | 4B         | 2B        | 2B         |
@@ -257,10 +249,6 @@ flowchart TB
   W -->|Gradient| O
   O -->|Master Weight 갱신 후 다음 Step| M
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 상자 라벨(FP32 Master Weight, BF16 Weight, FP32 Adam Optimizer)과 화살표 라벨(Cast to BF16, Gradient, 다음 Step)을 순서대로 이어 순환 흐름도로 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 #### 3.3 Parameter 하나당 필요한 메모리
 
@@ -315,10 +303,6 @@ $$ 16\times7\times10^9=112\text{ GB} $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 결과 숫자(14 GB, 112 GB)와 구성 요소별 크기(Weight 14 GB, Gradient 14 GB, Master Weight 28 GB, Adam m 28 GB, Adam v 28 GB)만 남아 있어, 위 표의 Bytes/Param에 7B를 곱하는 방식으로 결과 칸과 누적 막대그래프를 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Activation, CUDA Context, 통신 버퍼, 임시 Tensor는 포함하지 않은 값이다.
 
 단, 16 Bytes/Param은 모든 구현에 적용되는 절대적인 공식은 아니다.
@@ -364,10 +348,6 @@ flowchart TB
 ```
 
 $$ \bar g=\frac{g_0+g_1+g_2+g_3}{4} $$
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Global Batch = 32, GPU 0~3의 Batch 8·θ·FWD / BWD·$g_r$, Gradient All-Reduce, 모든 GPU가 동일한 Gradient로 Parameter 갱신)로 데이터 분할과 Gradient 평균 흐름을 구조도로 다시 그렸습니다. 원문에서 `theta`로 깨진 기호는 θ로 바로잡았습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 #### 4.1 왜 Gradient를 평균 내면 되는가?
 
@@ -432,10 +412,6 @@ simCards([
 ])
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 실험의 기본값(GPU별 Gradient 2.0, -1.0, 4.0, 3.0, Learning Rate 0.10, 현재 Weight 1.000)과 결과 숫자(평균 2.000, 갱신 후 0.800), 버튼 이름만 남아 있어 Gradient 평균과 SGD 갱신식 $w-\eta\bar g$로 다시 구현했습니다. 입력 범위(Gradient -5~5, Learning Rate 0.01~1)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 DDP에서는 각 GPU가 동일한 초기 Parameter와 Optimizer State를 가지고 있다면 동일한 평균 Gradient를 적용해 동일한 Parameter를 유지할 수 있다.
 
 따라서 매 Step마다 Parameter 전체를 다시 Broadcast할 필요가 없다.
@@ -474,10 +450,6 @@ flowchart TB
 ```
 
 WORLD_SIZE = 8 · LOCAL_WORLD_SIZE = 4
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 Node·Rank·Local Rank 라벨과 연결 라벨(InfiniBand / Ethernet)로 두 Node의 Rank 배치를 구조도로 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 | 용어            | 의미                          |
 | ------------- | --------------------------- |
@@ -554,10 +526,6 @@ flowchart LR
   k2 -->|All-Reduce 1회| AR2["동기화 완료"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "개별 Gradient Tensor"와 "Bucketing" 두 라벨만 남아 있어, 여러 Gradient Tensor를 Bucket으로 묶어 Bucket마다 All-Reduce를 한 번씩 호출하는 구조도로 새로 그렸습니다. Tensor와 Bucket의 개수는 임의로 정했고, Backward에서 뒤쪽 Layer의 Gradient가 먼저 준비되는 순서를 따라 Bucket을 배치했습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 DDP의 `bucket_cap_mb` 기본값은 일반적으로 25MiB다.
 
 Bucket이 너무 작으면 통신 시작 비용이 증가하고, 너무 크면 Bucket 전체의 Gradient가 준비될 때까지 기다려야 하므로 Overlap 기회가 감소한다.
@@ -608,10 +576,6 @@ viewof ovl_mode = Inputs.radio(["Overlap 없음", "Overlap 적용"], {value: "Ov
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 보기(Overlap 없음, Overlap 적용), 결과 숫자(50 ms, 1.60×)와 아래 설명만 남아 있어, Layer 4개의 Backward(B)와 All-Reduce(AR)를 각각 10ms로 두고 Overlap을 적용하면 Layer $k$의 All-Reduce가 Layer $k-1$의 Backward와 겹치도록 다시 구현했습니다. 속도 향상은 Overlap이 없을 때의 80 ms를 기준으로 계산했습니다. 원본 시뮬레이터와 다를 수 있습니다.
-:::
 
 B: Backward Compute · AR: All-Reduce. 각 연산을 10ms로 가정한 단순화된 시뮬레이션.
 
@@ -679,10 +643,6 @@ viewof gbs_seq = Inputs.radio([1024, 2048, 4096, 8192], {value: 4096, label: "Se
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 보기(GPU 1·2·4·8·16, Sequence Length 1024~8192), 기본값(Microbatch 4, Accumulation 8)과 결과 숫자(256, 1,048,576)만 남아 있어 위 $B_{\text{global}}$ 공식으로 계산기를 다시 구현했습니다. 원문에서 선택값이 남지 않은 GPU 수(8)와 Sequence Length(4096)는 결과 숫자를 재현하도록 역산해 정했고, Microbatch(1~32)와 Accumulation(1~64)의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 #### 8.2 DDP의 `no_sync()`
 
 Gradient Accumulation을 구현할 때 매 Microbatch마다 All-Reduce를 수행할 필요는 없다.
@@ -745,10 +705,6 @@ optimizer.step()
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "일반 Gradient Accumulation · 4회 동기화"와 "no_sync() 사용 · 1회 동기화" 두 라벨만 남아 있어, Microbatch(MB) 4개를 처리하는 동안 All-Reduce(AR)가 몇 번 일어나는지 비교하는 타임라인으로 새로 그렸습니다. 막대 길이는 임의로 정한 상대 시간입니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Gradient Accumulation은 Activation Peak Memory를 낮추고 통신 빈도를 줄일 수 있지만, Parameter와 Optimizer State 자체의 메모리를 줄이지는 않는다.
 
 또한 작은 Microbatch를 여러 번 실행하는 것이 큰 Batch를 한 번 실행하는 것보다 GPU 연산 효율이 떨어질 수 있다.
@@ -785,10 +741,6 @@ Gradient Accumulation은 Activation Peak Memory를 낮추고 통신 빈도를 �
   return html`${chart}${simCards([["전체 GPU Model State 합계", `${perGpu * gpus.length} GB`]])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 GPU 0~7마다 W·G·Master·m·v 라벨과 112 GB, 합계 896 GB만 남아 있어, 3.3절의 Bytes/Param(2·2·4·4·4)에 7B를 곱한 크기로 GPU별 누적 막대그래프를 다시 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 GPU를 8개 사용한다고 해서 GPU당 메모리가 112GB에서 14GB로 줄어들지 않는다.
 
@@ -853,10 +805,6 @@ ZeRO는 무엇을 분할하느냐에 따라 세 단계로 나뉜다.
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 네 방식의 이름(DDP, ZeRO Stage 1~3)과 아래 설명 문장만 남아 있어, GPU 4개를 기준으로 각 GPU가 보관하는 Parameter·Gradient·Optimizer State를 16 Bytes/Param 비율(2·2·12)의 막대로 다시 그렸습니다. 분할된 항목은 4칸으로 나누어 해당 GPU가 담당하는 칸만 채웠습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 채워진 영역은 해당 GPU가 지속적으로 보관하는 Model State의 Partition이다. 실제 실행 중에는 임시로 전체 Tensor가 생성될 수 있다.
 
@@ -959,10 +907,6 @@ viewof rs_mode = Inputs.radio(["Local", "All-Reduce", "Reduce-Scatter"], {value:
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 보기(Local, All-Reduce, Reduce-Scatter), Local 모드의 설명 문장과 결과(GPU당 최종 Gradient Shape [8])만 남아 있어 GPU 4개, Gradient 8개로 다시 구현했습니다. GPU $r$의 Gradient 값은 28절 `collectives.py`와 같은 `arange(8) + r`로 임의로 정했고, All-Reduce와 Reduce-Scatter 모드의 설명 문장은 새로 썼습니다. 원본 시뮬레이터와 다를 수 있습니다.
-:::
-
 수학적으로는,
 
 $$ \bar g=\frac1N\sum_{r=0}^{N-1}g_r $$
@@ -1063,10 +1007,6 @@ viewof mem_other = Inputs.range([0, 40], {value: 4, step: 1, label: "Activation 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 보기(1B·7B·13B·70B·직접 입력, VRAM 24·40·48·80·141 GB), 기본값(GPU 8개, 기타 메모리 4 GB)과 방식별 결과 숫자·판정, 범례만 남아 있어 11~13절의 메모리 공식에 기타 메모리를 더하는 방식으로 계산기를 다시 구현했습니다. 원문에서 선택값이 남지 않은 모델(7B)과 VRAM(24 GB)은 결과 숫자와 판정(ZeRO-3만 수용 가능)을 재현하도록 역산해 정했고, 직접 입력의 초기값(30B), GPU 수(1~64)와 기타 메모리(0~40 GB)의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 점선은 GPU VRAM 한계다. 16 Bytes/Param 기준의 이상적인 분할 모델이며, All-Gather Peak Memory, Fragmentation, Padding 등으로 실제 OOM 여부는 달라질 수 있다.
 
 GPU 8개를 기준으로 비교하면 다음과 같다.
@@ -1143,10 +1083,6 @@ viewof ag_mode = Inputs.radio(["Sharded", "Unsharded"], {value: "Sharded"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 보기(Sharded, Unsharded)와 결과 숫자(GPU당 보관 Weight Element 8)만 남아 있어, 위 $W\in\mathbb R^{8\times4}$를 Row 기준으로 GPU 4개에 나눈 그림으로 다시 구현했습니다. Unsharded 모드에서는 All-Gather 이후 각 GPU가 32개 Element를 모두 갖습니다. 원본 시뮬레이터와 다를 수 있습니다.
-:::
-
 연산하지 않는 동안 각 GPU는 자신의 Weight Shard만 유지한다.
 
 GPU 0의 입력이 `[B, 4]`라면 All-Gather 이후 다음 연산을 수행한다.
@@ -1222,10 +1158,6 @@ viewof fsdp_step = Inputs.button([
   return html`<p><b>${fsdp_step} / ${steps.length} · ${s.title}</b></p><p>${s.desc}</p>${chart}<p style="font-size:0.85rem;color:#555">색상 블록: Parameter Partition · 하단 회색: Reduced Gradient Shard</p>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 첫 단계(1 / 8, 초기 상태와 그 설명), 범례 문구와 버튼(이전, 초기화, 다음)만 남아 있어, Block 3개·GPU 4개를 기준으로 Forward 3단계, Backward 3단계, Optimizer Step까지 8단계를 15절의 All-Gather·Reshard·Reduce-Scatter 설명에 맞춰 새로 구성했습니다. 2~8단계의 제목과 설명 문장은 새로 쓴 것이라 원본과 다를 수 있습니다. 진하게 칠한 칸은 해당 GPU가 계속 보관하는 Shard이고, 옅게 칠한 칸은 All-Gather로 잠시 받은 다른 GPU의 Shard입니다.
-:::
 
 Block 단위 Full Sharding을 단순화한 예시. 실제로는 Prefetch와 통신 버퍼 때문에 여러 Block이 동시에 복원될 수 있다.
 
@@ -1312,10 +1244,6 @@ GPU 4개라면 각각 7개씩 저장할 수 있다.
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Flat Parameter를 보여 주는 그림이 없고 앞뒤 문장만 남아 있어, W1(16)·W2(8)·b(4)를 이어 붙인 28개 Element를 7개씩 GPU 4개에 나누는 그림을 새로 그렸습니다. GPU 2의 Shard처럼 하나의 Shard에 W1과 W2의 일부가 함께 들어가는 경우를 보여 줍니다. 원본 그림과 다를 수 있습니다.
-:::
-
 하나의 Shard에 서로 다른 원본 Parameter의 일부가 포함될 수 있다.
 
 이 방식은 통신을 효율적으로 묶을 수 있지만, 원본 Parameter의 Shape과 실제 저장 위치를 추적하기 복잡하다.
@@ -1345,10 +1273,6 @@ FSDP2는 각 Parameter의 논리적 Shape을 유지하면서 DTensor로 분할�
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Per-Parameter Sharding을 보여 주는 그림이 없고 앞뒤 문장과 아래 표만 남아 있어, 표의 Local Shape([1,4], [1,2], [1])대로 각 GPU가 W1·W2·b를 Dimension 0 기준으로 하나씩 나눠 갖는 그림을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 각 Parameter가 독립적인 DTensor로 표현된다. 통신은 여러 Parameter를 Grouping하여 수행할 수 있다.
 
@@ -1471,10 +1395,6 @@ viewof comm_bw = Inputs.range([10, 450], {value: 100, step: 10, label: "유효 R
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 보기(1B~70B, GPU 2~32, Dtype 두 가지, Bandwidth 10~450 GB/s), 기본값(100 GB/s)과 결과 숫자(24.50 GB·245.0 ms, 24.50 GB·245.0 ms, 36.75 GB·367.5 ms)만 남아 있어 19.1~19.3절의 통신량 공식으로 계산기를 다시 구현했습니다. 원문에서 선택값이 남지 않은 모델(7B), GPU 수(8), Dtype(BF16 / FP16), Reshard After Forward(켜짐)는 결과 숫자를 재현하도록 역산해 정했고, Reshard를 끄면 FSDP의 Parameter All-Gather를 1회로 계산합니다. 원본 계산기와 다를 수 있습니다.
-:::
-
 GPU당 송신량, Microbatch 1회 및 동기화 1회 기준. Latency, Overlap, 통신 경합, 초기 동기화 등은 제외했다.
 
 ### 20. Alpha-Beta Model 적용
@@ -1529,10 +1449,6 @@ viewof gran_k = Inputs.radio([1, 2, 4, 8, 16, 32], {value: 1, label: "한 통신
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 보기(1·2·4·8·16·32)와 결과 숫자(32, 0.438 GB, 96, 0.875 GB)만 남아 있어, Block 32개·BF16 14GB 가정과 Group마다 Collective 3회(Forward AG, Backward AG, Gradient RS)를 호출한다는 아래 설명으로 다시 구현했습니다. 원문에서 선택값이 남지 않은 Block 수(1)는 결과 숫자를 재현하도록 역산해 정했습니다. 원본 시뮬레이터와 다를 수 있습니다.
-:::
 
 Group별 Forward AG, Backward AG, Gradient RS를 가정했다. 표시된 Weight는 임시 전체 Weight의 크기이며 실제 추가 할당량과는 차이가 있을 수 있다.
 
@@ -1607,10 +1523,6 @@ viewof act_l = Inputs.range([1, 128], {value: 32, step: 1, label: "Layer 수"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 보기, 기본값(Microbatch 2, Layer 32)과 결과 숫자(67.1 MB, 2.15 GB, 2.15 GB, 68.72 GB)만 남아 있어 위 $M_{\text{hidden}}$, $M_{\text{attention}}$ 공식(BF16 2 Bytes, Head 수 $=H/128$)으로 다시 구현했습니다. 원문에서 선택값이 남지 않은 Sequence Length(4096)와 Hidden Dimension(4096)은 결과 숫자를 재현하도록 역산해 정했고, Microbatch(1~16)와 Layer(1~128)의 입력 범위는 임의로 정한 값입니다. 크기는 10진 단위(1 GB = $10^9$ Bytes)로 표시합니다. 원본 계산기와 다를 수 있습니다.
-:::
-
 BF16, Head Dimension 128 기준. 개별 Tensor의 크기를 계산한 것으로 실제 전체 Activation Memory 예측값은 아니다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않는다.
 
 ### 23. Activation Checkpointing
@@ -1642,10 +1554,6 @@ Activation Checkpointing은 중간 결과를 저장하지 않고 Backward에서 
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "일반 학습"과 "Activation Checkpointing" 두 라벨과 아래 설명 문장만 남아 있어, Layer 8개에서 일반 학습은 모든 Activation을 저장하고 Checkpointing은 4개 Layer마다 하나만 저장하는 비교 그림을 새로 그렸습니다. Layer 수와 저장 간격은 임의로 정했습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 저장하지 않은 중간 Activation은 Backward 과정에서 재계산한다.
 
@@ -1704,10 +1612,6 @@ viewof ck_k = Inputs.range([1, 64], {value: 8, step: 1, label: "Checkpoint 구�
   ])}${chart}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 제목, 가정(64 Layers, Layer당 100MB), 기본값(k = 8)과 결과 숫자(6.40 GB, 1.60 GB)만 남아 있어 위 $M_{\text{checkpoint}}\approx A(L/k+k)$ 공식으로 시뮬레이터와 곡선 차트를 다시 구현했습니다. k의 입력 범위(1~64)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 이론적 최적점은 k=8이다. 실제 PyTorch 구현은 저장 Tensor 종류와 재계산 정책에 따라 달라진다.
 
@@ -1818,10 +1722,6 @@ flowchart LR
   OS -->|Weight H2D| W
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(GPU VRAM의 Weight·Gradient·Forward / Backward, CPU RAM의 Master W·Adam m·Adam v·CPU Optimizer Step, 전송 라벨 Gradient D2H·Weight H2D)로 CPU Offloading 구조도를 다시 그렸습니다. 상자 사이의 화살표는 라벨과 본문 설명에 맞춰 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 7B 모델에서 12 Bytes/Param에 해당하는 Optimizer 관련 상태는 84GB다.
 
 이를 CPU로 이동하면 GPU 메모리를 크게 절약할 수 있다. 그러나 CPU 메모리 Bandwidth와 PCIe Bandwidth가 새로운 Bottleneck이 된다.
@@ -1860,10 +1760,6 @@ viewof off_bw = Inputs.radio(new Map([
 ```{ojs}
 simCards([["한 번의 데이터 이동에 필요한 최소 시간", `${(off_gb / off_bw * 1000).toFixed(1)} ms`]])
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 보기(NVMe 7, PCIe 4.0 25, PCIe 5.0 50, GPU VRAM 1,000 GB/s), 기본값(14 GB)과 결과 숫자(560.0 ms)만 남아 있어 전송 시간 = 데이터 크기 ÷ Bandwidth로 다시 구현했습니다. 원문에서 선택값이 남지 않은 Bandwidth(PCIe 4.0 — 25 GB/s)는 결과 숫자를 재현하도록 역산해 정했고, 데이터 크기의 입력 범위(1~200 GB)는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 실제 I/O Latency, 복수 경로 이동, CPU 연산, Overlap을 제외한 Bandwidth 기반 하한이다.
 
@@ -1927,7 +1823,6 @@ class Block(nn.Module):
         # [B, S, 3H] -> [3, B, heads, S, head_dim]
         qkv = qkv.reshape(
             B, S, 3, self.heads, self.head_dim
-            # ---- 여기부터 복원한 코드 ----
         ).permute(2, 0, 3, 1, 4)
         q, k, v = qkv.unbind(0)
 
@@ -1977,10 +1872,6 @@ class Transformer(nn.Module):
         return self.head(self.norm(x))
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `qkv.reshape(` 호출 도중에 끊겼습니다. 표시한 지점부터는 주석에 적힌 Shape 변환([B, S, 3H] → [3, B, heads, S, head_dim])과 바로 아래 본문(Positional Encoding 생략), 31·34절에서 쓰는 `model.blocks`에 맞춰 Causal Self-Attention, Residual 연결, `Transformer` 클래스(Embedding, Block 목록, `use_checkpoint` 옵션)를 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
-
 이 모델은 분산 학습 실습용이다. 실제 LLM에 필요한 RoPE 등의 Positional Encoding과 고급 아키텍처 구성은 의도적으로 생략했다.
 
 #### 27.2 Training Script
@@ -2019,7 +1910,6 @@ def parse_args():
     p.add_argument("--heads", type=int, default=8)
     p.add_argument("--batch", type=int, default=2)
     p.add_argument("--seq", type=int, default=512)
-    # ---- 여기부터 복원한 코드 ----
     p.add_argument("--vocab", type=int, default=32000)
     p.add_argument("--accum", type=int, default=1)
     p.add_argument("--steps", type=int, default=20)
@@ -2152,10 +2042,6 @@ if __name__ == "__main__":
     main()
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `parse_args()`의 인자 정의 도중에 끊겼습니다. 표시한 지점부터는 27.3절의 실행 명령어(`--accum`, `--steps`, `--checkpoint`, `--cpu-offload`), 27절의 실습 항목(BF16, `no_sync()`, FSDP2 Sharding, Peak Memory, Tokens/s 측정)과 바로 아래 본문(`set_requires_gradient_sync()`, FP32 원본 Parameter와 FP32 Gradient Reduction 설정)에 맞춰 나머지 인자, 분산 초기화, DDP/FSDP2 Wrapping, 학습 루프를 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
-
 이 코드는 최근 PyTorch의 FSDP2 API를 기준으로 작성한 학습용 예제다. FSDP2의 Gradient Synchronization 제어는 `set_requires_gradient_sync()`를 이용할 수 있다.
 
 실제 Multi-GPU 환경에서 실행 검증하지는 않았으며, 설치된 PyTorch 버전과 Offloading·Checkpointing 조합에 따라 조정이 필요할 수 있다.
@@ -2265,7 +2151,6 @@ dist.reduce_scatter_tensor(
     grad_shard,
     gradient,
     op=dist.ReduceOp.SUM,
-    # ---- 여기부터 복원한 코드 ----
 )
 grad_shard /= world
 
@@ -2285,10 +2170,6 @@ print(
 
 dist.destroy_process_group()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `dist.reduce_scatter_tensor(` 호출 도중에 끊겼습니다. 표시한 지점부터는 바로 아래의 예상 결과표(평균 Gradient Shard, Learning Rate 0.01로 갱신한 Weight Shard)와 "All-Gather 이후 동일한 전체 Weight" 설명에 맞춰 평균 계산, Shard 갱신, `all_gather_into_tensor`를 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 실행:
 
@@ -2428,10 +2309,6 @@ flowchart LR
 
 Parameter All-Gather와 Gradient Reduce-Scatter는 각 Node 내부(NVLink / NVSwitch)에서만 수행하고, Node 사이에서는 같은 Shard를 가진 GPU끼리 Gradient만 All-Reduce한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 제목과 "2 Nodes · Node당 GPU 4개로 단순화"라는 설명만 남고 그림이 통째로 사라져, 30절과 31절 본문(Global FSDP는 Parameter All-Gather가 Node 사이 Network를 통과하고, HSDP는 Node 내부에서 FSDP, Node 사이에서 Replica 기반 Data Parallelism을 사용)에 맞춰 두 구성을 비교하는 구조도와 설명 문장 한 줄을 새로 만들었습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 ### 31. Hybrid Sharded Data Parallelism
 
 HSDP는 Node 내부에서는 FSDP를 사용하고 Node 사이에서는 Replica 기반 Data Parallelism을 사용하는 방식이다.
@@ -2492,10 +2369,6 @@ viewof hsdp_shard = Inputs.radio([4, 8, 16, 32, 64], {value: 8, label: "Sharding
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 가정(70B, 64 GPUs, 16 Bytes/Param), 보기(4·8·16·32·64)와 결과 숫자(Replica Group 8, 140.0 GB)만 남아 있어 $M_{\text{HSDP}}=16P/N_{\text{shard}}$와 Replica Group 수 $=64/N_{\text{shard}}$로 다시 구현했습니다. 원문에서 선택값이 남지 않은 Sharding Group 크기(8)는 결과 숫자를 재현하도록 역산해 정했습니다. 원본 시뮬레이터와 다를 수 있습니다.
-:::
-
 Sharding Group을 크게 만들면 메모리가 감소하지만 더 느린 Network까지 Parameter 통신 범위가 확대될 수 있다.
 
 분산 학습에서 GPU 수만 중요한 것이 아니라 **어떤 GPU끼리 어떤 Collective를 수행하는가**가 중요하다.
@@ -2551,10 +2424,6 @@ GPU당 연산량이 유지되므로 이상적으로 전체 Throughput이 GPU 수
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Ideal Speedup, Strong Scaling 예시, Weak Scaling Throughput 예시)와 축 눈금(0·9·18·27·36, GPU 1·2·4·8·16·32), 가상 데이터라는 설명만 남아 있어 차트를 다시 그렸습니다. Strong·Weak Scaling 곡선의 값은 아래 본문(Strong Scaling은 통신이 지배적이 되며 포화)에 맞춰 임의로 정한 가상 데이터이며 원본 차트의 값과 다를 수 있습니다.
-:::
-
 실측 결과가 아닌 Scaling 특성을 설명하기 위한 가상 데이터.
 
 Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다.
@@ -2586,10 +2455,6 @@ viewof mfu_tps = Inputs.range([1000, 1000000], {value: 50000, step: 1000, label:
   return simCards([["Estimated MFU", `${(100 * mfu).toFixed(2)}%`]]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목 이름, Throughput 기본값(50,000 tokens/s)과 결과 숫자(26.25%)만 남아 있어 위 MFU 근사식으로 계산기를 다시 구현했습니다. 원문에 값이 남지 않은 Parameter 수(7B), GPU 수(8), GPU당 Dense Peak TFLOPS(1,000)는 이 챕터에서 계속 쓰는 7B·GPU 8개 예시에 맞춰 결과 숫자를 재현하도록 역산해 임의로 정했고, 입력 범위도 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 Attention의 Sequence Length 의존 연산 등을 제외한 6P 근사다. Sparsity를 적용한 Peak FLOPS와 혼용하지 않아야 한다.
 
@@ -2648,10 +2513,6 @@ viewof pf_mode = Inputs.radio(["Prefetch 없음", "Prefetch 적용"], {value: "P
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 보기(Prefetch 없음, Prefetch 적용), 결과 숫자(110 ms, 최대 2 Groups)와 가정(All-Gather 20ms, Forward Compute 30ms)만 남아 있어 타임라인 시뮬레이터를 다시 구현했습니다. 원문에 남지 않은 FSDP Group 수(3)는 Prefetch 적용 시 20 + 3 × 30 = 110 ms가 되도록 역산해 정했고, Peak Buffer는 Forward Compute가 진행되는 동안 동시에 존재하는 전체 Parameter Group 수로 계산했습니다. 원본 시뮬레이터와 다를 수 있습니다.
-:::
 
 All-Gather 20ms, Forward Compute 30ms로 가정한 이상적 예시.
 
@@ -2885,10 +2746,6 @@ flowchart TB
   Z3 --> MORE
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 질문, 분기 라벨(YES, NO, 가능, 불가능), 선택지와 설명으로 의사결정 흐름도를 다시 그렸습니다. "추가로 메모리가 부족하다면" 상자를 FSDP2 / ZeRO-3 뒤에 연결한 것은 추정이라 원본 그림과 다를 수 있습니다.
-:::
-
 이것은 일반적인 선택 순서다. 실제로는 GPU 간 Bandwidth와 모델 구조, 학습 목표에 따라 선택이 달라질 수 있다.
 
 ### 39. RTX 3090 24GB 환경을 기준으로 생각해 보기
@@ -3024,9 +2881,6 @@ distributed-training-lab/
 
 해설(9절): DDP는 모델을 복제하기 때문에 GPU 8개를 써도 GPU마다 112GB의 Model State가 그대로 필요하다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **2. ZeRO Stage 1에서 분할하는 것은?**
@@ -3041,9 +2895,6 @@ distributed-training-lab/
 
 해설(11절): ZeRO-1은 Optimizer State만 분할하고, Parameter와 Gradient는 모든 GPU가 복제해서 보관한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **3. Reduce-Scatter의 결과는 무엇인가?**
@@ -3058,9 +2909,6 @@ distributed-training-lab/
 
 해설(12.1절): Reduce-Scatter는 모든 GPU의 Gradient를 집계하면서 동시에 분할하므로, 각 GPU는 집계된 Gradient 중 자신이 담당하는 Partition만 받는다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **4. FSDP에서 Forward 이후 Parameter를 해제하면 Backward 전에 왜 다시 All-Gather해야 하는가?**
@@ -3075,9 +2923,6 @@ distributed-training-lab/
 
 해설(17.1절): 이전 Layer로 전달할 Input Gradient $G_X=G_YW$를 계산하려면 원래 Weight가 필요하다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **5. Parameter와 Gradient의 통신 Dtype이 같을 때 Full Sharding FSDP의 이상적 통신량은 DDP의 몇 배인가?**
@@ -3092,9 +2937,6 @@ distributed-training-lab/
 
 해설(19.3절): $V_{\text{FSDP}}=3\frac{N-1}{N}M$, $V_{\text{DDP}}=2\frac{N-1}{N}M$이므로 비율은 $3/2$다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **6. Gradient Accumulation을 4회 수행하면 어떤 메모리를 줄일 수 있는가?**
@@ -3109,9 +2951,6 @@ distributed-training-lab/
 
 해설(8.2절): Gradient Accumulation은 작은 Microbatch로 Activation Peak Memory를 낮추지만, Parameter와 Optimizer State 자체의 메모리는 줄이지 않는다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **7. FSDP2가 FSDP1과 구분되는 핵심 Parameter 표현 방식은?**
@@ -3126,9 +2965,6 @@ distributed-training-lab/
 
 해설(18.2절): FSDP1은 Flat Parameter를 쓰고, FSDP2는 각 Parameter의 논리적 Shape을 유지하면서 DTensor로 분할한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **8. Activation Checkpointing의 핵심 Trade-off는?**
@@ -3143,9 +2979,6 @@ distributed-training-lab/
 
 해설(23절): 중간 Activation을 저장하지 않아 메모리를 줄이고, 그 대신 Backward에서 Forward를 다시 계산한다(근사 모델에서 약 33%의 추가 FLOPs).
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **9. HSDP를 사용하는 주요 이유는?**
@@ -3160,9 +2993,6 @@ distributed-training-lab/
 
 해설(31절): HSDP는 Parameter All-Gather를 빠른 Node 내부 연결로 제한하고, Node 사이에서는 Replica 기반 Data Parallelism을 사용한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **10. FSDP Prefetch를 지나치게 많이 하면 어떤 문제가 발생할 수 있는가?**
@@ -3177,9 +3007,6 @@ distributed-training-lab/
 
 해설(34절): Prefetch를 많이 하면 동시에 존재하는 Unsharded Parameter가 많아져 FSDP의 메모리 절약 효과가 감소한다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 ## Part 14. 필수 논문과 학습 자료

@@ -117,10 +117,6 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 클래스 이름과 두 종류의 확률(Hard label 100.0%/0.0%, Teacher soft label 80.0%, 12.0%, 6.0%, 1.5%, 0.5%)로 막대 차트를 다시 그렸습니다. 수치는 원문 그대로이고 차트 형태는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 Hard label은 고양이가 정답이라는 사실만 알려준다.
 
 반면 Soft label은 추가적인 정보를 제공한다.
@@ -216,10 +212,6 @@ viewof temp_tau = Inputs.range([0.2, 10], {value: 1.0, step: 0.1, label: "Temper
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 시뮬레이터의 기본값(Temperature 1.0), 눈금(0.2, 1, 2, 4, 10), 클래스별 logit(8, 5, 3, 0, -2)과 결과 숫자(94.62%, 4.71%, 0.64%, 0.03%, 0.00%, Entropy 0.232, 최대 Entropy 1.609)만 남아 있어 위 Temperature Softmax 수식으로 다시 구현했습니다. 입력 범위(0.2\~10)는 남은 눈금으로 정했고, 슬라이더 간격(0.1)과 막대 차트 형태는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Temperature를 높이면 정답 이외의 클래스 사이에 존재하는 확률 관계가 더 잘 드러난다.
 
 ### 2.2 왜 Temperature가 필요한가?
@@ -250,11 +242,7 @@ Temperature는 Log-odds 차이를 직접 조절한다.
 
 ### 2.3 Temperature와 Sampling의 차이
 
-Chapter 3에서 공부한 LLM Sampling에도 Temperature가 등장한다.
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-Chapter 3 원본(`03-transformer.md`)에는 Sampling Temperature를 다룬 부분이 없습니다. Chapter 3은 Attention의 Softmax를, Chapter 4는 Speculative Sampling을 다루지만 Sampling Temperature는 Chapter 1\~10 본문에서 다루지 않습니다(Temperature라는 표현은 Chapter 0 개요의 Distillation 소개와 Chapter 10 끝의 이번 Chapter 예고에만 있습니다).
-:::
+LLM이 다음 Token을 고르는 Sampling에도 Temperature가 등장한다.
 
 수학적 연산은 동일하지만 목적이 다르다.
 
@@ -303,10 +291,6 @@ $$ \boxed{H(p)=-\sum_i p_i\log p_i} $$
   return html`${chart}${simCards(dists.map((d) => [`${d.title} · Entropy (nats)`, ent(d.p).toFixed(3)]))}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 분포의 제목과 Entropy 값(0.168, 1.386)만 남아 있어 4개 클래스 분포를 다시 그렸습니다. 높은 Entropy는 아래 본문의 균등 분포이고, 낮은 Entropy 분포 $[0.97, 0.01, 0.01, 0.01]$은 0.168을 재현하도록 역산해 임의로 정한 것이라 원본 그림의 분포와 다를 수 있습니다.
-:::
 
 4개 클래스가 존재한다면 최대 Entropy는 균등 분포일 때 달성된다.
 
@@ -410,10 +394,6 @@ Inputs.button("Student를 Teacher와 일치시키기", {reduce: () => {
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 계산기의 입력 이름과 기본값(50%, 50%), 결과 숫자(Forward KL 0.0993, Reverse KL 0.1166), 버튼 문구만 남아 있어 3.3절의 KL Divergence 수식으로 다시 구현했습니다. 원문에 없던 Teacher 분포 $[0.7, 0.2, 0.1]$은 남은 두 KL 값을 재현하도록 역산해 임의로 정했고, 입력 범위도 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 두 분포가 일치하면 두 KL Divergence 모두 0이 된다. 하지만 일치하지 않을 때 두 값은 일반적으로 서로 다르다.
 
 KL Divergence의 중요한 성질은 다음과 같다.
@@ -482,10 +462,6 @@ Teacher가 두 개의 Mode를 가진 분포이고 Student가 하나의 Gaussian�
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 범례(Teacher, Student)와 두 그림의 제목·설명만 남아 있어, 두 Mode를 가진 Teacher 분포와 하나의 Gaussian Student 분포로 개념도를 새로 그렸습니다. Teacher는 평균 ±2, 표준편차 0.6인 두 Gaussian의 혼합이고, Forward KL 쪽 Student는 Teacher와 평균·분산이 같은 Gaussian, Reverse KL 쪽 Student는 한쪽 Mode에 맞춘 Gaussian으로 임의로 정했습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 **Forward KL — Mode Covering**
 
@@ -650,10 +626,6 @@ viewof grad_a = Inputs.range([1, 98], {value: 40, step: 1, label: "Student의 A 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름과 기본값(Student의 A 확률 40%), 범례 문구만 남아 있어 5.2절의 Gradient $(q_j-p_j)/\tau$를 $\tau=1$로 계산하는 차트로 다시 구현했습니다. 원문에 없던 Teacher 분포 $[0.7, 0.2, 0.1]$(3.4절 계산기와 같은 값)와, Student의 남은 확률을 B와 C에 똑같이 나누는 방식은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Temperature=1 기준. Gradient descent는 Gradient의 반대 방향으로 파라미터를 업데이트한다.
 
 Student가 Teacher보다 높은 확률을 부여하는 Token은 확률을 낮추도록 학습하고, 낮은 확률을 부여하는 Token은 확률을 높이도록 학습한다.
@@ -760,10 +732,6 @@ Feature Distillation은 Teacher의 중간 Hidden representation까지 학습 신
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목과 바로 아래 설명 문장만 남아 있어, 그 설명(Teacher의 4, 8, 12, …, 32번째 Layer를 Student의 각 Layer에 대응)에 맞춰 Layer 대응도를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Teacher의 4, 8, 12, …, 32번째 Layer를 Student의 각 Layer에 대응시키는 예시다.
 
 ### 6.2 Tensor Shape와 Projection
@@ -849,10 +817,6 @@ viewof attn_l = Inputs.radio([1, 4, 8, 16, 32], {value: 8, label: "추출할 Lay
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력값(Sequence length 4096, Attention heads 32), Layer 수 선택지(1, 4, 8, 16, 32)와 결과 숫자(8.00 GiB)만 남아 있어 $B\times H\times S\times S$ Attention matrix를 Layer 수만큼 BF16(2 bytes)으로 저장하는 계산으로 다시 구현했습니다. 원문에 선택값이 남지 않은 Layer 수는 8.00 GiB를 재현하도록 역산해 8로 정했고, Sequence length와 Head 수의 입력 범위도 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Batch=1, BF16, 단일 모델 기준. Teacher와 Student 양쪽의 Attention matrix를 모두 저장하면 추가 메모리가 필요하다.
 
 실무에서는 모든 Layer의 전체 Attention matrix를 추출하기보다는 일부 Layer, 일부 Token, Attention relation의 축약 표현 등을 활용하는 이유다.
@@ -884,10 +848,6 @@ flowchart LR
   P2["Prompt: The capital of France is"] --> T2["<b>Teacher</b><br/>생성 결과: Paris."]
   T2 --> S2["<b>Student</b><br/>생성된 응답 학습<br/>Cross Entropy / SFT"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 라벨(Prompt, Teacher 출력, Student 학습 방식)을 그대로 써서 두 방식의 흐름도로 다시 그렸습니다. 상자 배치와 화살표는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Sequence-level Distillation의 기본 학습 과정은:
 
@@ -967,10 +927,6 @@ flowchart LR
   class b5,b6 drift
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 두 Token 열(The capital of France is Paris / The capital of France was Lyon)로 그림을 다시 그렸습니다. 학습 데이터와 달라진 Token(was, Lyon)을 붉은색으로 강조한 것은 새로 정한 표시라 원본 그림과 다를 수 있습니다.
-:::
-
 학습 데이터에서 보지 못한 Prefix가 추론 중 등장하면 오류가 누적될 수 있다.
 
 이러한 학습과 추론 사이의 Prefix distribution mismatch를 Exposure Bias라고 한다.
@@ -997,10 +953,6 @@ flowchart TB
   L --> U["<b>Student 업데이트</b><br/>Backward · Optimizer step"]
   U -->|갱신된 Student로 다시 생성| R
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 학습 Loop 그림이 통째로 사라지고 제목만 남아 있어, 바로 위 수식($y\sim q_\theta(y|x)$, Student가 방문한 Prefix에서 Teacher가 분포를 제공)과 8.3절의 $\mathcal L_{\text{online}}$에 맞춰 Rollout → Teacher scoring → Divergence 계산 → Student 업데이트가 반복되는 Loop로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 핵심은 Teacher가 잘하는 상황만 학습하는 것이 아니라 Student가 실제로 어려움을 겪는 상황에서도 학습한다는 것이다.
 
@@ -1041,10 +993,6 @@ viewof gkd_rho = Inputs.range([0, 100], {value: 50, step: 1, label: "Student rol
   return html`${chart}${simCards(rows.map((d) => [d.part, `${d.pct}%`]))}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름과 기본값(ρ 50%), 결과 숫자(Offline data 50%, Student rollout 50%)만 남아 있어 위 $\mathcal L_{\text{GKD}}$의 혼합 비율 $\rho$로 데이터 구성을 나누는 막대로 다시 구현했습니다. 입력 범위와 막대 형태는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 기존 학습 데이터의 안정성과 Student rollout의 적응성을 함께 활용한다.
 
@@ -1120,10 +1068,6 @@ $$ \mathbb E_{q_\theta}[R(y)] =-D_{KL}(q_\theta\|p_T) $$
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 두 그림의 제목과 아래 설명만 남아 있어, 마지막 Token에만 Reward가 있는 Outcome reward와 Token마다 Reward가 있는 Teacher feedback을 비교하는 막대 차트로 새로 그렸습니다. Reward 값은 모두 임의로 정한 설명용 값이라 원본 그림과 다를 수 있습니다.
-:::
 
 Teacher는 각 Token 또는 Prefix에서 학습 신호를 제공할 수 있다. 그림의 Reward 값은 설명용 예시다.
 
@@ -1206,10 +1150,6 @@ viewof bon_n = Inputs.range([1, 64], {value: 8, step: 1, label: "Sampling 횟수
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(정답 확률 20%, Sampling 8회)과 결과 숫자(83.2%, 약 8×)만 남아 있어 위 $1-(1-p)^N$ 수식과 Sampling 횟수에 비례하는 생성 비용으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 독립 Sampling과 완벽한 Verifier를 가정한다. 실제 모델 응답은 서로 유사할 수 있으며 Verifier도 오류를 범할 수 있다.
 
 Reasoning Distillation에서 Verifier의 품질이 매우 중요한 이유다.
@@ -1274,10 +1214,6 @@ flowchart LR
 
 동일 모델의 깊은 표현을 얕은 Layer에 이전
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 세 구조의 이름, Teacher·Student 라벨, 설명 문구를 그대로 써서 구조도로 다시 그렸습니다. 화살표와 화살표 위의 짧은 표시(출력, 이동평균, 표현)는 아래 설명 문구에 맞춰 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 ### 10.2 EMA Teacher
 
 EMA는 Exponential Moving Average다.
@@ -1318,10 +1254,6 @@ viewof ema_m = Inputs.range([0.5, 0.99], {value: 0.9, step: 0.01, label: "EMA mo
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 이름과 기본값(EMA momentum 0.900), 범례(Student, EMA Teacher)만 남아 있어 위 EMA 수식으로 단일 가상 파라미터의 변화를 그리는 차트로 다시 구현했습니다. Student Weight의 변화(두 번의 급격한 이동과 작은 진동)와 입력 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 Momentum이 높을수록 Teacher가 Student의 급격한 Weight 변화를 느리게 반영한다. 단일 가상 파라미터의 변화 예시다.
 
@@ -1411,10 +1343,6 @@ $$ x_T\rightarrow x_{T-1} \rightarrow\cdots\rightarrow x_0 $$
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 네 가지 구성(Teacher 16 steps, Student 8·4·1 step)과 NFE 값으로, 모델 실행 1회를 칸 하나로 나타낸 차트를 다시 그렸습니다. 수치는 원문 그대로이고 차트 형태는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 NFE는 Number of Function Evaluations다. Solver에 따라 Sampling step과 실제 모델 호출 횟수가 일치하지 않을 수 있다.
 
 총 추론 시간은 대략:
@@ -1462,10 +1390,6 @@ flowchart LR
 flowchart LR
   B1["x_t"] -->|"step 1 (2Δ)"| B3["x_(t−2Δ)"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 제목만 남아 있어, 위 본문(Teacher의 두 번의 deterministic sampling step을 Student의 한 번의 step으로 근사)에 맞춰 새로 그렸습니다. 시간 간격 기호 $\Delta$는 그림을 위해 새로 붙인 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 이 과정을 반복하면:
 
@@ -1542,10 +1466,6 @@ $$ v_{\text{target}} =\frac12 \left[ v_T(x_t,t) +v_T(x_1,t+h) \right] $$
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 곡선의 범례(Teacher trajectory, Distilled large-step trajectory, 단순히 Step size만 증가시킨 경우)만 남아 있어 개념도를 새로 그렸습니다. 회전하는 Velocity field $v(x,y)=(-y,x)$를 가정해, 작은 Step으로 따라간 Teacher trajectory, 그 위의 점을 2번의 큰 Step으로 잇는 Distilled trajectory, 같은 큰 Step으로 Euler solver만 적용해 궤적에서 벗어나는 경우를 비교했습니다. 이 Velocity field와 Step 수는 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 기존 모델의 Sampling step을 무작정 줄이는 것과 큰 Step을 수행하도록 모델 자체를 학습시키는 것은 다르다.
 
@@ -1648,17 +1568,9 @@ viewof diff_fixed = Inputs.range([0, 5000], {value: 600, step: 50, label: "Text 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Teacher NFE 28, Student NFE 4, 1회 실행 150 ms, 고정 비용 600 ms)과 결과 숫자(4.80 s, 1.20 s, 7.00×, 4.00×), 범례(고정 비용, Denoising)만 남아 있어 11.1절의 $t_{\text{total}}$ 수식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Teacher와 Student의 모델 1회 실행 비용이 같다는 가정이다.
 
-Chapter 1에서 공부한 Amdahl's Law와 동일한 원리가 적용된다.
-
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-이 교재에서 Amdahl's Law를 다룬 곳은 Chapter 1(GPU Architecture & Roofline)이 아니라 Chapter 5의 "1.3 Amdahl's Law와 분산 시스템의 한계" 절입니다(원본 `05-distributed.md` 확인). Chapter 1 원본에는 Amdahl's Law라는 표현이 없습니다.
-:::
+Chapter 5에서 공부한 Amdahl's Law와 동일한 원리가 적용된다.
 
 28-step을 4-step으로 줄였다고 전체 추론이 반드시 7배 빨라지는 것은 아니다.
 
@@ -1740,15 +1652,10 @@ def js_divergence(student_logits, teacher_logits):
     ) - math.log(2)
     p = log_p.exp()
     q = log_q.exp()
-    # ---- 여기부터 복원한 코드 ----
     kl_pm = (p * (log_p - log_m)).sum(dim=-1)
     kl_qm = (q * (log_q - log_m)).sum(dim=-1)
     return 0.5 * (kl_pm + kl_qm)
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `js_divergence`에서 `p`, `q`를 계산한 직후 끊겼습니다. 표시한 지점부터는 4.4절의 $D_{JS}=\frac12D_{KL}(p\|m)+\frac12D_{KL}(q\|m)$ 정의에 맞춰 두 KL 항을 Vocabulary 차원으로 합산해 평균하도록 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 Reverse KL에서 Student 확률 `q`를 실수로 `detach()`하면 의도한 Gradient가 달라진다.
 
@@ -1794,10 +1701,6 @@ flowchart TB
   L4 -->|예측| Y5
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 사라지고 아래 한 문장만 남아 있어, 그 설명(`logits[:, :-1]`과 `labels[:, 1:]`을 비교)에 맞춰 각 위치의 Logit이 다음 Token을 예측하는 정렬도를 새로 그렸습니다. 예시 문장은 1.3절의 문장을 가져다 쓴 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 logits[:, :-1]과 labels[:, 1:]을 비교한다.
 
 ### 12.4 실제 LLM Distillation Training Step
@@ -1841,7 +1744,6 @@ def train_step(
     t = teacher_logits[valid].float()
     y = targets[valid]
 
-    # ---- 여기부터 복원한 코드 ----
     kd_loss = forward_kl(
         s,
         t,
@@ -1859,10 +1761,6 @@ def train_step(
         "kd_loss": kd_loss.item(),
     }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 유효한 Token의 Student·Teacher Logit과 정답 `y`를 뽑은 직후 끊겼습니다. 표시한 지점부터는 5.1절의 $\mathcal L=(1-\lambda)\mathcal L_{\text{CE}}+\lambda\tau^2\mathcal L_{\text{KD}}$에 맞춰 12.1절의 `forward_kl`(이미 $\tau^2$를 곱함)과 Hard-label Cross Entropy를 `kd_weight`로 섞고 Backward와 Optimizer step을 수행하도록 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 중요한 구현 사항은 다음과 같다.
 
@@ -1926,13 +1824,8 @@ teacher.requires_grad_(False)
 optimizer = torch.optim.AdamW(
     student.parameters(),
     lr=2e-5,
-    # ---- 여기부터 복원한 코드 ----
 )
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `torch.optim.AdamW(` 호출의 인자 `lr=2e-5,`에서 끊겼습니다. 표시한 지점부터는 호출을 닫는 괄호만 1차 복원했으며, 원본에 다른 인자(예: `weight_decay`)가 더 있었을 수 있습니다.
-:::
 
 위 코드는 간단한 BF16 학습 예시다. Optimizer state의 FP32 유지가 필요한 실험에서는 FP32 master parameter를 사용하는 mixed-precision 구성이나 FSDP 등의 별도 설정을 적용해야 한다.
 
@@ -1975,7 +1868,6 @@ def on_policy_step(
             use_cache=False,
         ).logits
 
-    # ---- 여기부터 복원한 코드 ----
     s_logits = student(
         generated,
         use_cache=False,
@@ -1990,10 +1882,6 @@ def on_policy_step(
 
     return loss.item()
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 Teacher Logit을 계산한 직후 끊겼습니다. 표시한 지점부터는 바로 아래 본문(Student가 생성한 Sequence에서 Token-level Reverse KL을 계산하고 Sampling 과정은 미분하지 않음)에 맞춰, Student Logit을 계산하고 생성된 Token을 예측하는 위치(`prompt_len - 1`부터 마지막 직전까지)만 잘라 12.2절의 `reverse_kl`로 Loss를 구하도록 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
-:::
 
 이 구현은 Student가 생성한 Sequence에서 Token-level Reverse KL을 계산한다.
 
@@ -2036,16 +1924,11 @@ def flow_distillation_loss(
         t,
         condition,
     )
-    # ---- 여기부터 복원한 코드 ----
     return F.mse_loss(
         predicted_velocity.float(),
         target_velocity.float(),
     )
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 Student의 `predicted_velocity`를 계산한 직후 끊겼습니다. 표시한 지점부터는 11.4절의 설명(Student가 Target velocity $v_{\text{target}}$를 학습)에 맞춰 두 Velocity의 MSE를 반환하도록 1차 복원했습니다. 원본 코드의 Loss 형태나 Weighting과 다를 수 있습니다.
-:::
 
 이 코드는 Teacher와 Student가 동일한 Velocity parameterization을 사용한다고 가정한다.
 
@@ -2116,10 +1999,6 @@ viewof flops_s = Inputs.range([0.5, 70], {value: 7, step: 0.5, label: "Student p
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Teacher 70B, Student 7B), 결과 숫자(42 GFLOPs/token, 182 GFLOPs/token, 4.33×), 범례(Teacher forward, Student training)만 남아 있어 위 $F_{\text{KD}}\approx(2P_T+6P_S)N$ 근사식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Dense 모델의 2P/6P 근사식이다. Attention, Logit loss, Rollout, Recompute 등 추가 비용은 제외했다.
 
 On-policy KD에서는 Student rollout이 추가된다.
@@ -2188,10 +2067,6 @@ viewof mem_extra = Inputs.range([0, 16], {value: 6, step: 1, label: "Activation,
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Teacher 1.5B, Student 0.5B, BF16, Full fine-tuning, 추가 메모리 6 GB), 선택지, 결과 숫자(3.00 GB, 8.00 GB, 17.00 / 24 GB)와 판정 문구만 남아 있어 위 $M_{\text{state}}\approx2P_T+16P_S$ 수식으로 다시 구현했습니다. INT8·INT4의 Byte 수(1, 0.5), LoRA 계산 방식(BF16 Base Weight 2 bytes/parameter + 학습 파라미터 1%에 16 bytes/parameter), 예산 초과 시의 판정 문구, 입력 범위는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Decimal GB 기준이다. Quantization metadata, LoRA 구조별 실제 파라미터 수, Allocator fragmentation 등은 별도 고려해야 한다.
 
 ### 13.3 Vocabulary Logits가 만드는 메모리 병목
@@ -2236,10 +2111,6 @@ viewof logit_v = Inputs.range([32000, 262144], {value: 128256, step: 1, label: "
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Batch 2, Sequence 4096, Vocabulary 128256)과 결과 숫자(1.96 GiB, 3.91 GiB, 7.83 GiB)만 남아 있어 위 $M_{\text{logits}}=BSVb$ 수식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 각 항목은 개별 Tensor 구성의 크기다. 실제 Peak memory에서는 여러 Tensor가 동시에 존재할 수 있다.
 
 여기서 Chapter 2의 Kernel Fusion과 Tiling이 다시 등장한다.
@@ -2255,10 +2126,6 @@ flowchart LR
   LS --> KL["Token별 KL<br/>[B, S, V]"]
   KL --> R["Reduction<br/>Scalar Loss"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 "Naive implementation:" 뒤의 그림이나 코드가 사라진 것으로 보여, 바로 아래 문장(큰 Vocabulary Tensor를 여러 번 HBM에 저장하고 읽음)에 맞춰 전체 $[B,S,V]$ Tensor가 단계마다 만들어지는 흐름도를 새로 그렸습니다. 원래 이 자리에 무엇이 있었는지는 확인할 수 없어 원본과 다를 수 있습니다.
-:::
 
 큰 Vocabulary Tensor를 여러 번 HBM에 저장하고 읽는다.
 
@@ -2343,10 +2210,6 @@ flowchart LR
   D2 --> S2
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 비교 그림이 통째로 사라지고 제목과 아래 한 문장만 남아 있어, 그 설명(Online Teacher는 GPU 연산 비용, Offline cache는 Storage와 I/O 비용)에 맞춰 두 방식의 흐름도를 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 Online Teacher는 GPU 연산 비용이 크고 Offline cache는 Storage와 I/O 비용이 크다.
 
 ### 14.2 Full Logit Cache의 저장 공간
@@ -2393,10 +2256,6 @@ viewof cache_k = Inputs.range([1, 512], {value: 64, step: 1, label: "Top-K"})
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(100M tokens, Vocabulary 128256, Top-K 64)과 결과 숫자(25.65 TB, 38.40 GB, 668.0×)만 남아 있어 14.2절의 $NVb$(BF16)와 위 $NK(4+2)$ 수식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 파일 metadata, Teacher normalization constant, Tail probability 및 압축 오버헤드는 제외했다.
 
@@ -2447,10 +2306,6 @@ $$ \boxed{ L= \sum_{i\in K}p_i\log\frac{p_i}{q_i} +p_{\text{tail}} \log\frac{p_{
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Token 이름(A\~G)과 묶은 결과(A 40%, B 25%, C 15%, Tail 20%)만 남아 있어 두 분포를 누적 막대로 다시 그렸습니다. 원래 분포에서 D\~G의 개별 확률(8%, 6%, 4%, 2%)은 합이 Tail 20%가 되도록 임의로 정한 값이라 원본 그림과 다를 수 있습니다.
-:::
-
 Top-3 개별 확률과 나머지 확률 질량을 보존한다.
 
 이것은 전체 KL을 정확하게 복원하지는 못하지만 Tail probability 자체를 무시하는 문제는 줄일 수 있다.
@@ -2471,10 +2326,6 @@ flowchart TB
   R -->|생성된 Sequence| S
   S -.->|Weight 동기화| R
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 구조도가 통째로 사라지고 아래 설명만 남아 있어, 본문(Rollout pool, Teacher pool, Student training pool로 역할 분리, 최신 Weight를 Rollout pool에 동기화)에 맞춰 새로 그렸습니다. 원문 설명에 따르면 원본 그림에 GPU 수가 적혀 있었지만 값은 남아 있지 않아, 그림 속 GPU 수(8, 16, 8)는 임의로 정한 예시입니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Student의 최신 Weight를 Rollout pool에 동기화한다. GPU 수는 역할 분리 원리를 설명하기 위한 예시다.
 
@@ -2506,10 +2357,6 @@ viewof bw_k = Inputs.radio([32, 64, 128, 256], {value: 64, label: "압축된 Tar
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(10,000 tok/s), Top-K 선택지(32, 64, 128, 256)와 결과 숫자(20.52 Gbps, 0.031 Gbps)만 남아 있어 위 $BW_{\text{required}}=R_{\text{tokens}}Vb$ 수식과 Top-K의 Token ID(INT32 4 bytes)+BF16 값(2 bytes) 구성으로 다시 구현했습니다. 원문에 선택값이 남지 않은 Top-K는 0.031 Gbps를 재현하도록 역산해 64로 정했고, Throughput 입력 범위도 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 학습 신호 손실이라는 Trade-off가 존재한다.
 
@@ -2573,10 +2420,6 @@ viewof ret_b = Inputs.range([0, 99], {value: 25, step: 1, label: "Random baselin
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Teacher 80%, Student 70%, Random baseline 25%)과 결과 숫자(87.5%, 81.8%)만 남아 있어 위 $R$과 $R_{\text{adjusted}}$ 수식으로 다시 구현했습니다. 입력 범위와 Teacher 점수가 Baseline 이하일 때의 "계산 불가" 표시는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 Teacher 점수가 80점이고 Student가 70점이라면 단순 유지율은 87.5%다.
 
 그러나 Random baseline이 25점이라면 실제 baseline 이상의 성능 유지율은 약 81.8%다.
@@ -2628,10 +2471,6 @@ Teacher 점수가 80점이고 Student가 70점이라면 단순 유지율은 87.5
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 차트가 통째로 사라지고 아래 설명(가상의 평가 결과, 낮은 Latency에서 높은 Quality가 목표)만 남아 있어 Quality–Latency 산점도와 Pareto Frontier를 새로 그렸습니다. 모델 목록과 모든 Latency·Quality 값은 임의로 정한 가상의 값이라 원본 차트와 다를 수 있습니다.
-:::
-
 가상의 평가 결과다. 더 낮은 Latency에서 더 높은 Quality를 달성하는 방향이 목표다.
 
 Teacher보다 정확도가 조금 낮더라도 Latency와 비용이 크게 줄어들면 성공적인 Distillation일 수 있다.
@@ -2668,10 +2507,6 @@ viewof be_daily = Inputs.number([0, Infinity], {value: 1, step: 0.1, label: "일
   ]);
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 네 입력의 이름과 결과 숫자(125M, 125.0일)만 남고 입력 기본값은 남아 있지 않아, 위 $N_{\text{break-even}}=C_{\text{KD}}/(C_T-C_S)$ 수식으로 다시 구현했습니다. 기본값(학습 비용 \$1,000, Teacher \$10/1M tokens, Student \$2/1M tokens, 하루 1M tokens)은 두 결과 숫자를 재현하도록 역산해 임의로 정한 값이며, 같은 결과를 내는 다른 조합도 있으므로 원본의 기본값과 다를 수 있습니다.
-:::
 
 가상의 비용 모델이다. 모델 품질 차이, 유지보수, 데이터 생성, 재학습 비용은 별도로 고려해야 한다.
 
@@ -2713,10 +2548,6 @@ Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가�
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 네 개의 축 이름(Model size, Bytes per weight, Model evaluations, Memory traffic / overhead)과 각 축의 기법 이름으로 개념도를 다시 그렸습니다. 아래 설명처럼 막대 길이는 의미가 없어 모두 같은 길이로 그렸고, 원본 그림의 막대 길이와 배치는 남아 있지 않아 원본과 다를 수 있습니다.
-:::
 
 각 기법이 주로 최적화하는 자원을 나타낸 개념도다. 막대 길이는 실제 성능 개선 수치가 아니다.
 
@@ -2789,10 +2620,6 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
   return html`<div class="sim-card"><div class="sim-label">초기 실험 전략</div><p style="margin:0.3rem 0">${table[plan_goal]}</p><p style="margin:0.3rem 0">${resource}</p></div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 세 입력의 선택지와 한 가지 조합의 결과 문장("검증된 Reasoning 데이터로 … 비교한다.", "단일 GPU에서는 … 현실적이다.")만 남아 있어 선택지별 전략 문장을 고르는 Planner로 다시 구현했습니다. 기본 선택(전체 Logit 접근, Reasoning 및 Coding 능력 이전, 단일 GPU)은 남은 결과 문장에 맞춰 추정한 것이고, 다른 조합의 전략 문장은 이 Chapter 본문을 바탕으로 새로 쓴 것이라 원본과 다를 수 있습니다.
-:::
 
 ### 17.2 Hyperparameter 선택
 
@@ -2894,10 +2721,6 @@ Furlanello et al. · 2018
 - [openai/consistency_models (GitHub)](https://github.com/openai/consistency_models): Consistency Model의 원본 연구 구현
 - [tianweiy/DMD2 (GitHub)](https://github.com/tianweiy/DMD2): Distribution Matching Distillation 구현
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문의 Repository 카드는 제목과 링크가 모두 사라지고 설명 문구만 남아 있었습니다. 설명 문구와 18.2·18.3절의 논문으로 원래 Repository를 추정해 제목과 링크를 복원했습니다. 특히 huggingface/trl(GKD Trainer 등 Distillation trainer 포함)과 tianweiy/DMD2(DMD 논문 제1저자의 후속 논문 DMD2 공식 구현)는 추정의 확실성이 낮아 원본과 다를 수 있습니다.
-:::
-
 ## Part 19. 핵심 개념 이해도 테스트
 
 **Chapter 11 Quiz**
@@ -2914,9 +2737,6 @@ Furlanello et al. · 2018
 
 해설(1.2절): Soft label에서 정답이 아닌 클래스의 확률에도 클래스 사이의 관계 같은 정보가 담겨 있고, 이를 Dark Knowledge라고 부른다.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다. 또한 원문의 진행 표시("0 / 14 완료")로 보아 원래 퀴즈는 14문항이었지만 복사된 원문에는 첫 문항(Q1)만 남아 있어, 사라진 Q2\~Q14는 새로 만들지 않았습니다.
-:::
 :::
 
 ## Part 20. 실습 프로젝트 — Mini Distillation Lab

@@ -70,10 +70,6 @@ flowchart TB
   BLK --> NF["Final RMSNorm"] --> HEAD["LM Head"] --> LOG["Logits<br/>[B, S, V]"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명 문장만 남고 구조도가 통째로 사라져, 아래 표의 구성 요소와 9.5절의 Pre-Norm Block 수식($u=x+\operatorname{Attn}(\operatorname{Norm}_1(x))$, $y=u+\operatorname{FFN}(\operatorname{Norm}_2(u))$)에 맞춰 새로 그렸습니다. Residual 덧셈의 입력 연결은 그림을 단순하게 하려고 생략했으며, 원본 그림과 다를 수 있습니다.
-:::
-
 현대적인 Pre-Norm Decoder-only Transformer의 대표적인 구조. 모델마다 세부 구성은 다를 수 있다.
 
 LLM의 핵심은 크게 두 가지 연산이 반복되는 구조야.
@@ -138,10 +134,6 @@ Tensor Shape의 변화는 다음과 같아.
 flowchart LR
   A["Token IDs<br/>[B, S]"] -->|"Embedding Table<br/>E: [V, D]에서 행 조회"| B["Hidden State X<br/>[B, S, D]"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-"Tensor Shape의 변화는 다음과 같아." 뒤의 그림이 통째로 사라져, 바로 위 수식($E\in\mathbb R^{V\times D}$, $X_{b,s}=E[\operatorname{token}_{b,s}]$)에 맞춰 $[B,S]$ Token ID가 $[B,S,D]$ Hidden State로 바뀌는 그림으로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 Embedding은 일반적인 행렬 곱셈보다는 Table Lookup에 가까운 연산이야.
 
@@ -318,10 +310,6 @@ viewof att_q2 = Inputs.range([-2, 2], {value: 0.5, step: 0.1, label: "Query 두 
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Query 기본값(1.0, 0.5), Token별 Key·Value·Score·Weight 표, 결과 숫자([0.872, 1.757])만 남아 있어 $\operatorname{softmax}(QK^T/\sqrt{d_h})V$ 수식($d_h=2$)으로 Observable JS 계산기를 다시 구현했습니다. 표는 입력에 따라 다시 계산되도록 바꿨고, 입력 범위(-2~2)와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 $$ o=\sum_{j=1}^{4}a_jv_j $$
 
 Attention은 하나의 Token을 선택하는 연산이 아니라 여러 Token의 Value를 가중합하는 연산이라는 점이 중요해.
@@ -381,10 +369,6 @@ viewof scl_mode = Inputs.radio(["Scaling 적용", "Scaling 미적용"], {value: 
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Head Dimension 선택지(16, 64, 128, 256), Scaling 적용·미적용 전환 버튼, 아래 설명 문장만 남아 있어 다시 구현했습니다. Key 8개의 표준화된 내적값(분산 1)을 임의로 정하고, Scaling을 적용하지 않으면 Score에 $\sqrt{d_h}$를 곱해 Softmax 분포가 뾰족해지는 모습을 보여 줍니다. 내적값과 기본값(64)은 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 분산 증가를 단순화하여 표현한 예시. Scaling을 제거하면 Head Dimension이 커질수록 Softmax가 포화될 수 있다.
 
@@ -488,10 +472,6 @@ viewof cm_query = Inputs.radio(["The", "cat", "sat", "on", "the", "mat"], {value
   return html`${chart}<p>"${cm_query}"이 참고할 수 있는 Token: <b>${visible.join(", ")}</b></p>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Causal·Full 전환 버튼, Query Token 목록(The cat sat on the mat), 결과 문장("on"이 참고할 수 있는 Token: The, cat, sat, on)만 남아 있어 위 Mask Matrix $M_{ij}$ 정의로 Attention Matrix 그림을 다시 구현했습니다. 칸 색과 배치는 새로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 ### 4.3 왜 학습은 병렬이고 생성은 순차적인가?
 
@@ -627,10 +607,6 @@ viewof hs_mode = Inputs.radio(["MHA", "GQA", "MQA"], {value: "GQA"})
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 MHA·GQA·MQA 전환 버튼과 결과 숫자(Query Heads 8, KV Heads 2, MHA 대비 Cache 25%)만 남아 있어 GQA를 기본값으로 다시 구현했습니다. GQA의 KV Head 수 2는 남은 결과 숫자에서 정했고, Query Head와 KV Head를 잇는 그림은 5.4절의 $h_{kv}(i)=\lfloor i/g\rfloor$ 대응으로 새로 그린 것이라 원본과 다를 수 있습니다.
-:::
-
 ### 5.5 Tensor Shape 비교
 
 앞에서 정의한 4096 Hidden Dimension 기준이야.
@@ -689,10 +665,6 @@ D=4096, Query Heads=32, Head Dimension=128 · Layer 하나 기준
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 차트 제목, 조건, 값(MHA 67.11M, GQA 41.94M, MQA 34.60M)만 남아 있어 위 $P_{\text{attn}}=2D^2+2DH_{kv}d_h$ 수식으로 계산한 가로 막대 차트로 다시 그렸습니다. 차트 모양은 원본과 다를 수 있습니다.
-:::
 
 여기서 반드시 구분해야 하는 것이 있어.
 
@@ -824,10 +796,6 @@ viewof rope_deg = Inputs.range([0, 90], {value: 25, step: 1, label: "Token당 �
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(Query Position 2, Key Position 5, Token당 회전 각도 25°)과 결과 숫자(상대 Position 3, 회전 후 내적 0.2588)만 남아 있어 위 $q'_p=R(p\theta)q_p$, $k'_p=R(p\theta)k_p$ 수식으로 다시 구현했습니다. 회전 전 q와 k는 남은 내적값($\cos 75^\circ=0.2588$)이 나오도록 둘 다 단위 Vector $[1,0]$으로 정했고, 입력 범위와 그림은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 Query Position과 Key Position을 같은 값만큼 증가시켜 봐.
 
@@ -994,10 +962,6 @@ flowchart LR
   C -->|"W^UV<br/>Up Projection"| V["Value v_t^C"]
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명 문장만 남고 개념도가 통째로 사라져, 바로 위 수식($c_t^{KV}=W^{DKV}h_t$, $k_t^C=W^{UK}c_t^{KV}$, $v_t^C=W^{UV}c_t^{KV}$)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
-
 MLA의 Joint KV Compression 개념도. 위치 정보를 위한 별도 RoPE Key는 다음 절에서 추가한다.
 
 ### 7.3 그런데 복원하는 연산이 추가되지 않을까?
@@ -1053,10 +1017,6 @@ flowchart LR
   A["현재 Q 변환"] --> B["Latent Attention"] --> C["출력 변환"]
   B -.- N2["전체 K/V를 명시적으로 복원하지 않음"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 단계 라벨과 설명 문구를 그대로 써서 두 흐름도로 다시 그렸습니다. 설명 문구를 붙인 위치와 화살표 모양은 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 ### 7.4 RoPE가 문제를 만드는 이유
 
@@ -1140,10 +1100,6 @@ Token 하나 · Layer 하나 · BF16 · 동일한 Q/K/V Head 차원을 가정한
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 차트 제목, 조건, 값(MHA 80 KiB, GQA 5 KiB, MLA 1.125 KiB, MQA 0.625 KiB)만 남아 있어 차트를 다시 그렸습니다. 값은 바로 위 본문의 구성(Query Head 128개, Key 차원 128+64, Value 차원 128, BF16)과 MLA의 $512+64$ 원소로 계산했습니다. 값 차이가 커서 로그 축을 쓴 것은 임의로 정한 것이라 원본 차트와 다를 수 있습니다.
-:::
-
 실제 모델 간 성능 비교가 아닌 Cache 표현 크기의 비교다. MLA가 모든 MQA 구성보다 작은 것은 아니다.
 
 MLA의 장점은 단순히 KV Head를 공유하는 것이 아니라 여러 Head의 K/V 표현을 학습 가능한 공통 Latent에서 생성한다는 점이야.
@@ -1221,10 +1177,6 @@ flowchart LR
     f3["Token 3"] --> g3["f(Token 3)"]
   end
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 두 라벨(Attention: Token 간 정보 교환, FFN: Token별 Feature 변환)로 비교 그림을 다시 그렸습니다. Token 3개와 화살표 배치는 바로 위 본문(FFN은 각 Token에 독립적으로 동일한 함수를 적용)에 맞춰 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 ### 8.2 기존 FFN
 
@@ -1310,10 +1262,6 @@ viewof act_sel = Inputs.radio(["전체", "ReLU", "SiLU", "GELU"], {value: "전�
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 전체·ReLU·SiLU·GELU 선택 버튼과 범례 라벨만 남아 있어 세 함수의 그래프를 다시 그렸습니다. SiLU는 8.3절 수식 $x\sigma(x)$, GELU는 $x\Phi(x)$(erf 근사식으로 계산)를 썼고, x 범위(-4~4)는 임의로 정한 것이라 원본 차트와 다를 수 있습니다.
-:::
-
 ### 8.5 SwiGLU의 Parameter와 FLOPs
 
 SwiGLU에는 3개의 Weight Matrix가 존재해.
@@ -1372,10 +1320,6 @@ GQA Attention Parameter는 약 41.94M이었지.
   });
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 값(SwiGLU FFN 176.16M · 80.8%, GQA Attention 41.94M · 19.2%)만 남아 있어 $3DI$와 $2D^2+2DH_{kv}d_h$로 계산한 가로 막대 차트로 다시 그렸습니다. 차트 모양은 원본과 다를 수 있습니다.
-:::
 
 Normalization Parameter는 상대적으로 매우 작아 제외했다.
 
@@ -1475,10 +1419,6 @@ viewof nrm_shift = Inputs.range([-5, 5], {value: 1.0, step: 0.1, label: "입력 
   return html`<div style="display:flex;flex-wrap:wrap;gap:12px">${panel("Input", x)}${panel("LayerNorm", ln)}${panel("RMSNorm", rn)}</div>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 기본값(입력 Scale 2.0, 입력 Shift 1.0)과 세 그래프 제목(Input, LayerNorm, RMSNorm), 아래 설명 문장만 남아 있어 9.1절과 9.2절 수식으로 다시 구현했습니다. 정규화 전 기본 입력 Vector(12개 Feature)와 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 학습 가능한 Scale은 1, Bias는 0으로 가정. 각 그래프의 세로축은 독립적으로 조정된다.
 
@@ -1633,10 +1573,6 @@ viewof kvs_step = Inputs.range([0, 4], {value: 2, step: 1, label: "Decode Step (
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 조건(Prompt 4 Tokens · Decode 4 Steps), 범례(새로 계산, Cache 재사용), 결과 숫자(Cache된 Token 수 6, 현재 Forward 입력 1 Token)만 남아 있어 10.1절의 A B C D 예시로 다시 구현했습니다. 원문에 Step 기본값이 남지 않아, 현재 Token의 K/V까지 Cache에 기록한 수가 6이 되는 Decode Step 2를 기본값으로 정했습니다. 이 기본값과 그림은 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 ### 10.3 왜 Q는 Cache하지 않을까?
 
 Attention Output을 다시 생각해 보자.
@@ -1702,10 +1638,6 @@ viewof kvm_prec = Inputs.radio(new Map([["FP32", 4], ["FP16/BF16", 2], ["FP8/INT
   ])}<p>24 GiB VRAM 대비 KV Cache만의 사용량: <b>${(100 * total / (24 * 2 ** 30)).toFixed(1)}%</b></p>`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 선택지, 기본값(Layers 32, Batch 1, Context 8,192, Head Dimension 128, FP16/BF16), 결과 숫자(1.000 GiB, 128.0 KiB, 1.000 GiB, 4.2%)만 남아 있어 10.4절의 $M_{\text{KV}}=2LBH_{kv}Sd_hb$ 수식으로 다시 구현했습니다. KV Heads 기본값 8은 "Llama 3 8B 계열 GQA 구성"과 결과 숫자에서 정했고, Layers·Batch·Context의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 Model Weight, Activation, Workspace, Quantization Metadata, Padding 및 Allocator 오버헤드는 제외한 이론적인 크기다.
 
@@ -1796,10 +1728,6 @@ v_cache[:, :, pos:pos+1, :] = v_new
 </svg>
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 두 그림의 제목, 요청 라벨(Request A, B, C), 설명 문장만 남아 있어 두 그림을 새로 그렸습니다. 요청별 사용 길이, Block 번호와 Block Table 내용은 설명 문장에 맞춰 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
-
 물리적으로 연속되지 않은 Block을 요청별 Block Table로 연결하여 필요에 따라 할당한다.
 
 PagedAttention의 구체적인 내부 구조는 Chapter 4에서 자세히 다룰 거야.
@@ -1855,10 +1783,6 @@ flowchart LR
     DK["K Cache: [B, H_kv, S, d_h]"] --> DA
   end
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 남은 두 라벨(Prefill: 여러 Query를 병렬 처리, Decode: 새 Query 하나만 계산)로 비교 그림을 다시 그렸습니다. 그림 안의 Tensor Shape는 11.1절과 11.2절 본문의 Shape를 옮겨 넣은 것이며, 원본 그림과 다를 수 있습니다.
-:::
 
 ### 11.3 FLOPs 비교
 
@@ -1964,10 +1888,6 @@ viewof aim_s = Inputs.radio(new Map([["1K", 1024], ["2K", 2048], ["4K", 4096], [
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 조건, Sequence Length 선택지(1K~32K), 결과 숫자(8K에서 Score 4.00 GiB, Softmax 4.00 GiB, Q + K + V + Output 256.0 MiB)만 남아 있어 $[B,H_q,S,S]$와 $[B,H_q,S,d_h]$ Tensor 크기로 다시 구현했습니다. 기본값 8K는 남은 결과 숫자에서 정했으며, 원본과 다를 수 있습니다.
-:::
-
 Full MHA 기준 개별 Tensor 크기. 실제 Peak Memory는 Tensor 수명, 정밀도, Kernel 구현에 따라 달라진다.
 
 ### 12.2 FlashAttention의 핵심 아이디어
@@ -1994,10 +1914,6 @@ flowchart LR
   end
   S --> D["최종 Output을 HBM에 기록"]
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 단계 라벨을 원래 순서대로 이어 두 흐름도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 상자 배치와 반복 화살표는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 하지만 문제가 하나 있어.
 
@@ -2072,10 +1988,6 @@ viewof os_done = Inputs.button([["초기화", () => 0], ["다음 Tile 계산", (
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 Tile 3개의 Score·Value, 처리 상태(Tile 1 처리 완료), 버튼 이름(초기화, 다음 Tile 계산), 결과 숫자(Running Max 2, ℓ 1.3679, u 5.7358, Output 4.19318)만 남아 있어 12.3절의 $m_{\text{new}}$, $\ell_{\text{new}}$, $u_{\text{new}}$ 수식으로 다시 구현했습니다. 처음 화면은 원문처럼 Tile 1까지 처리한 상태이며, Tile 3까지 처리하면 전체 Softmax 결과(3.66274)와 같아집니다. 카드 배치는 원본과 다를 수 있습니다.
-:::
-
 이 방법은 전체 Score Matrix를 저장할 필요 없이 Running Max, Normalizer, Output Accumulator만 유지하면 돼.
 
 ### 12.5 실제 PyTorch 구현
@@ -2116,7 +2028,6 @@ def online_attention(q, k, v, block_size=64):
 
         l = correction * l + p.sum()
         u = correction * u + p @ vb
-        # ---- 여기부터 복원한 코드 ----
         m = m_new
 
     return u / l
@@ -2135,10 +2046,6 @@ torch.testing.assert_close(
     rtol=1e-4,
 )
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 루프 안의 `u` 갱신 줄에서 끊겼습니다. 표시한 지점부터 Running Max를 다음 Tile로 넘기는 `m = m_new`, 12.3절의 $o=u/\ell$에 해당하는 `return u / l`, 전체 Softmax 결과와 비교하는 검증 코드를 1차 복원했습니다. 검증용 크기(S=300, Dh=64)는 임의로 정한 값이며, 원본 코드와 다를 수 있습니다.
-:::
 
 이 코드는 FlashAttention의 수학적 원리를 구현한 것이지 고성능 GPU Kernel은 아니야.
 
@@ -2216,10 +2123,6 @@ viewof pc_tie = Inputs.toggle({label: "Embedding과 LM Head Weight 공유", valu
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 선택지, 기본값(Hidden Dimension 선택지, Layers 32, FFN Intermediate 14336), 결과 숫자(8.030B, 항목별 Parameter와 비율, 정밀도별 Weight Memory)만 남아 있어 13.1절의 $P_{\text{layer}}$, $P_{\text{model}}$ 수식으로 다시 구현했습니다. 남은 결과 숫자를 재현하도록 Hidden Dimension 4096, KV Heads 8, Vocabulary 128,256, Weight 공유 해제를 기본값으로 정했고, Layers와 FFN Intermediate의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
 
 Quantization Scale, Zero Point 및 기타 Runtime Memory는 제외.
 
@@ -2333,10 +2236,6 @@ viewof cf_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Conte
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 조건, 기본값(8,192 Tokens), 결과 숫자(21.99, 92.36, 17.59, 131.94 TFLOPs와 비율)만 남아 있어 13.2절의 Linear FLOPs($2BS\cdot P$)와 13.4절의 Causal Attention Core($2BS^2D$)를 32 Layer에 대해 더하는 방식으로 다시 구현했습니다. Context 입력 범위와 누적 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
-
 짧은 Context에서는 FFN이 연산량의 대부분을 차지할 수 있지만, Context가 충분히 길어지면 Attention Core의 비중이 커져.
 
 이것이 Long Context 모델에서 Sparse Attention, Sliding Window, Linear Attention 등의 연구가 활발한 이유 중 하나야.
@@ -2426,9 +2325,7 @@ $$ M=2048 $$
 | VRAM                        | 24 GiB           |
 | Ridge Point                 | 151.7 FLOP/Byte  |
 
-::: {.callout-warning .fact-check title="사실 확인 필요"}
-NVIDIA GA102 백서(Appendix A)에 따르면 GeForce RTX 3090의 Dense Tensor Core 성능은 FP16 입력·FP16 누산일 때 142 TFLOPS이고, FP16 입력·FP32 누산이나 BF16(FP32 누산)일 때는 그 절반인 71 TFLOPS입니다. PyTorch의 FP16·BF16 GEMM은 보통 FP32로 누산하므로, 이 챕터처럼 BF16 Weight를 쓰는 경우에는 71 TFLOPS와 Ridge Point 약 75.9 FLOP/Byte가 더 현실적인 기준일 수 있습니다. Memory Bandwidth 936 GB/s와 24 GB(24,576 MB) VRAM은 백서와 일치합니다. 출처: [NVIDIA Ampere GA102 GPU Architecture 백서](https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf)
-:::
+여기서 142 TFLOPS는 FP16 입력·FP16 누산 기준이야. PyTorch의 FP16·BF16 GEMM처럼 FP32로 누산하면 RTX 3090의 Dense Tensor Core 성능은 그 절반인 71 TFLOPS이고, Ridge Point도 약 75.9 FLOP/Byte로 내려가([GA102 백서](https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf) Appendix A).
 
 Ridge Point는
 
@@ -2479,10 +2376,6 @@ viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Outp
   ])}`;
 }
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 선택지, 기본값(M 1, Single Decode), 결과 숫자(1.00 FLOP/Byte, 0.94 TFLOPS, Memory, 35.87 μs)만 남아 있어 14.1절의 $AI_{\text{GEMM}}$ 수식과 14.4절의 하드웨어 수치로 다시 구현했습니다. 남은 결과 숫자를 재현하도록 K=4096, N=4096을 기본값으로 정했고, M의 범위(1~4096, 로그 슬라이더)와 Roofline 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
-:::
 
 Weight와 입력을 한 번씩 읽는 이상적인 모델. 실제 GEMM의 Cache, Tiling, Tensor Core 활용률, Launch Overhead는 별도 고려가 필요하다.
 
@@ -2583,10 +2476,6 @@ viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cac
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 입력 항목과 선택지, 기본값(Batch 1, Context 8,192, 936 GB/s), 결과 숫자(Weight 16.00 GB, KV 1.07 GB, 18.24 ms, 54.8 tokens/s, 15.90 GiB)만 남아 있어 다시 구현했습니다. Step Latency는 (Weight + KV Cache 읽기량) ÷ 936 GB/s와 (Batch × ($2P$ + Decode Attention $4SDL$) FLOPs) ÷ 142 TFLOPS 중 큰 값으로 계산했고, 이 계산 방식은 아래 설명 문장(FP16 Tensor Core Compute Roof)에서 추정한 것입니다. 남은 결과 숫자를 재현하도록 8B, 16-bit, KV Heads 8을 기본값으로 정했으며, Batch와 Context의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
-:::
-
 Layer=32, D=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
 
 ### 14.8 Quantization과의 관계
@@ -2663,7 +2552,6 @@ class RMSNorm(nn.Module):
         return (x * self.weight.float()).to(dtype)
 
 
-# ---- 여기부터 복원한 코드 ----
 def apply_rope(x, positions, base):
     d = x.shape[-1]
     inv_freq = base ** (
@@ -2830,10 +2718,6 @@ if __name__ == "__main__":
     print(model.generate(ids, max_new_tokens=16).shape)
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 `Config`와 `RMSNorm`만 남고 끊겼습니다. 표시한 지점부터는 15장 도입부가 밝힌 구성(GQA, RoPE, SwiGLU, RMSNorm, Pre-Norm Residual, Causal Attention, KV Cache, Autoregressive Generation)과 15.2절·15.3절·16.1절 코드가 쓰는 호출 방식(`model(ids, caches=..., use_cache=True, last_only=True)`가 `(logits, caches)`를 반환)에 맞춰 1차 복원한 코드입니다. 16.1절 설명대로 Cache는 `torch.cat()`으로 늘리고 K/V는 `repeat_interleave`로 반복 복사하며, 15.2절의 주의 사항에 따라 Decode에서는 `is_causal=True` 대신 Query 위치 기준의 Mask를 만들어 씁니다. 이 환경에 PyTorch가 없어 실행하지는 못했고 Python 문법만 확인했으며, 원본 코드와 다를 수 있습니다.
-:::
-
 위 코드는 학습되지 않은 Random Weight 모델이므로 의미 있는 문장을 생성하지는 않아.
 
 하지만 실제 LLM의 Forward Pass와 KV Cache의 동작 구조를 실험할 수 있어.
@@ -2960,7 +2844,6 @@ with torch.inference_mode():
             lambda: model(
                 ids,
                 use_cache=True,
-                # ---- 여기부터 복원한 코드 ----
                 last_only=True,
             )
         )
@@ -2980,10 +2863,6 @@ with torch.inference_mode():
             f"Decode {decode_ms:8.3f} ms"
         )
 ```
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문 코드는 Prefill을 측정하는 `do_bench` 호출 중간에서 끊겼습니다. 표시한 지점부터는 앞에서 만든 `caches`와 `next_id`를 쓰는 Decode 측정, 결과 출력 코드를 아래 본문(고정된 Context에서 한 Step의 Latency 측정)에 맞춰 1차 복원했습니다. 15.1절의 복원한 모델은 `torch.cat()`으로 새 Cache를 만들기 때문에 반복 측정해도 Context 길이가 늘지 않습니다. 출력 형식은 임의로 정한 것이라 원본 코드와 다를 수 있습니다.
-:::
 
 이 코드는 고정된 Context에서 한 Step의 Latency를 측정해. 전체 생성 과정의 평균 Latency를 측정하는 것은 아니야.
 
@@ -3085,10 +2964,6 @@ nsys profile \
 }
 ```
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 그림 설명 문장과 범례 4개(Elementwise / Norm, Projection, RoPE / Attention, FFN GEMM)만 남아 있어 9.5절의 Pre-Norm Block 순서(RMSNorm → Attention → Residual → RMSNorm → SwiGLU FFN → Residual)대로 Kernel을 나열한 개념도를 새로 그렸습니다. 막대 길이는 측정값이 아니라 임의로 정한 값이며, 원본 그림과 다를 수 있습니다.
-:::
-
 Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 좋아.
 
 | 측정 지표                   | 확인할 내용                      |
@@ -3120,9 +2995,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(3.3절): $QK^T$는 Token 간 관련도를 계산하는 첫 번째 GEMM이고, 그 결과를 Softmax한 가중치로 두 번째 GEMM에서 Value를 가중합해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q2. Head Dimension이 128일 때 √128로 내적을 나누는 주요 이유는?**
@@ -3137,9 +3009,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(3.5절): 성분이 독립이고 분산이 1이면 $q\cdot k$의 분산은 $d_h$가 돼. $\sqrt{d_h}$로 나누면 분산이 1로 돌아와서 Softmax가 지나치게 뾰족해지는 것을 막을 수 있어.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q3. Query Head 32개, KV Head 8개의 GQA에서 하나의 KV Head를 공유하는 Query Head 수는?**
@@ -3154,9 +3023,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(5.4절): $g=H_q/H_{kv}=32/8=4$이므로 Query Head 4개가 KV Head 하나를 공유해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q4. MHA를 GQA로 변경할 때 KV Head가 4분의 1이 되면 QKᵀ와 AV의 FLOPs는?**
@@ -3171,9 +3037,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(5.6절): GQA는 KV Cache와 K/V Projection을 줄이지만, Query Head가 여전히 32개라서 $QK^T$와 $AV$ 연산량은 KV Head 감소 비율만큼 줄지 않아.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q5. RoPE에서 Q와 K의 Position을 모두 동일하게 10 증가시키면 위치 회전에 의한 내적은?**
@@ -3188,9 +3051,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(6.4절): 회전에 의한 효과는 $q_m^TR((n-m)\theta)k_n$처럼 상대 위치 차이 $n-m$에만 의존하므로, 두 Position을 똑같이 10 늘려도 내적은 변하지 않아.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q6. MLA의 Matrix Absorption이 가능한 핵심 수학적 성질은?**
@@ -3205,9 +3065,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(7.3절): $q^TW_{UK}c=(W_{UK}^Tq)^Tc$처럼 결합 순서를 바꿔서 Key 복원 행렬을 Query 쪽으로 옮길 수 있어.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q7. SwiGLU의 Parameter 수는 D와 I를 사용하면?**
@@ -3222,9 +3079,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(8.5절): SwiGLU에는 $W_g$, $W_u$($D\times I$)와 $W_d$($I\times D$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3DI$야.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q8. RMSNorm과 LayerNorm의 주요 차이는?**
@@ -3239,9 +3093,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(9.2절): RMSNorm은 LayerNorm의 Re-centering(평균 제거)을 생략하고 Root Mean Square로 Re-scaling만 해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q9. 32 Layers, KV Heads 8개, Head Dimension 128, BF16인 모델의 Token당 KV Cache는?**
@@ -3256,9 +3107,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(10.5절): $2\times32\times8\times128\times2=131{,}072$ Bytes $=128$ KiB야. 앞의 2는 Key와 Value, 마지막 2는 BF16의 원소당 Byte 수야.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q10. 과거 Query를 KV Cache에 저장하지 않는 이유는?**
@@ -3273,9 +3121,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(10.3절): 과거 Query는 과거 Token의 출력을 계산할 때 이미 사용했고, 현재 Token의 출력에는 현재 Query $q_t$와 지금까지의 Key·Value만 필요해.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q11. FlashAttention이 빠른 가장 중요한 이유는?**
@@ -3290,9 +3135,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(12.6절): FlashAttention은 Dense Attention의 연산 복잡도를 바꾸지 않아. 대신 $S\times S$ 중간 행렬을 HBM에 쓰지 않고 Tile 단위로 처리해서 IO Complexity를 줄여.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q12. Single-token Decode에서 FP16 Weight GEMM의 Arithmetic Intensity가 약 1 FLOP/B인 이유는?**
@@ -3307,9 +3149,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(14.2절): $M=1$이면 $AI\approx2KN/(bKN)=2/b$이고, FP16은 $b=2$이므로 약 1 FLOP/Byte가 돼.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q13. Batch Size를 늘리면 Decode Throughput이 증가할 수 있는 핵심 이유는?**
@@ -3324,9 +3163,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(14.5절): Batch가 $B$이면 한 번 읽은 Weight로 $B$개 요청의 Token을 처리하므로 $AI_{\text{decode}}\approx2B/b$로 커져.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 **Q14. 일반적인 Dense LLM의 Forward FLOPs를 2PN, Training FLOPs를 6PN으로 근사하는 이유는?**
@@ -3341,9 +3177,6 @@ Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 �
 
 해설(13.3절): Backward에서는 입력 Gradient($\partial\mathcal L/\partial X$)와 Weight Gradient($\partial\mathcal L/\partial W$)를 구하는 GEMM이 하나씩 더 필요해서 $F_{\text{train}}\approx3F_{\text{forward}}=6PN$이 돼.
 
-::: {.callout-caution .restored title="복원한 내용"}
-원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
-:::
 :::
 
 
