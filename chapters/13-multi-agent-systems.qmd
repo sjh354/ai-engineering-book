@@ -5,8 +5,6 @@ execute:
 
 # Chapter 13. AI Swarm & Multi-Agent Systems
 
-**AI Engineer 학습 과정 — 마지막 챕터**
-
 Chapter 1\~12에서는 AI 모델 자체를 어떻게 구현하고, 효율적으로 연산하고, 분산 학습하고, 서빙하고, 지식을 전달하고, 전문화하는지를 공부했다.
 
 이번 챕터에서는 관점을 한 단계 더 확장한다.
@@ -1885,7 +1883,7 @@ manager = Agent(
 
 프레임워크가 다르면 동일한 Agent 구성에서도 실행 방식, 지연 시간, Token 사용량, 정확도가 달라질 수 있다. 이를 비교하는 연구도 진행되고 있다.
 
-내가 학습 순서를 설계한다면 다음과 같이 진행할 것이다.
+프레임워크는 다음 순서로 공부하는 것이 좋다.
 
 **순수 Python Runtime → OpenAI Agents SDK → LangGraph → AutoGen**
 
@@ -2694,30 +2692,7 @@ flowchart TB
 
 **동일한 비용과 연산량에서 더 높은 작업 성공률을 달성할 수 있도록 Context, 모델, 도구, 실행 순서, 검증 방법을 설계하는 것이 Multi-Agent Engineering의 본질이다.**
 
-## AI Engineer 전체 학습 과정 완료
-
-전체 커리큘럼 진행률: **13 / 13**
-
-- **Hardware & Kernel Engineering**
-  - 01\. GPU Architecture & Roofline
-  - 02\. CUDA & Triton
-- **Model Architecture & Serving**
-  - 03\. Transformer & LLM
-  - 04\. Model Serving Engine
-- **Distributed AI Systems**
-  - 05\. Distributed Communication & NCCL
-  - 06\. DP, FSDP & ZeRO
-  - 07\. Tensor Parallelism
-  - 08\. Pipeline Parallelism
-  - 09\. MoE & Expert Parallelism
-  - 10\. 3D & Multi-dimensional Parallelism
-- **Model Optimization**
-  - 11\. Knowledge Distillation
-  - 12\. Model Specialization
-- **Agent Engineering**
-  - 13\. AI Swarm & Multi-Agent Systems
-
-13개 챕터의 학습 자료를 모두 다뤘다는 의미이며 실제 숙달 여부는 별도의 실습과 검증이 필요하다.
+## 전체 과정 정리
 
 ### 지금까지 배운 기술이 하나의 시스템에서 만나는 과정
 
@@ -2789,9 +2764,9 @@ flowchart TB
 
 이러한 계층 간 연결을 이해하는 것이 AI Systems Engineer에게 중요한 역량이다.
 
-## 전체 과정 이후 추천 실습 프로젝트
+## 종합 실습 프로젝트
 
-13개 챕터를 모두 공부한 지금부터는 개념을 계속 추가하기보다는 직접 구현하고 측정하는 단계로 넘어가는 것을 추천한다.
+아래 프로젝트는 각 챕터의 개념을 직접 구현하고 측정하는 종합 실습이다.
 
 - 01 **gpu-roofline-lab** (Chapter 1–2)  
   CUDA, Triton, Tensor Core, Nsight, Roofline
@@ -2808,10 +2783,4 @@ flowchart TB
 
 특히 AI 연구와 실제 서비스 개발을 함께 목표로 한다면, 위 프로젝트들을 단순한 구현 Clone으로 끝내지 않고 Benchmark, Ablation Study, 기술 보고서까지 포함하는 것이 좋다.
 
-분산 학습 프로젝트는 단일 RTX 3090만으로 실제 다중 GPU 통신 성능을 검증할 수 없으므로 해당 단계에서는 추가 GPU 환경이 필요하다.
-
-### 다음 학습 선택
-
-- **전체 과정 종합 복습**: 13개 챕터의 이해도를 검증하고 부족한 개념을 찾아내는 소크라테스식 학습.
-- **실습 프로젝트 통합 로드맵**: 6개의 프로젝트를 실제 GitHub 포트폴리오로 만들기 위한 구현 순서와 코딩 Agent용 작업 지시서.
-- **AI Systems Engineer 기술 면접**: GPU부터 분산 학습, 모델 최적화, Agent 시스템까지 실제 기술 면접 형태로 연습.
+분산 학습 프로젝트는 단일 GPU만으로 실제 다중 GPU 통신 성능을 검증할 수 없으므로 해당 단계에서는 추가 GPU 환경이 필요하다.

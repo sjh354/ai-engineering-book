@@ -2205,9 +2205,7 @@ viewof ms_min = Inputs.range([70, 100], {value: 95, step: 1, label: "최소 일�
 | 최신 사실을 지속적으로 반영해야 함        | RAG                                       |
 | 하나의 모델에 여러 능력이 필요함         | Multi-task Learning, Replay, Distillation |
 
-내가 실제로 LLM 전문화 프로젝트를 진행한다면 처음부터 EWC, PCGrad, TIES 등을 전부 적용하지는 않을 것이다.
-
-다음 순서로 실험하는 것이 합리적이다.
+실제 LLM 전문화 프로젝트에서 처음부터 EWC, PCGrad, TIES 등을 전부 적용할 필요는 없다. 다음 순서로 실험하는 것이 합리적이다.
 
 - 01 **Base Model Evaluation**  
   기존 능력과 전문 분야 성능 측정
@@ -2606,32 +2604,8 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 
 서로 완전히 다른 기술처럼 보이지만 모두 Stability-Plasticity Dilemma를 해결하기 위한 서로 다른 접근 방식이다.
 
-### AI Engineer 학습 과정 진행 현황
-
-**12 / 13** · 92.3% 진도
-
-- Chapter 1. GPU Architecture & Roofline
-- Chapter 2. CUDA & Triton
-- Chapter 3. Transformer & LLM
-- Chapter 4. Model Serving Engine
-- Chapter 5. Distributed Communication & NCCL
-- Chapter 6. DP, FSDP & ZeRO
-- Chapter 7. Tensor Parallelism
-- Chapter 8. Pipeline Parallelism
-- Chapter 9. MoE & Expert Parallelism
-- Chapter 10. 3D & Multi-dimensional Parallelism
-- Chapter 11. Knowledge Distillation
-- Chapter 12. Model Specialization
-- Chapter 13. AI Swarm & Multi-Agent Systems
-
-챕터 학습 진행 기준이며 실제 개념 숙달 여부는 실습과 이해도 검증을 통해 확인해야 한다.
-
-### 다음 학습
-
-**Chapter 13. AI Swarm & Multi-Agent Systems**
+### 다음 챕터
 
 지금까지는 하나의 AI 모델을 효율적으로 학습시키고, 분산하고, 서빙하고, 전문화하는 방법을 공부했다.
 
 마지막 챕터에서는 여러 AI 모델과 Agent를 하나의 시스템으로 결합하여 복잡한 문제를 해결하는 방법을 공부한다.
-
-Agent Orchestration · Supervisor · Hierarchical Agents · Blackboard Architecture · Shared Memory · Task Routing · Tool Calling · Agent Communication · Parallel Execution · Consensus · Multi-Agent Reinforcement Learning · Context Engineering · 비용 및 지연 최적화

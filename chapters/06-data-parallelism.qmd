@@ -2750,7 +2750,7 @@ flowchart TB
 
 ### 39. RTX 3090 24GB 환경을 기준으로 생각해 보기
 
-이전에 이미지 생성 모델 실험에 사용했던 RTX 3090 24GB 환경을 기준으로 연결해 보자.
+지금까지의 계산을 RTX 3090 24GB 환경에 적용해 보자.
 
 7B Dense 모델을 전통적인 Mixed Precision Adam으로 Full Fine-tuning한다고 가정한다.
 
@@ -3137,10 +3137,4 @@ Chapter 6에서는 각 GPU가 전체 Layer를 계산하되 Parameter의 저장 �
 
 그렇다면 Linear Layer 자체가 너무 커서 일시적으로 복원하는 것조차 어렵거나, 하나의 GPU가 수행하는 GEMM 연산량을 직접 줄이고 싶다면 어떻게 해야 할까?
 
-여기에서 Tensor Parallelism이 등장한다.
-
-**AI Engineer 학습 과정 · Chapter 7**
-
-**Tensor Parallelism**
-
-Column Parallel Linear, Row Parallel Linear, Attention Head Sharding, GQA, MLP Sharding, Megatron-LM, Sequence Parallelism, Forward/Backward Collective, TP와 FSDP 결합을 공부한다.
+여기에서 Tensor Parallelism이 등장한다. Chapter 7에서는 Column Parallel Linear, Row Parallel Linear, Attention Head Sharding, GQA, MLP Sharding, Megatron-LM, Sequence Parallelism, Forward/Backward Collective, TP와 FSDP 결합을 공부한다.

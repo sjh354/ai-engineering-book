@@ -2667,27 +2667,3 @@ MoE는 Parameter Capacity를 늘리면서 Token당 연산량을 제어한다. �
 이제 DP, TP, PP, EP가 각각 무엇을 분할하는지 모두 공부했다.
 
 다음 챕터에서는 이 기술들을 개별적으로 이해하는 수준을 넘어, 실제 GPU Cluster에서 어떤 Parallelism 조합을 선택해야 하는지 종합적으로 설계한다.
-
-## 다음 학습 과정
-
-AI Engineer 학습 과정
-
-**9 / 13 Chapters** · 69.2%
-
-- 1\. GPU Architecture & Roofline
-- 2\. CUDA & Triton
-- 3\. Transformer & LLM
-- 4\. Model Serving Engine
-- 5\. Distributed Communication & NCCL
-- 6\. DDP, FSDP & ZeRO
-- 7\. Tensor Parallelism
-- 8\. Pipeline Parallelism
-- 9\. MoE & Expert Parallelism
-- 10\. Multi-dimensional Parallelism
-- 11\. Knowledge Distillation
-- 12\. Model Specialization
-- 13\. AI Swarm & Multi-Agent
-
-**Chapter 10. 3D·다차원 Parallelism 설계**
-
-DP × TP × PP × EP, Sequence Parallelism, Context Parallelism, DeviceMesh, Process Group, GPU Topology-aware Placement, Memory Budget, Communication Cost Model, MFU, 대규모 LLM 학습 및 Serving Cluster 설계.

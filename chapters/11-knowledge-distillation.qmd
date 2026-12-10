@@ -9,12 +9,6 @@ execute:
 
 # Chapter 11. Knowledge Distillation
 
-AI Engineer 학습 과정
-
-**11 / 13 Chapters**
-
-GPU → Kernel → Transformer → Serving → Distributed Training → Knowledge Distillation
-
 Chapter 1\~10에서는 주어진 AI 모델을 어떻게 효율적으로 실행하고, 여러 GPU에 분산하고, 학습 및 추론 성능을 최적화하는지 공부했다.
 
 이번 장부터는 관점이 달라진다.
@@ -1307,7 +1301,7 @@ $$ \boxed{ \mathcal L= \mathcal L_{\text{new task}} +\lambda D_{KL}(p_{\text{old
 
 ## Part 11. Diffusion Step Distillation
 
-이전에 다뤘던 FLUX.2 Klein 4B의 4-step 추론과 직접적으로 연결되는 부분이다.
+FLUX.2 Klein 4B처럼 4-step 정도로 이미지를 생성하는 모델을 이해하는 데 필요한 내용이다.
 
 LLM의 Knowledge Distillation이 주로 모델 크기나 Token당 연산량을 줄이는 데 사용된다면, Diffusion에서는 **동일한 모델 크기를 유지하면서 반복 실행 횟수를 줄이는 것**도 중요한 목표다.
 
@@ -2790,7 +2784,7 @@ mini-distillation-lab/
 
 ### 20.2 RTX 3090 24GB 기준 초기 실험
 
-이전에 사용했던 RTX 3090 환경을 기준으로 한다면 처음부터 70B Teacher를 사용하기보다는 다음 정도의 구성이 적절하다.
+RTX 3090 한 장을 기준으로 한다면 처음부터 70B Teacher를 사용하기보다는 다음 정도의 구성이 적절하다.
 
 | 항목              | 초기 실험 구성                          |
 | --------------- | --------------------------------- |
@@ -2868,7 +2862,7 @@ On-policy KD는 Rollout 비용이 추가되므로 단순히 Optimizer step 수�
 - [ ] General / Domain 성능 분리 평가
 - [ ] Quality–Latency Pareto Frontier 작성
 
-이번 장의 코드는 알고리즘 설명과 실험 시작을 위해 작성했으며 실제 NVIDIA GPU에서 학습을 실행하여 검증하지는 않았다. 메모리, FLOPs, Speedup 계산도 명시된 가정에 기반한 근사치다. 실제 FLUX.2 Klein의 Distillation 레시피를 재현한 것이 아니라 일반적인 Diffusion 및 Flow Step Distillation 원리를 설명했다는 점도 구분해야 한다.
+이번 장의 코드는 알고리즘을 설명하기 위한 예제이고, 메모리, FLOPs, Speedup 계산은 명시된 가정에 기반한 근사치다. Diffusion Step Distillation 부분은 특정 모델의 학습 레시피가 아니라 일반적인 Diffusion 및 Flow Step Distillation 원리를 설명한 것이다.
 
 ## Part 21. Chapter 11 최종 정리
 
@@ -2900,9 +2894,3 @@ Knowledge Distillation의 본질은 Teacher가 가진 능력을 Student가 표�
 그리고 다음 장에서는 지금까지 배운 Distillation을 활용하여 다음 문제를 해결한다.
 
 **모델을 특정 분야에 특화시키면서 기존의 일반적인 능력은 어떻게 유지할 수 있을까?**
-
-AI Engineer 학습 과정 · 다음 단계
-
-**Chapter 12. Model Specialization & Catastrophic Forgetting**
-
-Continual Learning, Gradient Interference, LoRA, QLoRA, Replay, EWC, KL Regularization, Model Merging, Task Arithmetic, TIES, DARE, Gradient Surgery, Adapter Routing, Domain Adaptation 및 일반 능력 보존 전략을 다룬다.

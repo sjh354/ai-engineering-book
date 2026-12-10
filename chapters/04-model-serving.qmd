@@ -1020,7 +1020,7 @@ System Prompt를 모든 요청이 공유하고, Document A를 사용하는 두 �
 
 ### 6.5 Prefix Caching이 특히 유용한 서비스
 
-네가 관심 있는 코딩 에이전트나 Multi-Agent System에서도 이 기술은 중요하다.
+코딩 에이전트나 Multi-Agent System에서도 이 기술은 중요하다.
 
 예를 들어 코딩 에이전트의 Context는 다음처럼 구성될 수 있다.
 
@@ -2415,11 +2415,3 @@ PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에
 Chapter 4까지는 주로 단일 GPU 또는 하나의 논리적인 GPU Pool에서 추론을 효율적으로 수행하는 방법을 공부했다.
 
 Chapter 5부터는 여러 GPU가 어떻게 데이터를 교환하고 하나의 모델을 공동으로 실행하는지 공부한다. 이것이 이후 Tensor Parallelism, Pipeline Parallelism, Expert Parallelism, 3D Parallelism을 이해하는 기반이 된다.
-
-**AI Engineer 학습 과정 · Chapter 5**
-
-### Distributed Computing & NCCL
-
-GPU 간 통신과 분산 학습·추론의 내부 원리
-
-PCIe / NVLink / NVSwitch · InfiniBand / RDMA · All-Reduce · All-Gather · Reduce-Scatter · All-to-All · Ring / Tree Algorithm · Communication Overlap · NCCL · PyTorch Distributed
