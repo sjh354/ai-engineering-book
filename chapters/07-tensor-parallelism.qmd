@@ -164,7 +164,7 @@ viewof gemm_axis = Inputs.radio(["M 분할", "N 분할", "K 분할"], {value: "N
 }
 ```
 
-TP에서 가장 중요한 것은 N-axis와 K-axis 분할이다.
+TP는 주로 N-axis와 K-axis 분할을 사용한다.
 
 이 두 방식을 적절히 조합하면 GPU 사이의 불필요한 통신을 제거할 수 있다.
 
@@ -206,7 +206,7 @@ flowchart LR
   Y1 -.-> Y
 ```
 
-중요한 점은 **Forward 과정에서 각 GPU가 서로 통신하지 않고 연산할 수 있다는 것**이다.
+**Forward 과정에서 각 GPU는 서로 통신하지 않고 연산할 수 있다.**
 
 출력 전체가 필요하다면 All-Gather를 수행하면 된다. 하지만 다음 레이어도 분할된 출력을 그대로 사용할 수 있다면 통신 자체가 필요 없다.
 
@@ -474,7 +474,7 @@ $$ A_h=\operatorname{softmax} \left(\frac{Q_hK_h^\top}{\sqrt{d_h}}\right)V_h $$
 
 $$ Y=\operatorname{Concat}(A_1,\ldots,A_n)W_O $$
 
-여기서 중요한 사실은 서로 다른 Attention Head의 연산이 독립적이라는 것이다.
+서로 다른 Attention Head의 연산은 서로 독립적이다.
 
 따라서 Head를 여러 GPU에 나누어도 Attention 계산 도중에 통신할 필요가 없다.
 
@@ -1031,7 +1031,7 @@ viewof mem_bytes = Inputs.radio(new Map([
 
 Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등은 제외했다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
 
-이 계산에서 특히 중요한 것은 TP와 FSDP를 함께 적용하면 지속적인 모델 상태 메모리가 이상적으로 두 병렬화 차원의 곱에 반비례한다는 것이다.
+TP와 FSDP를 함께 적용하면 지속적인 모델 상태 메모리는 이상적으로 두 병렬화 차원의 곱에 반비례한다.
 
 $$ M_{\text{state,local}} \approx\frac{P\cdot b_{\text{state}}}{p_{\text{TP}}p_{\text{DP}}} $$
 
@@ -1139,7 +1139,7 @@ $$ T_{\text{comm}} \approx n\alpha+\frac{V}{BW_{\text{link}}} $$
 - $V$: 전송량
 - $BW_{\text{link}}$: 유효 GPU 간 Bandwidth
 
-통신과 연산이 완벽히 겹친다면 이상적인 하한은
+통신과 연산이 완전히 겹친다면 이상적인 하한은
 
 $$ T_{\text{TP}}\gtrsim \max(T_{\text{compute}},T_{\text{comm}}) $$
 
@@ -1167,7 +1167,7 @@ $$ \boxed{ I_{\text{network}} =\frac{3I}{(p-1)b} } $$
 
 여기서 $I$는 MLP Intermediate Dimension이다.
 
-이 수식에서 중요한 사실은 두 가지다.
+이 수식에서 두 가지를 알 수 있다.
 
 첫째, 모델의 Intermediate Dimension이 클수록 통신량 대비 수행할 수 있는 연산이 많아진다.
 
@@ -1407,7 +1407,7 @@ $$ W_{\text{local}}\in\mathbb R^{4096\times2048} $$
 
 $$ [4096,2048] \xrightarrow{\text{FSDP All-Gather}} [8192,2048] $$
 
-여기서 중요한 것은 원본 전체 Weight인 `[8192,8192]`까지 복원하지 않는다는 것이다.
+이때 원본 전체 Weight인 `[8192,8192]`까지는 복원하지 않는다.
 
 TP Shard만 복원한다.
 
@@ -2104,7 +2104,7 @@ work.wait()
 
 실제 구현에서는 CUDA Stream 의존성, NCCL Stream, Tensor Lifetime, Buffer 재사용을 관리해야 한다.
 
-`async_op=True`만 사용한다고 무조건 완벽한 Overlap이 발생하는 것은 아니다.
+`async_op=True`만 사용한다고 무조건 완전한 Overlap이 발생하는 것은 아니다.
 
 NCCL Kernel 역시 GPU의 SM, 메모리 Bandwidth 등을 사용할 수 있으므로 GEMM과 자원 경쟁이 발생할 수 있다.
 
@@ -2606,7 +2606,7 @@ MHA, MQA, GQA의 구조와 KV Head 공유 방식을 이해할 수 있다.
 
 ## 29. Chapter 7 핵심 정리
 
-이번 장에서 반드시 기억해야 하는 수식은 다음과 같다.
+이번 장의 핵심 수식은 다음과 같다.
 
 **① Column Parallel**
 

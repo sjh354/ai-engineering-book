@@ -835,7 +835,7 @@ $$ i=0,\ldots,\frac{d_h}{2}-1 $$
 
 RoPE Base를 크게 설정하거나 Position Interpolation, YaRN 같은 기법을 사용하는 이유도 긴 Context에서 이러한 위치 표현을 적절하게 조정하기 위해서다.
 
-단순히 Base만 증가시킨다고 학습하지 않은 긴 Context를 완벽하게 처리할 수 있는 것은 아니다.
+단순히 Base만 증가시킨다고 학습하지 않은 긴 Context를 제대로 처리할 수 있는 것은 아니다.
 
 ### 6.6 PyTorch 구현
 
@@ -2057,9 +2057,7 @@ $$ O\left(\frac{S^2d^2}{M}\right) $$
 
 으로 분석한다.
 
-핵심은 FLOPs만 줄이는 것이 아니라 IO Complexity를 개선한다는 것이다.
-
-Chapter 1의 Roofline Model에서 보면 동일한 유효 연산량을 더 적은 메모리 이동으로 처리하므로 Arithmetic Intensity가 증가하고, Chapter 2의 Tiling과 Fusion으로 실행 효율을 높이는 것이다.
+FlashAttention은 FLOPs가 아니라 IO Complexity를 줄인다. Chapter 1의 Roofline Model에서 보면 동일한 유효 연산량을 더 적은 메모리 이동으로 처리하므로 Arithmetic Intensity가 증가하고, Chapter 2의 Tiling과 Fusion으로 실행 효율을 높이는 것이다.
 
 ## 13. LLM 전체 FLOPs와 메모리 분석
 

@@ -81,7 +81,7 @@ Serving Engine의 개념적 아키텍처. 실제 프레임워크에서는 Schedu
 | Sampler          | Logits에서 다음 토큰 선택   |
 | Detokenizer      | 생성된 토큰을 문자열로 변환     |
 
-여기서 가장 중요한 사실은 **Serving Engine이 반드시 모델 자체를 더 빠르게 만드는 것은 아니라는 것**이다.
+**Serving Engine은 모델 자체를 더 빠르게 만들지 않는다.**
 
 동일한 모델, 동일한 가중치, 동일한 GPU에서도 메모리 낭비를 줄이고 연산을 묶어서 실행하며 스케줄링을 개선하면 훨씬 많은 요청을 처리할 수 있다.
 
@@ -315,7 +315,7 @@ viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]
 
 312 TFLOPS, 고정된 GQA 구조, BF16 KV Cache를 가정한 이상적 모델이다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
 
-여기서 중요한 관찰은 Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요청의 KV Cache를 읽는 비용은 계속 증가한다는 것이다.
+Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요청의 KV Cache를 읽는 비용은 계속 증가한다.
 
 따라서 Batch Size를 무한히 늘린다고 Throughput이 무한히 증가하지는 않는다.
 
@@ -422,7 +422,7 @@ KV Cache를 고정된 크기의 Block으로 분할하고, Logical Block과 Physi
 
 Request A의 논리적으로 연속된 KV Cache가 실제 GPU에서는 3번, 0번, 5번 블록에 분산되어 있다.
 
-이때 중요한 것은 GPU 하드웨어의 페이지 테이블을 직접 사용하는 것이 아니라, Serving Engine이 자체적인 Block Table을 유지한다는 점이다.
+이때 Serving Engine은 GPU 하드웨어의 페이지 테이블을 쓰지 않고 자체적인 Block Table을 유지한다.
 
 Block Size를 $S$라고 하면 토큰 $t$의 저장 위치는 다음과 같다.
 
@@ -820,7 +820,7 @@ $$ K_{\leq j}:[jC,d_h] $$
 
 Chunk 내부에서도 causal mask를 적용한다.
 
-중요한 점은 Chunking이 전체 Attention의 이론적인 FLOPs를 크게 줄이는 기술은 아니라는 것이다.
+Chunking은 전체 Attention의 이론적인 FLOPs를 크게 줄이지 않는다.
 
 전체 causal attention pair 수는 여전히:
 
@@ -2300,13 +2300,9 @@ Feature 기반 Speculative Decoding을 이해하기 위한 논문.
 :::
 :::::
 
-가장 중요한 것은 각 기술이 독립적으로 존재하지 않는다는 점이다.
+이 기술들은 서로 맞물려 효과를 낸다. PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에 포함할 수 있다. Continuous Batching으로 Batch Size가 커지면 가중치 재사용률이 증가한다. Chunked Prefill은 그 과정에서 Decode Latency를 보호한다. Prefix Caching은 불필요한 Prefill을 제거하고, CUDA Graph는 반복 실행 비용을 줄인다.
 
-PagedAttention으로 메모리 낭비를 줄이면 더 많은 요청을 Batch에 포함할 수 있다. Continuous Batching으로 Batch Size가 커지면 가중치 재사용률이 증가한다. Chunked Prefill은 그 과정에서 Decode Latency를 보호한다. Prefix Caching은 불필요한 Prefill을 제거하고, CUDA Graph는 반복 실행 비용을 줄인다.
-
-결국 Serving Engine의 역할은 **제한된 GPU 자원으로 최대한 많은 유효 작업을 수행하면서 사용자가 요구하는 응답 속도를 만족시키는 것**이다.
-
-이번 챕터의 수치와 그래프는 원리를 설명하기 위해 설정한 가상의 7B 모델 및 이상적인 하드웨어 성능을 기준으로 했다. 실제 GPU 벤치마크를 수행한 것은 아니며, 구현 코드도 핵심 알고리즘을 이해하기 위한 교육용 코드다.
+이번 챕터의 수치와 그래프는 가상의 7B 모델과 이상적인 하드웨어 성능을 기준으로 계산한 값이고, 구현 코드는 핵심 알고리즘을 설명하기 위한 교육용 코드다.
 
 ### 이해도 확인
 

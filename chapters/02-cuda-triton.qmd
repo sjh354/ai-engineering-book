@@ -202,7 +202,7 @@ flowchart TB
   PTX -.-> EXE
 ```
 
-핵심은 GPU 코드가 일반적으로 PTX라는 중간 표현을 거쳐 실제 GPU 명령어로 변환된다는 것이다.
+GPU 코드는 일반적으로 PTX라는 중간 표현을 거쳐 실제 GPU 명령어로 변환된다.
 
 | 단계        | 결과물                 | 역할                         |
 | --------- | ------------------- | -------------------------- |
@@ -467,7 +467,7 @@ SM에 여러 Block과 Warp가 상주하며 Scheduler가 실행 가능한 Warp를
 
 Warp Scheduler는 실행할 준비가 된 Warp를 선택하고 해당 Warp의 명령어를 실행 유닛에 전달한다.
 
-중요한 것은 Thread와 CUDA Core가 영구적으로 1:1 매핑되는 것이 아니라는 점이다.
+Thread와 CUDA Core는 영구적으로 1:1 매핑되지 않는다.
 
 Thread는 논리적 실행 문맥이고, CUDA Core는 물리적 산술 실행 유닛이다.
 
@@ -964,9 +964,7 @@ $$ Q=bB_K(B_M+B_N) $$
 
 $$ \boxed{ I_{\text{tile}}= \frac{2B_MB_N}{b(B_M+B_N)} } $$
 
-흥미로운 점은 $B_K$가 소거된다는 것이다.
-
-즉, 이 단순 모델에서 입력 데이터의 재사용률은 주로 $B_M,B_N$에 의해 결정된다.
+$B_K$는 소거된다. 즉, 이 단순 모델에서 입력 데이터의 재사용률은 주로 $B_M,B_N$에 의해 결정된다.
 
 물론 실제로 $B_K$는 Synchronization 횟수, 명령어 구성, Pipeline 효율 등에 영향을 미친다.
 
@@ -1117,7 +1115,7 @@ mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32
 | `f16.f16`      | A, B 입력 정밀도                |
 | `f32`          | Accumulator 정밀도            |
 
-중요한 것은 하나의 Thread가 전체 행렬을 들고 있는 것이 아니라 Warp에 속한 여러 Thread의 Register에 행렬 Fragment가 분산되어 있다는 점이다.
+행렬은 하나의 Thread가 통째로 들고 있지 않고, Warp에 속한 여러 Thread의 Register에 Fragment로 나뉘어 분산된다.
 
 ```{mermaid}
 flowchart TB
@@ -2469,8 +2467,6 @@ $$ \boxed{P\leq\min(P_{\text{peak}},BW\times I)} $$
 | Pipelining        | 메모리와 연산의 Overlap 개선        |
 | Auto-tuning       | 하드웨어에 적합한 Configuration 탐색 |
 
-결국 모두 하드웨어의 성능 상한에 더 가까이 접근하기 위한 기술이다.
-
 ## 17. 이해도 테스트
 
 ### Chapter 2 평가
@@ -2783,7 +2779,5 @@ $$ c^*=\arg\min_{c\in\mathcal C}T(c) $$
 실제 측정을 기반으로 적절한 Kernel Configuration을 선택한다.
 
 Chapter 1이 **하드웨어의 성능 한계를 이해하는 과정**이었다면, Chapter 2는 **소프트웨어를 변경해서 그 성능 한계에 접근하는 과정**이다.
-
-이 두 챕터를 이해하면 FlashAttention, Quantization Kernel, Tensor Parallelism, Expert Parallelism을 공부할 때 단순히 라이브러리 사용법을 외우는 것이 아니라 내부에서 왜 그런 최적화가 필요한지 이해할 수 있다.
 
 다음 챕터에서는 GPU에서 실제 Transformer 모델이 어떻게 실행되는지 분석한다. Attention, MHA, MQA, GQA, MLA, RoPE, FFN, SwiGLU, RMSNorm, KV Cache, Prefill과 Decode의 연산량과 메모리 사용량을 수학적으로 유도하고 직접 구현한다.

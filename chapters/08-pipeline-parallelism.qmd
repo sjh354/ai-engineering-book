@@ -2138,6 +2138,4 @@ $$ M\approx\frac{16P}{dpt} $$
 | 9       | Expert Parallelism            | Token별 연산 경로      |
 | 10      | Multi-dimensional Parallelism | 전체 Cluster 구성     |
 
-**Pipeline Parallelism의 본질은 연산 의존성을 분석하고, 동일한 연산을 어떤 순서로 실행해야 전체 시스템이 가장 효율적으로 동작하는지 결정하는 것이다.**
-
 다음 Chapter 9에서는 모든 Token이 동일한 연산 경로를 통과한다는 기존 Transformer의 가정에서 벗어나 MoE와 Expert Parallelism을 공부한다.

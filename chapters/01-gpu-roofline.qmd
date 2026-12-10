@@ -271,7 +271,7 @@ flowchart TB
 
 Tensor Core는 이런 형태의 연산을 효율적으로 처리하도록 설계되어 있다. 실제로 지원하는 행렬 크기, 정밀도, 명령어 및 처리량은 GPU 세대에 따라 달라진다.
 
-여기서 중요한 점은 **GPU의 FP32 성능과 Tensor Core의 FP16 성능은 서로 다른 실행 경로의 성능**이라는 것이다.
+**GPU의 FP32 성능과 Tensor Core의 FP16 성능은 서로 다른 실행 경로의 성능이다.**
 
 FP16 Tensor Core의 최대 처리량이 아무리 높더라도 실행하는 코드가 해당 하드웨어를 활용하지 못하면 그 성능을 얻을 수 없다.
 
@@ -857,7 +857,7 @@ $$ I=\frac{2n^3}{6n^2} =\frac{n}{3} $$
 
 GEMM 값은 모든 입력을 VRAM에서 한 번만 읽고 결과를 한 번만 기록한다는 이상적인 가정이다. 실제 Kernel은 Tiling, Cache 용량, 메모리 접근 패턴에 따라 더 많은 데이터를 읽을 수 있다.
 
-핵심은 **행렬 곱셈은 동일한 데이터를 여러 번 재사용할 수 있는 구조**라는 것이다.
+**행렬 곱셈은 동일한 데이터를 여러 번 재사용할 수 있는 구조다.**
 
 ## 8. Roofline Model
 
@@ -1991,9 +1991,7 @@ flowchart TB
   RE -.-> NS
 ```
 
-중요한 것은 한 번에 여러 최적화를 적용하지 않는 것이다.
-
-Baseline을 측정하고, 하나의 변수를 변경한 다음, 결과를 비교해야 어떤 최적화가 실제로 효과가 있었는지 알 수 있다.
+최적화는 한 번에 하나씩 적용한다. Baseline을 측정하고, 하나의 변수를 변경한 다음, 결과를 비교해야 어떤 최적화가 실제로 효과가 있었는지 알 수 있다.
 
 ### 13.7 분산 학습까지 확장하면?
 
@@ -2244,7 +2242,5 @@ $$ I_{\text{ridge}}=\frac{P_{\text{peak}}}{BW} $$
 AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 다음을 함께 생각해야 한다.
 
 **얼마나 연산하는가? 얼마나 데이터를 이동하는가? 데이터를 얼마나 재사용하는가? 하드웨어의 어떤 실행 경로를 사용하는가?**
-
-이 사고방식을 가지고 있으면 양자화, FlashAttention, Batching, Tensor Parallelism, Expert Parallelism 등의 기술을 서로 분리된 기술이 아니라 하나의 시스템 최적화 문제로 이해할 수 있다.
 
 다음 챕터에서는 이번 챕터에서 배운 GPU 아키텍처를 바탕으로 실제 GPU Kernel을 작성하고 최적화한다. CUDA 컴파일 과정, PTX와 SASS, Tensor Core 명령어, Shared Memory Bank Conflict, Triton의 Block Programming Model, Kernel Fusion과 Auto-tuning을 다룬다.

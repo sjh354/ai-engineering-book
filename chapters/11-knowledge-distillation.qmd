@@ -1144,7 +1144,7 @@ viewof bon_n = Inputs.range([1, 64], {value: 8, step: 1, label: "Sampling 횟수
 }
 ```
 
-독립 Sampling과 완벽한 Verifier를 가정한다. 실제 모델 응답은 서로 유사할 수 있으며 Verifier도 오류를 범할 수 있다.
+독립 Sampling과 항상 정확하게 판정하는 Verifier를 가정한다. 실제 모델 응답은 서로 유사할 수 있으며 Verifier도 오류를 범할 수 있다.
 
 Reasoning Distillation에서 Verifier의 품질이 매우 중요한 이유다.
 
@@ -1158,9 +1158,7 @@ DeepSeek-R1은 강한 Reasoning 모델이 생성한 학습 데이터를 기존�
 
 대표적인 Distilled 모델의 크기는 1.5B, 7B, 8B, 14B, 32B, 70B다.
 
-여기서 중요한 점은 671B MoE Teacher의 Weight를 단순히 잘라내어 7B 모델을 만든 것이 아니라는 것이다.
-
-별도의 작은 모델을 초기 Student로 사용하고 Teacher의 Reasoning 데이터를 학습시켰다.
+이 모델들은 671B MoE Teacher의 Weight를 잘라내어 만든 것이 아니다. 별도의 작은 모델을 초기 Student로 사용하고 Teacher의 Reasoning 데이터를 학습시켰다.
 
 즉:
 
@@ -2366,7 +2364,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 
 ### 15.1 Teacher와 Student의 성능을 어떻게 비교하는가?
 
-Distillation의 목적은 Teacher를 완벽하게 복제하는 것만은 아니다.
+Distillation의 목적은 Teacher를 그대로 복제하는 것만은 아니다.
 
 제한된 자원에서 더 좋은 Quality–Cost trade-off를 달성하는 것이 중요하다.
 
@@ -2866,7 +2864,7 @@ On-policy KD는 Rollout 비용이 추가되므로 단순히 Optimizer step 수�
 
 ## Part 21. Chapter 11 최종 정리
 
-이번 장에서 반드시 기억해야 하는 수학적 공식이다.
+이번 장의 핵심 공식이다.
 
 | 개념                  | 핵심 공식                                         |
 | ------------------- | --------------------------------------------- |
@@ -2887,9 +2885,7 @@ On-policy KD는 Rollout 비용이 추가되므로 단순히 Optimizer step 수�
 
 ### Chapter 1\~11의 연결
 
-Knowledge Distillation의 본질은 Teacher가 가진 능력을 Student가 표현할 수 있는 형태로 이전하는 것이다.
-
-단순한 모델 압축 기술이라기보다는 학습 신호를 설계하고, 모델의 표현 능력을 재구성하고, 비싼 추론 과정의 일부를 학습 단계로 이전하는 기술이라고 이해하는 것이 더 정확하다.
+Knowledge Distillation은 Teacher가 가진 능력을 Student가 표현할 수 있는 형태로 옮기는 기술이다. 모델 압축 외에도 학습 신호를 설계하고, 비싼 추론 과정의 일부를 학습 단계로 옮기는 데 쓰인다.
 
 그리고 다음 장에서는 지금까지 배운 Distillation을 활용하여 다음 문제를 해결한다.
 

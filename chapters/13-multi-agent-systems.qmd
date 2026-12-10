@@ -141,11 +141,7 @@ flowchart TB
   EX <--> ENV["<b>External Environment</b><br/>Filesystem · Browser · API · Database · Terminal"]
 ```
 
-중요한 것은 Planning, Memory, Tool Execution, 권한 관리가 반드시 LLM 내부에서 이루어지는 것은 아니라는 점이다.
-
-상당 부분은 일반적인 Python, Rust, TypeScript 프로그램과 데이터베이스, Queue, State Machine으로 구현한다.
-
-AI Agent Engineering은 결국 **확률적인 모델과 결정론적인 소프트웨어를 결합하는 시스템 엔지니어링**이다.
+Planning, Memory, Tool Execution, 권한 관리가 모두 LLM 내부에서 이루어지지는 않는다. 상당 부분은 일반적인 Python, Rust, TypeScript 프로그램과 데이터베이스, Queue, State Machine으로 구현한다.
 
 ## Part 2. Agent의 내부 실행 알고리즘
 
@@ -2688,9 +2684,7 @@ flowchart TB
 | Policy Gradient       | $\mathbb E[\nabla\log\pi_i A_i]$ |
 | Cost per Success      | $C/p$                            |
 
-이번 챕터의 가장 중요한 교훈은 Agent를 많이 만드는 것이 목표가 아니라는 것이다.
-
-**동일한 비용과 연산량에서 더 높은 작업 성공률을 달성할 수 있도록 Context, 모델, 도구, 실행 순서, 검증 방법을 설계하는 것이 Multi-Agent Engineering의 본질이다.**
+Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성공률을 내도록 설계한다. 설계 대상은 Agent 수보다 Context, 모델, 도구, 실행 순서, 검증 방법이다.
 
 ## 전체 과정 정리
 
@@ -2762,8 +2756,6 @@ flowchart TB
 - Attention이나 GEMM Kernel의 Arithmetic Intensity가 낮은가?
 - DRAM Bandwidth가 포화되었는가?
 
-이러한 계층 간 연결을 이해하는 것이 AI Systems Engineer에게 중요한 역량이다.
-
 ## 종합 실습 프로젝트
 
 아래 프로젝트는 각 챕터의 개념을 직접 구현하고 측정하는 종합 실습이다.
@@ -2781,6 +2773,6 @@ flowchart TB
 - 06 **mini-swarm** (Chapter 13)  
   Agent Runtime, Routing, Blackboard, Evaluation
 
-특히 AI 연구와 실제 서비스 개발을 함께 목표로 한다면, 위 프로젝트들을 단순한 구현 Clone으로 끝내지 않고 Benchmark, Ablation Study, 기술 보고서까지 포함하는 것이 좋다.
+각 프로젝트에는 구현과 함께 Benchmark, Ablation Study, 기술 보고서를 포함한다.
 
 분산 학습 프로젝트는 단일 GPU만으로 실제 다중 GPU 통신 성능을 검증할 수 없으므로 해당 단계에서는 추가 GPU 환경이 필요하다.

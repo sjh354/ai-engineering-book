@@ -9,7 +9,7 @@ execute:
 
 Chapter 1\~5에서 공부한 GPU 메모리 계층, Roofline Model, Transformer의 연산 구조, 모델 서빙, NCCL Collective Communication을 실제 분산 학습 시스템에 연결하는 단계다.
 
-특히 이번 챕터에서 중요한 것은 단순히 PyTorch의 DDP나 FSDP API를 사용할 줄 아는 것이 아니다. 모델의 Parameter, Gradient, Optimizer State가 각각 어느 GPU에 존재하고, 언제 생성되고, 언제 통신하고, 언제 해제되는지 머릿속으로 추적할 수 있어야 한다.
+이번 챕터의 목표는 모델의 Parameter, Gradient, Optimizer State가 각각 어느 GPU에 존재하고, 언제 생성되고, 언제 통신하고, 언제 해제되는지 추적할 수 있게 되는 것이다.
 
 ## 0. 전체 학습 지도
 
@@ -86,7 +86,7 @@ Tensor Shape을 추적해 보면 다음과 같다.
 | $G_YW$   | [B,H] × [H,D] | [B,D] |
 | $G_b$    | Batch 차원 합산   | [H]   |
 
-중요한 점은 **Parameter Gradient의 Shape은 원래 Parameter의 Shape과 동일하다**는 것이다.
+**Parameter Gradient의 Shape은 원래 Parameter의 Shape과 동일하다.**
 
 따라서 70억 개의 Parameter가 존재한다면 일반적으로 70억 개의 Parameter Gradient도 필요하다.
 
@@ -137,7 +137,7 @@ $$ \theta_{t+1}=\theta_t- \eta\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon} $$
 
 AdamW는 여기에 분리된 Weight Decay를 적용한다.
 
-핵심은 $m$과 $v$가 모두 Parameter와 동일한 Shape을 가진다는 것이다.
+$m$과 $v$는 모두 Parameter와 동일한 Shape을 가진다.
 
 예를 들어 Weight가 `[4096, 4096]`이라면:
 
@@ -581,7 +581,7 @@ B: Backward Compute · AR: All-Reduce. 각 연산을 10ms로 가정한 단순화
 
 GPU는 서로 다른 CUDA Stream을 이용해 GEMM Kernel과 NCCL 통신 Kernel을 동시에 진행할 수 있다.
 
-다만 두 작업 모두 SM, VRAM Bandwidth 등의 자원을 사용할 수 있기 때문에 완벽한 Overlap이 항상 가능한 것은 아니다.
+다만 두 작업 모두 SM, VRAM Bandwidth 등의 자원을 사용할 수 있기 때문에 완전한 Overlap이 항상 가능한 것은 아니다.
 
 Overlap이 없으면,
 
@@ -1018,7 +1018,7 @@ GPU 8개를 기준으로 비교하면 다음과 같다.
 | 13B | 208GB  | 71.5GB | 48.75GB | 26GB   |
 | 70B | 1120GB | 385GB  | 262.5GB | 140GB  |
 
-이 표에서 주목할 점은 ZeRO-3만 GPU 수를 늘릴 때 Model State Memory가 이상적으로 $1/N$에 비례해 감소한다는 것이다.
+GPU 수를 늘릴 때 Model State Memory가 이상적으로 $1/N$에 비례해 감소하는 것은 ZeRO-3뿐이다.
 
 ## Part 4. FSDP의 내부 동작
 
@@ -3082,7 +3082,7 @@ pytorch/
 
 ## Chapter 6 최종 정리
 
-이번 Chapter에서 반드시 기억해야 하는 공식들을 정리하면 다음과 같다.
+이번 Chapter의 핵심 공식은 다음과 같다.
 
 **Global Batch Size**
 
@@ -3125,11 +3125,7 @@ DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지�
 | Prefetching           | 통신 대기 시간            | 추가 Buffer Memory |
 | Gradient Accumulation | Microbatch Memory   | 순차 실행 비용         |
 
-결국 대규모 AI 시스템 최적화는 특정 자원을 무조건 줄이는 것이 아니다.
-
-**Compute, Memory Capacity, Memory Bandwidth, Network Bandwidth 사이에서 병목을 이동시키면서 전체 학습 비용을 최소화하는 문제다.**
-
-이것이 Chapter 1에서 공부한 Roofline Model을 분산 학습 시스템 전체로 확장한 사고방식이다.
+표의 기술은 모두 한 자원을 아끼는 대신 다른 자원을 더 쓴다. 대규모 학습 최적화는 Compute, Memory Capacity, Memory Bandwidth, Network Bandwidth 중 어디에 병목을 둘지 정해 전체 학습 비용을 최소화하는 문제이고, Chapter 1의 Roofline Model을 분산 학습 시스템 전체로 넓힌 것이다.
 
 ### 다음 Chapter
 
