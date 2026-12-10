@@ -2188,23 +2188,17 @@ gpu-roofline-lab/
 
 ### 필수 논문
 
-**Roofline: An Insightful Visual Performance Model for Multicore Architectures (2009)**
+**[Roofline: An Insightful Visual Performance Model for Multicore Architectures](https://doi.org/10.1145/1498765.1498785) (2009)**
 
 Roofline Model의 원본 논문. 이번 챕터의 핵심적인 수학적 기반.
 
-[논문 읽기](https://doi.org/10.1145/1498765.1498785)
-
-**FlashAttention (2022)**
+**[FlashAttention](https://arxiv.org/abs/2205.14135) (2022)**
 
 메모리 계층 구조와 IO-aware Optimization이 실제 Transformer에 적용된 대표 사례.
 
-[논문 읽기](https://arxiv.org/abs/2205.14135)
-
-**FlashAttention-2 (2023)**
+**[FlashAttention-2](https://arxiv.org/abs/2307.08691) (2023)**
 
 GPU 작업 분배와 병렬화 전략을 개선하여 성능을 높이는 방법.
-
-[논문 읽기](https://arxiv.org/abs/2307.08691)
 
 ### 공식 문서 및 실습 자료
 

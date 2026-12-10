@@ -1152,9 +1152,7 @@ Reasoning Distillation에서 Verifier의 품질이 매우 중요한 이유다.
 
 ### 9.5 DeepSeek-R1의 Distillation 사례
 
-DeepSeek-R1은 강한 Reasoning 모델이 생성한 학습 데이터를 기존의 더 작은 Dense 모델에 학습시키는 방식을 공개했다.
-
-[DeepSeek-R1 논문](https://arxiv.org/abs/2501.12948)
+[DeepSeek-R1](https://arxiv.org/abs/2501.12948)은 강한 Reasoning 모델이 생성한 학습 데이터를 기존의 더 작은 Dense 모델에 학습시키는 방식을 공개했다.
 
 대표적인 Distilled 모델의 크기는 1.5B, 7B, 8B, 14B, 32B, 70B다.
 
@@ -1363,9 +1361,7 @@ Step Distillation의 목적은 Student가 더 큰 시간 간격을 한 번에 �
 
 ### 11.3 Progressive Distillation
 
-Salimans와 Ho의 Progressive Distillation은 Teacher의 두 번의 deterministic sampling step을 Student의 한 번의 step으로 근사하는 방식을 제안했다.
-
-[Progressive Distillation for Fast Sampling of Diffusion Models](https://arxiv.org/abs/2202.00512)
+Salimans와 Ho의 [Progressive Distillation](https://arxiv.org/abs/2202.00512)은 Teacher의 두 번의 deterministic sampling step을 Student의 한 번의 step으로 근사하는 방식을 제안했다.
 
 #### 두 번의 Teacher step을 한 번으로 압축
 
@@ -1465,7 +1461,7 @@ $$ v_{\text{target}} =\frac12 \left[ v_T(x_t,t) +v_T(x_1,t+h) \right] $$
 
 ### 11.5 Consistency Models
 
-Consistency Model은 동일한 Probability Flow ODE trajectory 위의 여러 위치가 동일한 최종 결과로 매핑되도록 학습한다.
+[Consistency Model](https://arxiv.org/abs/2303.01469)은 동일한 Probability Flow ODE trajectory 위의 여러 위치가 동일한 최종 결과로 매핑되도록 학습한다.
 
 $$ f_\theta(x_t,t)\approx x_0 $$
 
@@ -1479,17 +1475,13 @@ $$ \mathcal L_{\text{consistency}} =d\left( f_\theta(x_t,t), f_{\bar\theta}(\hat
 
 여기서 $\hat x_s$는 Teacher solver 등으로 계산한 인접 Trajectory point이며, $\bar\theta$는 Target network를 나타낸다.
 
-[Consistency Models 논문](https://arxiv.org/abs/2303.01469)
-
 ### 11.6 Distribution Matching Distillation
 
 다른 접근 방식은 Teacher와 Student가 동일한 Trajectory를 따르는지보다 최종 생성 이미지의 분포가 일치하는지를 중점적으로 학습한다.
 
 $$ p_{\text{student}}(x) \approx p_{\text{teacher}}(x) $$
 
-이러한 계열의 대표적인 연구가 DMD다.
-
-[One-step Diffusion with Distribution Matching Distillation](https://arxiv.org/abs/2311.18828)
+이러한 계열의 대표적인 연구가 [DMD(One-step Diffusion with Distribution Matching Distillation)](https://arxiv.org/abs/2311.18828)다.
 
 | 방법                       | 주요 학습 대상           |
 | ------------------------ | ------------------ |
@@ -2653,25 +2645,25 @@ Knowledge Distillation은 연구 분야가 상당히 넓다. 논문을 발표 �
 
 ### 18.1 기초 Knowledge Distillation
 
-[**Distilling the Knowledge in a Neural Network**](https://arxiv.org/abs/1503.02531)
+**[Distilling the Knowledge in a Neural Network](https://arxiv.org/abs/1503.02531)**
 
 Hinton et al. · 2015
 
 Soft targets, Temperature scaling, Dark Knowledge, Temperature squared scaling의 기초.
 
-[**FitNets: Hints for Thin Deep Nets**](https://arxiv.org/abs/1412.6550)
+**[FitNets: Hints for Thin Deep Nets](https://arxiv.org/abs/1412.6550)**
 
 Romero et al. · 2014
 
 Teacher의 중간 Representation을 학습하는 Feature Distillation.
 
-[**Sequence-Level Knowledge Distillation**](https://arxiv.org/abs/1606.07947)
+**[Sequence-Level Knowledge Distillation](https://arxiv.org/abs/1606.07947)**
 
 Kim & Rush · 2016
 
 Autoregressive Sequence 생성 모델에서의 Distillation.
 
-[**Born Again Neural Networks**](https://arxiv.org/abs/1805.04770)
+**[Born Again Neural Networks](https://arxiv.org/abs/1805.04770)**
 
 Furlanello et al. · 2018
 

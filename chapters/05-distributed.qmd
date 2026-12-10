@@ -2176,9 +2176,7 @@ All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter�
 
 ### 14.2 nccl-tests
 
-NCCL의 성능을 직접 측정하는 대표적인 도구는 NVIDIA의 nccl-tests다.
-
-[GitHub — NVIDIA/nccl-tests](https://github.com/NVIDIA/nccl-tests)
+NCCL의 성능을 직접 측정하는 대표적인 도구는 NVIDIA의 [nccl-tests](https://github.com/NVIDIA/nccl-tests)다.
 
 CUDA Toolkit, NCCL 개발 라이브러리, 컴파일러가 설치된 환경에서:
 
@@ -2717,43 +2715,33 @@ distributed-communication-lab/
 
 #### 2009
 
-**Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations**
+**[Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations](https://doi.org/10.1016/j.jpdc.2008.09.002)**
 
 Ring 기반 All-Reduce의 대역폭 최적성을 이해하기 위한 자료. Collective Communication의 이론적인 출발점으로 좋다.
 
-[DOI: 10.1016/j.jpdc.2008.09.002](https://doi.org/10.1016/j.jpdc.2008.09.002)
-
 #### 2019
 
-**Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism**
+**[Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism](https://arxiv.org/abs/1909.08053)**
 
 Transformer의 Tensor Parallelism과 Collective Communication을 연결하는 핵심 논문.
 
-[arXiv:1909.08053](https://arxiv.org/abs/1909.08053)
-
 #### 2020
 
-**ZeRO: Memory Optimizations Toward Training Trillion Parameter Models**
+**[ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054)**
 
 All-Gather와 Reduce-Scatter를 활용하는 분산 메모리 최적화의 핵심 논문.
 
-[arXiv:1910.02054](https://arxiv.org/abs/1910.02054)
-
 #### 2021
 
-**Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM**
+**[Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM](https://arxiv.org/abs/2104.04473)**
 
 Tensor, Pipeline, Data Parallelism을 조합하는 대규모 분산 학습 시스템.
 
-[arXiv:2104.04473](https://arxiv.org/abs/2104.04473)
-
 #### 2022
 
-**Tutel: Adaptive Mixture-of-Experts at Scale**
+**[Tutel: Adaptive Mixture-of-Experts at Scale](https://arxiv.org/abs/2206.03382)**
 
 MoE의 All-to-All 통신 및 Expert Parallelism 최적화를 이해하기 위한 자료.
-
-[arXiv:2206.03382](https://arxiv.org/abs/2206.03382)
 
 ### 17.2 공식 문서 및 소스 코드
 

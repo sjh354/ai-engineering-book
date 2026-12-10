@@ -3013,41 +3013,29 @@ distributed-training-lab/
 
 ### 42. 논문 읽는 순서
 
-**1. PyTorch Distributed: Experiences on Accelerating Data Parallel Training (2020)**
+**1. [PyTorch Distributed: Experiences on Accelerating Data Parallel Training](https://arxiv.org/abs/2006.15704) (2020)**
 
 DDP, Gradient Bucket, Autograd Hook, Overlap의 설계 배경.
 
-[논문 읽기](https://arxiv.org/abs/2006.15704)
-
-**2. ZeRO: Memory Optimizations Toward Training Trillion Parameter Models (2020)**
+**2. [ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054) (2020)**
 
 Optimizer, Gradient, Parameter Sharding과 메모리 및 통신량 분석의 핵심 논문.
 
-[논문 읽기](https://arxiv.org/abs/1910.02054)
-
-**3. PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel (2023)**
+**3. [PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel](https://arxiv.org/abs/2304.11277) (2023)**
 
 실제 PyTorch FSDP의 설계와 대규모 분산 학습 최적화.
 
-[논문 읽기](https://arxiv.org/abs/2304.11277)
-
-**4. Training Deep Nets with Sublinear Memory Cost (2016)**
+**4. [Training Deep Nets with Sublinear Memory Cost](https://arxiv.org/abs/1604.06174) (2016)**
 
 Activation Checkpointing의 수학적 메모리 절약 원리.
 
-[논문 읽기](https://arxiv.org/abs/1604.06174)
-
-**5. ZeRO-Offload: Democratizing Billion-Scale Model Training (2021)**
+**5. [ZeRO-Offload: Democratizing Billion-Scale Model Training](https://arxiv.org/abs/2101.06840) (2021)**
 
 CPU Offloading과 CPU-GPU 연산 및 메모리 배치.
 
-[논문 읽기](https://arxiv.org/abs/2101.06840)
-
-**6. ZeRO-Infinity: Breaking the GPU Memory Wall for Extreme Scale Deep Learning (2021)**
+**6. [ZeRO-Infinity: Breaking the GPU Memory Wall for Extreme Scale Deep Learning](https://arxiv.org/abs/2104.07857) (2021)**
 
 CPU 및 NVMe까지 확장한 계층적 메모리 관리.
-
-[논문 읽기](https://arxiv.org/abs/2104.07857)
 
 ### 43. 공식 문서와 소스 코드
 

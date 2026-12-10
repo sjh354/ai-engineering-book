@@ -2704,23 +2704,17 @@ gpu-roofline-lab/
 
 ### 논문
 
-**Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations (2019)**
+**[Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations](https://doi.org/10.1145/3315508.3329973) (2019)**
 
 Triton의 설계 철학과 Tile 기반 컴파일러의 원리를 이해하기 위한 원본 논문.
 
-[논문 읽기](https://doi.org/10.1145/3315508.3329973)
-
-**FlashAttention (2022)**
+**[FlashAttention](https://arxiv.org/abs/2205.14135) (2022)**
 
 Tiling, Fusion, Online Softmax를 실제 Transformer 연산에 적용한 대표 논문.
 
-[논문 읽기](https://arxiv.org/abs/2205.14135)
-
-**FlashAttention-3 (2024)**
+**[FlashAttention-3](https://arxiv.org/abs/2407.08608) (2024)**
 
 Hopper의 비동기 실행, Warp Specialization 및 저정밀도 연산을 활용한 최적화.
-
-[논문 읽기](https://arxiv.org/abs/2407.08608)
 
 ### 공식 문서 및 실습 자료
 

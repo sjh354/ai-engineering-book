@@ -1677,9 +1677,7 @@ flowchart TB
 | Kernel   | Transformer Engine 등        | PyTorch, Triton, 외부 kernel |
 | 학습 관점    | 고성능 분산 시스템                  | 분산 추상화와 조합                 |
 
-둘 중 하나만 공부하기보다는 Megatron에서 최적화 기법을 이해하고 TorchTitan에서 이를 구성하는 추상화 방식을 이해하는 것이 좋다.
-
-[TorchTitan GitHub](https://github.com/pytorch/torchtitan)
+둘 중 하나만 공부하기보다는 Megatron에서 최적화 기법을 이해하고 TorchTitan에서 이를 구성하는 추상화 방식을 이해하는 것이 좋다. TorchTitan 소스 코드는 [pytorch/torchtitan](https://github.com/pytorch/torchtitan) 저장소에 있다.
 
 ### 13.3 PyTorch Native TP + FSDP2 코드
 
@@ -1965,7 +1963,7 @@ Optimizer sharding까지 고려할 때도 Dense parameter와 Expert parameter의
 
 ### 15.3 DeepSeek-V3의 실제 학습 구성
 
-DeepSeek-V3 Technical Report에서 공개한 주요 구성은 다음과 같다.
+[DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)에서 공개한 주요 구성은 다음과 같다.
 
 | 항목                   | 공개된 학습 구성           |
 | -------------------- | ------------------- |
@@ -1977,8 +1975,6 @@ DeepSeek-V3 Technical Report에서 공개한 주요 구성은 다음과 같다.
 | Pipeline scheduling  | DualPipe            |
 | Training precision   | FP8 mixed precision |
 | Optimizer            | ZeRO-1 계열           |
-
-[DeepSeek-V3 Technical Report 원문](https://arxiv.org/abs/2412.19437)
 
 이 구성은 단순히 GPU를 2048개 사용했다는 사실보다 훨씬 많은 것을 보여준다.
 

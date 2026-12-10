@@ -2440,68 +2440,59 @@ megatron/core/
 
 ## 25. 반드시 읽어야 할 MoE 논문
 
-**Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer**
+**[Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer](https://arxiv.org/abs/1701.06538)**
 
 2017 · Shazeer et al.
 
 현대 Sparse MoE의 출발점. Conditional Computation, Sparse Gating, Load Balancing.\
-[arXiv:1701.06538](https://arxiv.org/abs/1701.06538)
 
-**GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding**
+**[GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding](https://arxiv.org/abs/2006.16668)**
 
 2020
 
 Top-2 Routing, Expert Capacity, 대규모 Expert Sharding.\
-[arXiv:2006.16668](https://arxiv.org/abs/2006.16668)
 
-**Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity**
+**[Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity](https://arxiv.org/abs/2101.03961)**
 
 2021 공개 · JMLR 2022
 
 Top-1 Routing, Capacity Factor, Auxiliary Load Balancing Loss.\
-[arXiv:2101.03961](https://arxiv.org/abs/2101.03961)
 
-**Mixture-of-Experts with Expert Choice Routing**
+**[Mixture-of-Experts with Expert Choice Routing](https://arxiv.org/abs/2202.09368)**
 
 2022
 
 Token이 Expert를 선택하는 대신 Expert가 Token을 선택하는 Routing 접근법.\
-[arXiv:2202.09368](https://arxiv.org/abs/2202.09368)
 
-**MegaBlocks: Efficient Sparse Training with Mixture-of-Experts**
+**[MegaBlocks: Efficient Sparse Training with Mixture-of-Experts](https://arxiv.org/abs/2211.15841)**
 
 2022 공개 · MLSys 2023
 
 Dropless MoE, 동적 Expert Load, Block-sparse GPU 연산.\
-[arXiv:2211.15841](https://arxiv.org/abs/2211.15841)
 
-**Mixtral of Experts**
+**[Mixtral of Experts](https://arxiv.org/abs/2401.04088)**
 
 2024
 
 8 Experts, Top-2 Routing을 사용하는 대표적인 공개 MoE 모델.\
-[arXiv:2401.04088](https://arxiv.org/abs/2401.04088)
 
-**DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models**
+**[DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models](https://arxiv.org/abs/2401.06066)**
 
 2024
 
 Fine-grained Experts와 Shared Expert Isolation.\
-[arXiv:2401.06066](https://arxiv.org/abs/2401.06066)
 
-**Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts**
+**[Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts](https://arxiv.org/abs/2408.15664)**
 
 2024
 
 Routing Bias를 이용한 Gradient-free Load Balancing.\
-[arXiv:2408.15664](https://arxiv.org/abs/2408.15664)
 
-**DeepSeek-V3 Technical Report**
+**[DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)**
 
 2024
 
 MLA, DeepSeekMoE, FP8 Training, Node-limited Routing, DualPipe 등 지금까지 공부한 모델 및 분산 시스템 기술의 종합.\
-[arXiv:2412.19437](https://arxiv.org/abs/2412.19437)
 
 이번 챕터에서는 특히 Switch Transformer → MegaBlocks → DeepSeekMoE → DeepSeek-V3 순서로 읽으면 모델 아키텍처와 GPU 시스템 기술이 함께 발전한 과정을 이해하기 좋다.
 

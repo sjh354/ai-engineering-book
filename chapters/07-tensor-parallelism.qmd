@@ -2561,37 +2561,29 @@ RTX 3090을 사용했던 기존 실험 환경에서도 단일 GPU로 Sharding �
 
 ### 핵심 논문
 
-**Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism**
+**[Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism](https://arxiv.org/abs/1909.08053)**
 
 2019 · Shoeybi et al.
 
 Column/Row Parallel 조합과 Transformer Tensor Parallelism의 출발점이다.
 
-[논문 읽기](https://arxiv.org/abs/1909.08053)
-
-**Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM**
+**[Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM](https://arxiv.org/abs/2104.04473)**
 
 2021 · Narayanan et al.
 
 TP, PP, DP의 결합과 대규모 클러스터에서의 병렬화 효율을 이해하는 데 중요하다.
 
-[논문 읽기](https://arxiv.org/abs/2104.04473)
-
-**Reducing Activation Recomputation in Large Transformer Models**
+**[Reducing Activation Recomputation in Large Transformer Models](https://arxiv.org/abs/2205.05198)**
 
 2022 · Korthikanti et al.
 
 Sequence Parallelism과 Activation 메모리 최적화의 핵심 논문이다.
 
-[논문 읽기](https://arxiv.org/abs/2205.05198)
-
-**GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints**
+**[GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints](https://arxiv.org/abs/2305.13245)**
 
 2023 · Ainslie et al.
 
 MHA, MQA, GQA의 구조와 KV Head 공유 방식을 이해할 수 있다.
-
-[논문 읽기](https://arxiv.org/abs/2305.13245)
 
 ### 공식 문서 및 소스 코드
 
