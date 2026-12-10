@@ -275,6 +275,50 @@ viewof gc_angle = Inputs.range([0, 180], {value: 125, step: 1, label: "두 Gradi
 }
 ```
 
+#### 실제 모델에서 Gradient Cosine을 측정하는 방법
+
+수십억 차원 Gradient를 Mini-batch 하나로 구하면 Sampling 노이즈가 신호보다 커서 Cosine이 0 근처에 몰린다. 같은 작업의 서로 다른 Batch끼리도 Cosine이 작게 나오므로, 작업 A와 B 사이의 값만 보면 충돌인지 노이즈인지 구별할 수 없다. 그래서 $k$개 Batch의 평균 Gradient로 Cosine을 계산하고, 같은 작업의 서로 겹치지 않는 두 Batch 묶음 사이의 Cosine을 기준선으로 함께 측정한다.
+
+```python
+import torch
+import torch.nn.functional as F
+
+
+def mean_gradients(model, batches, loss_fn):
+    sums = {
+        n: torch.zeros_like(p, dtype=torch.float32)
+        for n, p in model.named_parameters()
+        if p.requires_grad
+    }
+    for batch in batches:
+        model.zero_grad(set_to_none=True)
+        loss_fn(model, batch).backward()
+        for n, p in model.named_parameters():
+            if n in sums and p.grad is not None:
+                sums[n] += p.grad.float()
+    model.zero_grad(set_to_none=True)
+    return {n: g / len(batches) for n, g in sums.items()}
+
+
+def layer_gradient_cosine(model, batches_a, batches_b, loss_fn):
+    ga = mean_gradients(model, batches_a, loss_fn)
+    gb = mean_gradients(model, batches_b, loss_fn)
+    return {
+        n: F.cosine_similarity(
+            ga[n].flatten(), gb[n].flatten(), dim=0
+        ).item()
+        for n in ga
+    }
+```
+
+두 층 MLP(입력 256차원)를 두고 같은 선형 규칙에서 나온 Batch(8개 샘플)를 $k$개 평균해 CPU에서 실행했을 때, 같은 작업의 두 묶음 사이 첫 번째 층 Weight의 Cosine은 $k=1$에서 0.06, $k=64$에서 0.49였다. 같은 작업인데도 $k=1$에서는 0에 가까우므로, 이 값을 기준선으로 삼아 작업 A와 B 사이의 값을 읽어야 한다. 이 수치는 이 장난감 설정과 Seed 하나의 결과이며 LLM에서의 값은 아니다.
+
+LLM에서는 다음을 정해서 측정한다.
+
+- **Layer 단위로 나눈다.** 전체를 하나의 벡터로 합친 Cosine은 Gradient 크기가 큰 소수의 Layer가 결정한다. 위 함수처럼 파라미터 Tensor별로 구하고 Layer 번호와 모듈 종류(Attention, MLP)를 축으로 Heatmap을 그린다.
+- **LoRA 파라미터만 대상으로 하면 메모리가 작다.** 위 함수는 학습 대상 파라미터의 Gradient를 2벌 보관하므로 Full Fine-tuning에서는 파라미터 수의 2배에 해당하는 FP32 메모리가 든다.
+- **Adam을 쓸 때는 원시 Gradient와 실제 업데이트 방향이 다르다.** Adam은 좌표별로 정규화하므로 11.4절 끝에서 설명한 대로 원시 Gradient의 Cosine이 음수여도 실제 업데이트가 A의 손실을 올리는지는 별도로 확인해야 한다. 업데이트 방향을 보려면 Optimizer가 계산한 변화량 $\Delta\theta$를 Gradient 대신 사용한다.
+
 ### 2.3 기존 작업의 Gradient가 0이면 안전할까?
 
 여기서 중요한 의문이 생긴다.
@@ -332,7 +376,7 @@ $$ \boxed{ \Delta\mathcal L_A\approx\frac12\delta^\top H_A\delta } $$
 
 학습 초반처럼 $g_B^{(t)}$의 방향이 크게 바뀌지 않는 구간에서는 $\|\delta\|\approx\eta T\|\bar g_B\|$이고, 손실 증가는 $(\eta T)^2$에 비례해서 커진다. 이 구간에서 Learning Rate나 Step 수를 2배로 늘리면 2차 근사 기준으로 기존 손실 증가량은 4배가 된다. 작업 B의 손실이 수렴해서 $g_B$가 작아지면 이동은 둔해지지만, 그때까지 쌓인 $\delta$는 되돌아오지 않는다. Adam은 좌표마다 한 Step에 대략 $\eta$ 크기만큼 움직이므로 이동 거리가 Gradient 크기보다 $\eta$와 Step 수에 더 직접적으로 묶인다.
 
-실험 결과도 같은 방향이다. Biderman et al.(2024, [*LoRA Learns Less and Forgets Less*](https://arxiv.org/abs/2405.09673), TMLR)은 Llama-2-7B를 코드 Instruction 데이터(Magicoder-Evol-Instruct-110K)로 Full Fine-tuning하면서 학습 Epoch를 늘렸을 때, 원래 영역의 능력(HellaSwag, WinoGrande, ARC-Challenge 평균)이 1 Epoch에서 0.595, 16 Epoch에서 0.414로 내려간다고 보고했다. 같은 표에서 LoRA도 Epoch가 늘수록 점수가 내려가며, 논문은 이를 "망각은 학습 길이에 따라 심해지는 경향이 있다"고 요약한다.
+실험 결과도 같은 방향이다. Biderman et al.(2024, [*LoRA Learns Less and Forgets Less*](https://arxiv.org/abs/2405.09673), TMLR)은 Llama-2-7B를 코드 Instruction 데이터(Magicoder-Evol-Instruct-110K)로 Full Fine-tuning하면서 학습 Epoch를 늘렸을 때, 원래 영역의 능력(HellaSwag, WinoGrande, ARC-Challenge 평균)이 1 Epoch에서 0.595, 16 Epoch에서 0.414로 내려간다고 보고했다. 같은 코드 Instruction 실험의 부록 표(Table S6)에서 LoRA도 Epoch가 늘수록 점수가 내려간다. 다만 Rank에 따라 시작 시점이 다르다. Rank 16은 8 Epoch까지 0.653에서 0.646으로 거의 그대로이고 16 Epoch에서 0.609로 내려가며, Rank 64는 0.652에서 0.510으로, Rank 256은 0.655에서 0.517로 내려간다. 논문은 이 결과를 "망각은 학습 길이에 따라 심해지는 경향이 있다"고 요약한다(원문의 표현은 forgetting tends to worsen with training duration).
 
 따라서 EWC나 Replay를 붙이기 전에 다음 두 가지를 먼저 조정한다.
 
@@ -389,6 +433,10 @@ $$ D_{KL}(p_\theta\|p_{\theta+\delta}) = \mathbb E_{p_\theta} \left[ \log p_\the
 
 $$ \log p_{\theta+\delta} \approx \log p_\theta+ s_\theta^\top\delta+ \frac12\delta^\top H_{\log p}\delta $$
 
+여기서 $H_{\log p}=\nabla_\theta^2\log p_\theta(y|x)$는 로그 확률의 Hessian이다. 2장의 $H_A$는 Loss, 곧 음의 로그 확률의 Hessian이므로 $H_{\log p}$와 부호가 반대다. 이 식을 KL 정의에 대입하면 $\log p_\theta$가 서로 상쇄되어 다음이 남는다.
+
+$$ D_{KL}(p_\theta\|p_{\theta+\delta}) \approx -\mathbb E_{p_\theta}[s_\theta]^\top\delta-\frac12\delta^\top\,\mathbb E_{p_\theta}[H_{\log p}]\,\delta $$
+
 정규성 조건하에서 Score Function의 기댓값은 0이다.
 
 $$ \mathbb E_{p_\theta}[s_\theta]=0 $$
@@ -397,9 +445,21 @@ $$ \mathbb E_{p_\theta}[s_\theta]=0 $$
 
 $$ F=-\mathbb E_{p_\theta} [\nabla_\theta^2\log p_\theta] $$
 
-따라서,
+따라서 1차항이 사라지고,
 
 $$ \boxed{ D_{KL}(p_\theta\|p_{\theta+\delta}) \approx \frac12\delta^\top F\delta } $$
+
+::: {.callout-note collapse="true" title="두 항등식의 증명"}
+**Score의 기댓값이 0이다.** 입력 $x$를 고정하고 $p_\theta(y|x)$가 $y$에 대해 합이 1이라는 성질을 쓴다.
+
+$$ \mathbb E_{y\sim p_\theta}[s_\theta]=\sum_y p_\theta\nabla_\theta\log p_\theta=\sum_y\nabla_\theta p_\theta=\nabla_\theta\sum_y p_\theta=\nabla_\theta 1=0 $$
+
+**$F=-\mathbb E[\nabla^2\log p]$이다.** $\nabla\log p=\nabla p/p$를 한 번 더 미분하면,
+
+$$ \nabla^2\log p=\frac{\nabla^2p}{p}-\frac{\nabla p\,\nabla p^\top}{p^2}=\frac{\nabla^2p}{p}-ss^\top $$
+
+첫 항의 기댓값은 $\sum_y p\cdot\frac{\nabla^2p}{p}=\nabla^2\sum_yp=0$이므로 $\mathbb E[\nabla^2\log p]=-\mathbb E[ss^\top]=-F$다.
+:::
 
 이 식이 매우 중요하다.
 
@@ -457,7 +517,7 @@ $$ F_i= \mathbb E \left[ \left( \frac{\partial\log p_\theta(y|x)} {\partial\thet
 | --------------------- | --------------------------- | ---------- |
 | Full Matrix           | $O(P^2)$                | 196 EB     |
 | Diagonal              | $O(P)$                  | 28 GB      |
-| 20M Adapter의 Diagonal | $O(r_{\text{params}})$ | 80 MB      |
+| 약 40M Adapter의 Diagonal | $O(r_{\text{params}})$ | 약 160 MB   |
 
 대각 근사는 파라미터 사이의 상관관계를 잃어버린다는 단점이 있다.
 
@@ -1033,6 +1093,8 @@ $$ Y=XW_0^\top+ \frac{\alpha}{r}XA^\top B^\top $$
 
 기존 Weight는 Freeze하고 $A,B$만 학습한다.
 
+$\frac{\alpha}{r}$로 나누는 것은 Rank $r$을 바꿀 때 Adapter 출력 크기가 함께 변하지 않게 하려는 장치다. $\alpha$를 고정하면 Rank를 키워도 $\frac{\alpha}{r}BA$의 크기가 비슷한 규모로 유지되어, Rank마다 Learning Rate를 처음부터 다시 찾지 않아도 된다. 다만 이 스케일이 Rank가 클 때 학습을 둔하게 만든다는 지적도 있다. Kalajdzievski(2023, rsLoRA)는 $\frac{\alpha}{\sqrt r}$ 스케일을 쓰면 큰 Rank에서 학습이 안정적으로 개선된다고 보였다. Biderman et al.(2024)도 Rank 256 같은 큰 Rank에서는 $\alpha=2r$ 설정이 중요했다고 보고했으므로, 18.2절에서 Rank를 바꾸는 실험을 할 때는 $\alpha$를 함께 정해야 한다.
+
 ### 7.2 Gradient 유도
 
 입력과 출력 Gradient를 다음과 같이 정의하자.
@@ -1085,6 +1147,12 @@ viewof lora_r = Inputs.range([4, 256], {value: 16, step: 4, label: "LoRA Rank"})
 
 Adam의 1차·2차 Moment만 계산한다. Gradient와 Weight는 제외한다.
 
+위 계산기는 정사각 Weight($d\times d$)만 다룬다. 입력 차원이 $d_{\text{in}}$, 출력 차원이 $d_{\text{out}}$인 일반 Linear Layer에서는 $A$가 $r\times d_{\text{in}}$, $B$가 $d_{\text{out}}\times r$이므로 LoRA 파라미터 수가 다음과 같다.
+
+$$ r\,(d_{\text{in}}+d_{\text{out}}) $$
+
+GQA의 K·V Projection이나 MLP의 Projection처럼 직사각 행렬에서는 이 식을 써야 한다.
+
 ### 7.4 LoRA는 Catastrophic Forgetting을 해결하는가?
 
 정확히 말하면 **LoRA 자체는 망각을 방지한다고 보장하지 않는다.**
@@ -1104,6 +1172,19 @@ $$ f_{W_0+\Delta W}(x)\neq f_{W_0}(x) $$
 - 여러 전문 모델을 하나의 Base Model 위에서 운영할 수 있다.
 
 Adapter를 끄면 원래 모델을 사용할 수 있다는 것과, Adapter를 켠 상태에서도 일반 능력이 유지된다는 것은 완전히 다른 주장이다.
+
+실험 결과는 "LoRA는 덜 배우고 덜 잊는다"는 쪽이다. Biderman et al.(2024, [*LoRA Learns Less and Forgets Less*](https://arxiv.org/abs/2405.09673))은 Llama-2-7B를 코드 Instruction 데이터(Magicoder-Evol-Instruct-110K)로 4 Epoch 학습한 부록 표에서 다음을 보고했다.
+
+| 방법 | 전문 성능 (HumanEval pass@1) | 원래 영역 능력 (HellaSwag, WinoGrande, ARC-Challenge 평균) |
+| --- | --- | --- |
+| Full Fine-tuning | 0.470 | 0.512 |
+| LoRA (Rank 16) | 0.358 | 0.652 |
+| LoRA (Rank 64) | 0.417 | 0.632 |
+| LoRA (Rank 256) | 0.498 | 0.631 |
+
+낮은 Rank의 LoRA는 전문 성능이 Full Fine-tuning보다 낮은 대신 원래 영역 능력을 더 많이 유지했고, Rank 256에서는 이 설정에서 전문 성능이 Full Fine-tuning과 비슷하면서 원래 영역 능력은 더 높았다. 논문은 Full Fine-tuning의 가중치 변화량 $\Delta W$가 일반적인 LoRA Rank보다 10~100배 높은 Rank를 가진다고 분석했다(분산의 90%를 설명하는 Rank 기준). 이 결과는 Part 16의 가상 그래프(Full Fine-tuning이 전문 성능은 높고 보존 성능은 낮고, LoRA가 그 반대)와 같은 방향이다. 한 모델과 한 데이터셋의 결과이므로 LoRA가 항상 덜 잊는다고 일반화할 수는 없다.
+
+지속학습에서는 Adapter 사이의 간섭을 직접 막으려는 O-LoRA(Wang et al., 2023, 19.2절)도 있다. 새 작업의 LoRA 업데이트 방향을 이전 작업 Adapter가 차지한 Subspace와 직교하도록 Loss로 제약한다. 11장의 Gradient Projection이 Gradient를 이전 작업의 방향에 대해 투영하는 것과 같은 목적을 Adapter의 Subspace에서 달성하는 방법이다.
 
 ### 7.5 LoRA 직접 구현
 
@@ -1171,13 +1252,13 @@ Chapter 1에서 공부했던 것처럼 메모리 사용량 감소가 반드시 �
 
 ### 7.7 Full Fine-tuning vs LoRA vs QLoRA
 
-7B 모델, LoRA 학습 파라미터 20M, BF16 Weight와 Gradient, FP32 Master Weight 및 Adam State를 가정하자.
+7B 모델, LoRA 학습 파라미터 약 40M(7.8절 설정, 계산은 그 절 끝에 있다), BF16 Weight와 Gradient, FP32 Master Weight 및 Adam State를 가정하자.
 
 **모델 및 Optimizer 관련 메모리 — GB, Activation 제외**
 
 ```{ojs}
 {
-  const P = 7e9, L = 20e6, GB = 1e9;
+  const P = 7e9, L = 40.4e6, GB = 1e9;
   const setups = [
     {method: "Full Fine-tuning", w: 2 * P, g: 2 * P, m: 4 * P, a: 8 * P},
     {method: "LoRA", w: 2 * P + 2 * L, g: 2 * L, m: 4 * L, a: 8 * L},
@@ -1259,6 +1340,17 @@ lora_config = LoraConfig(
 model = get_peft_model(model, lora_config)
 model.print_trainable_parameters()
 ```
+
+`print_trainable_parameters()`가 출력할 값은 모델 구성에서 직접 계산할 수 있다. Qwen2.5-7B의 구성은 hidden 3584, MLP 중간 차원 18944, Layer 28개, KV Head 4개와 Head 차원 128이다. K·V Projection의 출력 차원은 $4\times128=512$다. 이 값은 Hugging Face 모델 카드의 `config.json`에서 가져온 것이므로 실행하는 체크포인트의 값과 다르면 아래 계산도 달라진다. Rank 16, 7개 Projection 전체에 LoRA를 붙이면 Layer당 파라미터 수가 다음과 같다.
+
+| Projection | $d_{\text{in}}\to d_{\text{out}}$ | $r(d_{\text{in}}+d_{\text{out}})$ |
+| --- | --- | --- |
+| q_proj, o_proj (각 1개) | 3584 → 3584 | 114,688 |
+| k_proj, v_proj (각 1개) | 3584 → 512 | 65,536 |
+| gate_proj, up_proj (각 1개) | 3584 → 18944 | 360,448 |
+| down_proj | 18944 → 3584 | 360,448 |
+
+합계는 $2\times114{,}688+2\times65{,}536+3\times360{,}448=1{,}441{,}792$이고, 28개 Layer를 곱하면 40,370,176개(약 40.4M)다. BF16으로 저장하면 약 80.7MB다. `q_proj`와 `v_proj`에만 적용하면 Layer당 $114{,}688+65{,}536=180{,}224$개, 전체 5,046,272개(약 5.0M)이므로 어떤 모듈에 붙이느냐에 따라 8배 차이가 난다. 참고로 Qwen2.5-7B의 전체 파라미터 수는 약 7.6B이며, 이 책에서 쓰는 "7B"는 근사값이다.
 
 이 방식은 단일 GPU 학습을 가정한다. FSDP나 ZeRO를 함께 사용하려면 Quantized Weight의 Storage Dtype과 Sharding 호환성을 별도로 고려해야 한다.
 
@@ -1859,7 +1951,7 @@ flowchart TB
   R4 --> K
 ```
 
-예를 들어 7B BF16 모델의 Weight가 14GB이고 각 Adapter가 40MB라면, 10개의 전문 모델을 별도로 저장할 경우 140GB가 필요하지만 공유 Base와 Adapter 방식은 약 14.4GB로 Weight를 표현할 수 있다.
+예를 들어 7B BF16 모델의 Weight가 14GB이고 각 Adapter가 약 80MB(7.8절 설정의 40.4M 파라미터를 BF16으로 저장)라면, 10개의 전문 모델을 별도로 저장할 경우 140GB가 필요하지만 공유 Base와 Adapter 방식은 약 14.8GB로 Weight를 표현할 수 있다.
 
 물론 KV Cache, Activation, Adapter Kernel Workspace는 별도다.
 

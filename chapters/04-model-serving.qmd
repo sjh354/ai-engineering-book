@@ -288,13 +288,19 @@ Decode가 느린 이유는 GPU가 계산을 못해서가 아니라, 계산에 �
 viewof roof_params = Inputs.range([1, 70], {value: 7, step: 0.5, label: "모델 파라미터 (B)"})
 viewof roof_batch = Inputs.range([1, 256], {value: 16, step: 1, label: "Batch Size"})
 viewof roof_ctx = Inputs.range([128, 32768], {value: 2048, step: 128, label: "Context Length"})
-viewof roof_bw = Inputs.range([500, 8000], {value: 2039, step: 1, label: "Memory Bandwidth (GB/s)"})
+viewof roof_gpu = Inputs.select(new Map([
+  ["A100 80GB", {peak: 312e12, bw: 2039, mem: 80}],
+  ["H100 SXM", {peak: 989e12, bw: 3350, mem: 80}],
+  ["H200", {peak: 989e12, bw: 4800, mem: 141}],
+  ["B200", {peak: 2250e12, bw: 8000, mem: 180}]
+]), {label: "GPU"})
 viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]]), {value: 2, label: "Weight Precision"})
 ```
 
 ```{ojs}
 {
-  const L = 32, hKV = 8, hQ = 32, dh = 128, kvBytes = 2, peak = 312e12;
+  const L = 32, hKV = 8, hQ = 32, dh = 128, kvBytes = 2;
+  const peak = roof_gpu.peak, roof_bw = roof_gpu.bw;
   const weightBytes = roof_params * 1e9 * roof_prec;
   const kvBytesTotal = 2 * L * hKV * dh * kvBytes * roof_ctx * roof_batch;
   const memTime = (weightBytes + kvBytesTotal) / (roof_bw * 1e9);
@@ -303,19 +309,25 @@ viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]
   const compTime = (linearFlops + attnFlops) / peak;
   const step = Math.max(memTime, compTime);
   const tput = roof_batch / step;
+  const free = roof_gpu.mem * 1e9 - weightBytes;
+  const kvPerReq = 2 * L * hKV * dh * kvBytes * roof_ctx;
+  const maxBatch = Math.max(0, Math.floor(free / kvPerReq));
+  const over = weightBytes + kvBytesTotal > roof_gpu.mem * 1e9;
   return html`${simCards([
     ["가중치 메모리", `${(weightBytes / 1e9).toFixed(2)} GB`],
     ["KV Cache", `${(kvBytesTotal / 1e9).toFixed(2)} GB`],
+    ["올릴 수 있는 최대 Batch", `${maxBatch.toLocaleString("en-US")} (HBM ${roof_gpu.mem} GB)`],
     ["이론적 Decode step 시간", `${(step * 1e3).toFixed(2)} ms`],
     ["이론적 전체 Throughput", `${Math.round(tput).toLocaleString("en-US")} tokens/s`]
   ])}
   <p>Memory time — ${(memTime * 1e3).toFixed(2)} ms<br>
   Compute time — ${(compTime * 1e3).toFixed(2)} ms<br>
-  현재 병목: <b>${memTime >= compTime ? "Memory Bandwidth" : "Compute"}</b></p>`;
+  현재 병목: <b>${memTime >= compTime ? "Memory Bandwidth" : "Compute"}</b></p>
+  ${over ? html`<p style="color:crimson"><b>메모리 초과:</b> 가중치와 KV Cache가 HBM 용량(${roof_gpu.mem} GB)을 넘으므로 이 Batch는 올릴 수 없다. 위 Throughput은 올릴 수 있다고 가정한 값이다.</p>` : ""}`;
 }
 ```
 
-312 TFLOPS, 고정된 GQA 구조, BF16 KV Cache를 가정한 이상적 모델이다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
+GPU 프리셋은 dense BF16 Peak, HBM Bandwidth, HBM 용량(A100 80GB: 312 TFLOPS / 2.039 TB/s / 80 GB, H100 SXM: 989 TFLOPS / 3.35 TB/s / 80 GB, H200: 989 TFLOPS / 4.8 TB/s / 141 GB, B200: 2.25 PFLOPS / 8 TB/s / 약 180 GB)의 대략적인 사양이며 SKU에 따라 조금씩 다르다. 최대 Batch는 가중치를 뺀 HBM을 요청당 KV Cache로 나눈 값이고 Activation과 Workspace는 고려하지 않는다. 고정된 GQA 구조, BF16 KV Cache를 가정한 이상적 모델이다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
 
 Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요청의 KV Cache를 읽는 비용은 계속 증가한다.
 
@@ -1193,6 +1205,10 @@ x = output_proj(x)
 
 GPU 연산 자체가 매우 짧다면 CPU의 Python/C++ 실행, CUDA API 호출, Kernel Launch 비용이 무시할 수 없는 수준이 된다.
 
+크기를 가늠해 보자. 32-layer 모델의 Decode step 하나는 layer당 Kernel을 10~20개 실행하므로 대략 320~640개, 중간값으로 480개의 Kernel을 실행한다. Kernel 하나를 띄우는 CPU 측 비용(Python 호출, 연산자 디스패치, CUDA API)을 5~20 µs로 가정하면 CPU가 Launch에만 쓰는 시간은 $480\times5\ \mu s=2.4$ ms에서 $480\times20\ \mu s=9.6$ ms다. 4.3절에서 Batch가 작을 때 Decode step의 GPU 시간이 약 7 ms였으므로, GPU가 Kernel을 실행하는 속도보다 CPU가 Launch하는 속도가 느려지면 GPU가 다음 Kernel을 기다리는 시간이 생긴다. 이 Kernel 수와 Launch 비용은 모델과 구현에 따라 다른 가정값이다. 모델이 작고 Batch가 작아서 GPU Kernel이 짧을수록 Launch 비용의 비중이 커지므로 CUDA Graph의 효과도 커진다.
+
+큰 Prefill에는 효과가 작다. Prefill은 토큰 수가 많아 Kernel 하나가 수 ms 이상 걸리기도 하므로 Launch 비용의 비중이 작고, Prompt 길이가 요청마다 달라 Graph로 고정할 shape도 많기 때문이다. 그래서 CUDA Graph는 주로 Decode에 적용한다.
+
 #### Eager Execution vs CUDA Graph
 
 ```{ojs}
@@ -1260,7 +1276,7 @@ for _ in range(10):
 torch.cuda.synchronize()
 ```
 
-여기서 핵심은 `x`의 메모리 주소를 유지한다는 것이다.
+여기서 핵심은 `x`의 메모리 주소를 유지한다는 것이다. 출력 `y`도 Capture 때 할당된 같은 메모리이므로 `graph.replay()`를 다시 호출하면 이전 결과가 덮어써진다. 이전 결과가 필요하면 Replay 직후에 `y.clone()`으로 복사해 두어야 한다.
 
 CUDA Graph는 Capture 시점의 GPU 작업 및 메모리 주소 등에 의존하기 때문에 일반적으로 입력 shape나 실행 구조를 임의로 바꾸기 어렵다.
 
@@ -1289,9 +1305,9 @@ def select_graph(batch_size):
     return None  # eager fallback
 ```
 
-실제 Batch Size가 12라면 16에 대한 Graph를 실행하고 남는 슬롯을 안전하게 Padding할 수 있다.
+실제 Batch Size가 12라면 16에 대한 Graph를 실행하고 남는 4개 슬롯을 Padding한다. 이 슬롯은 입력을 0 같은 더미 토큰으로 채우고, KV Cache를 쓰는 위치(slot mapping)도 어떤 요청도 쓰지 않는 더미 Slot으로 지정하며, 출력은 버린다. 그래야 실제 요청의 KV Cache가 오염되지 않는다. Padding의 비용은 슬롯 16개 중 4개, 즉 25%의 연산이 낭비된다는 점이다. 다만 Decode는 Memory-bound라서 가중치를 읽는 시간이 대부분이고 더미 슬롯이 추가하는 시간은 작다. Capture할 Batch Size를 촘촘하게 둘수록 Padding 낭비는 줄지만 Graph가 늘어 Capture 시간과 메모리가 늘어난다.
 
-다만 현대 엔진에서는 전체 Graph Capture뿐만 아니라 piecewise capture 등 더 다양한 전략도 사용한다.
+Attention은 요청마다 Context 길이와 Block Table이 달라서 Graph에 고정하기 어렵다. 그래서 현대 엔진은 모델 전체를 하나의 Graph로 Capture하는 Full Graph 방식 외에 piecewise capture도 쓴다. Piecewise는 모델을 Attention 앞뒤로 잘라, Attention은 Graph 밖에서 Eager로 실행하고 나머지 구간(Linear, Norm, 활성화 함수 등)만 구간별 Graph로 Capture하는 방식이다. vLLM V1은 `torch.compile`로 모델을 구간으로 나눈 piecewise Graph를 기본으로 쓰고, Attention Backend가 지원하면 Decode 전용 Batch에는 Full Graph를 함께 쓰는 모드(`FULL_AND_PIECEWISE`)를 기본값으로 둔다(2026년 말 기준, 버전에 따라 기본값이 다르다).
 
 CUDA Graph는 모델의 FLOPs 자체를 줄이지 않는다. CPU-GPU 실행 오버헤드를 줄이는 기술이라는 점을 기억해야 한다.
 
@@ -1543,15 +1559,19 @@ $$ T_{\text{transfer}}\geq \frac{M_{\text{KV}}}{BW_{\text{network}}} $$
 
 앞서 정의한 모델의 8,192-token Context는 1 GiB의 KV Cache를 생성한다.
 
-| 전송 대역폭   | 이상적 최소 전송 시간 |
-| -------- | ------------ |
-| 10 Gbps  | 859 ms       |
-| 100 Gbps | 85.9 ms      |
-| 400 Gbps | 21.5 ms      |
-| 100 GB/s | 10.7 ms      |
-| 450 GB/s | 2.39 ms      |
+| 전송 경로                                      | 이상적 최소 전송 시간 | Prefill 시간 대비 |
+| ------------------------------------------ | ------------ | ------------- |
+| 10 Gbps Ethernet                           | 859 ms       | 234%          |
+| 100 Gbps Network                           | 85.9 ms      | 23%           |
+| 400 Gbps Network (InfiniBand NDR, RoCE 등)  | 21.5 ms      | 5.8%          |
+| 100 GB/s 링크 (가정값)                          | 10.7 ms      | 2.9%          |
+| NVLink 4 (H100, 방향당 약 450 GB/s)            | 2.39 ms      | 0.65%         |
 
 이 수치는 프로토콜, 동기화, 직렬화, topology, contention 등을 제외한 이상적인 하한이다.
+
+"Prefill 시간 대비"는 같은 8,192-token Prompt를 A100 BF16 Peak(312 TFLOPS)로 처리하는 시간을 기준으로 한다. 가중치 연산만 세면 $2\times7\text{B}\times8192\approx115$ TFLOPs이므로 약 0.37 s이고, Attention 연산과 실제 연산 효율(Peak의 일부만 달성)을 반영하면 Prefill 시간은 더 길어진다. 따라서 Prefill 시간이 분모인 이 비율은 상한에 가깝다.
+
+토큰당 KV는 128 KiB이고 토큰당 Prefill 가중치 연산은 14 GFLOPs이므로, 전송량과 연산량의 비는 Context 길이와 거의 무관하다(Attention 연산은 Context가 길수록 늘어 비율을 더 낮춘다). 비율을 정하는 것은 모델의 KV 크기(GQA·MLA로 줄어든다. Chapter 3의 MLA 절 참조)와 GPU의 FLOPs 대비 네트워크 대역폭이다. 일반적인 Disaggregation은 Prefill과 Decode 인스턴스를 서로 다른 노드에 두므로, 실제 경로는 위 표에서 NVLink보다 400 Gbps급 RDMA 쪽에 가깝다. TP로 나눈 인스턴스는 GPU마다 자기 KV Shard를 병렬로 보내므로 유효 대역폭이 GPU 수만큼 늘어난다. 각 링크의 대역폭은 Chapter 5의 PCIe·NVLink 절에서 다룬다.
 
 #### KV Transfer Calculator
 
@@ -1561,8 +1581,8 @@ viewof kvt_bw = Inputs.select(new Map([
   ["10 Gbps Ethernet", 10e9 / 8],
   ["100 Gbps Network", 100e9 / 8],
   ["400 Gbps Network", 400e9 / 8],
-  ["100 GB/s GPU Link", 100e9],
-  ["450 GB/s GPU Link", 450e9]
+  ["100 GB/s Link (가정값)", 100e9],
+  ["NVLink 4 (H100, 방향당 450 GB/s)", 450e9]
 ]), {value: 400e9 / 8, label: "Effective Link Bandwidth"})
 ```
 
@@ -1570,9 +1590,12 @@ viewof kvt_bw = Inputs.select(new Map([
 {
   const bytes = kvt_ctx * 2 * 32 * 8 * 128 * 2;
   const ms = (bytes / kvt_bw) * 1e3;
+  const prefillMs = (2 * 7e9 * kvt_ctx / 312e12) * 1e3;
   return simCards([
     ["KV Cache 크기", `${(bytes / 2 ** 30).toFixed(2)} GiB`],
-    ["최소 전송 시간", `${ms.toFixed(2)} ms`]
+    ["최소 전송 시간", `${ms.toFixed(2)} ms`],
+    ["같은 Prompt의 Prefill 시간 (A100, 가중치 연산만)", `${(prefillMs).toFixed(1)} ms`],
+    ["전송 시간 / Prefill 시간", `${(100 * ms / prefillMs).toFixed(1)}%`]
   ]);
 }
 ```
@@ -1585,15 +1608,17 @@ Disaggregation이 유리하려면 Prefill과 Decode를 분리해서 얻는 이�
 
 요청 도착률을 $\lambda$, 평균 입력 토큰 수를 $E[T_{\text{in}}]$, 평균 출력 토큰 수를 $E[T_{\text{out}}]$이라고 하자.
 
-GPU 하나의 Prefill 처리량이 $C_p$, Decode 처리량이 $C_d$라면:
+GPU 하나의 Prefill 처리량이 $C_p$, Decode 처리량이 $C_d$라면 Queue가 쌓이지 않기 위한 최소 조건은 다음과 같다.
 
-$$ N_pC_p>\lambda E[T_{\text{in}}] $$
+$$ N_pC_p\geq\lambda E[T_{\text{in}}] $$
 
-$$ N_dC_d>\lambda E[T_{\text{out}}] $$
+$$ N_dC_d\geq\lambda E[T_{\text{out}}] $$
+
+$C_p$와 $C_d$는 GPU의 고유한 상수가 아니다. 4.3절에서 본 것처럼 Decode 처리량은 Batch Size가 커질수록 올라가지만 그만큼 TPOT가 나빠진다. 따라서 $C_d$는 "TPOT SLO를 만족하는 최대 Batch에서의 처리량" $C_d(\text{SLO}_{\text{TPOT}})$로 정의해야 하고, $C_p$도 TTFT SLO를 만족하는 범위의 처리량 $C_p(\text{SLO}_{\text{TTFT}})$다. 4.3절의 모델(Context 2,048, $T_{\text{step}}=7+0.15B$ ms)에서 TPOT를 20 ms 이하로 제한하면 $B\leq86$이고 이때 처리량은 약 4,300 tokens/s다. SLO를 30 ms로 완화하면 $B\leq153$, 약 5,100 tokens/s까지 올라간다. SLO를 만족하는 범위에서 Goodput(11.3절)을 최대로 하는 Pool 구성과 Parallelism을 탐색하도록 확장한 연구가 Part 15의 DistServe다.
 
 예를 들어 초당 10개의 요청이 들어오고 평균 입력 길이 2,000, 평균 출력 길이 500이라고 하자.
 
-Prefill GPU가 10,000 tokens/s, Decode GPU가 1,000 tokens/s를 처리한다면 이상적인 최소 부하 기준은 각각 GPU 2개와 5개에 해당한다.
+Prefill GPU가 10,000 tokens/s, Decode GPU가 1,000 tokens/s를 처리한다면 이상적인 최소 부하 기준은 각각 GPU 2개와 5개에 해당한다. 여기서 1,000 tokens/s는 파라미터가 큰 모델이나 엄격한 TPOT SLO 때문에 Batch를 작게 유지해야 하는 상황을 가정한 값이다. 앞의 7B 모델·TPOT 20 ms 조건($C_d\approx4{,}300$ tokens/s)이라면 Decode GPU는 $5{,}000/4{,}300\approx1.2$, 즉 2개가 필요하다.
 
 실제 서비스에서는 큐가 계속 증가하지 않도록 이보다 많은 처리 여유가 필요하다.
 
@@ -1640,7 +1665,9 @@ $$ \sum_i\Delta B_i\leq B_{\text{free}} $$
 
 목적함수는 서비스의 목표에 따라 달라진다.
 
-$$ \max_x \sum_i w_iU_i(x_i) -\lambda_1C_{\text{latency}} -\lambda_2C_{\text{preemption}} $$
+$$ \max_x \sum_i w_iU_i(x_i) -\gamma_1C_{\text{latency}} -\gamma_2C_{\text{preemption}} $$
+
+여기서 $\gamma_1,\gamma_2$는 각 비용에 곱하는 가중치다. 9.4절과 11.4절에서 요청 도착률로 쓰는 $\lambda$와 구분하려고 다른 기호를 썼다.
 
 실제 Serving Engine은 매 iteration마다 복잡한 수학적 최적화 문제를 정확하게 푸는 대신 비용이 낮은 Heuristic을 사용하는 경우가 많다.
 
@@ -1674,6 +1701,8 @@ GPU의 KV Cache 공간이 부족해지면 실행 중인 요청을 중단해야 �
 | 긴 Context  | 재연산 부담 증가     | 전송량 증가                 |
 | 주요 병목      | Compute       | PCIe/Network bandwidth |
 
+vLLM은 2025년에 V1 엔진으로 전환하면서 V0의 CPU Swap Preemption을 제거했고, V1 Scheduler의 Preemption은 Recomputation 방식으로 동작한다. 옛 블로그나 논문에서 보이는 Swap Space 옵션은 V0 기준이다. KV Cache를 CPU 메모리 등으로 내리는 기능은 Preemption과 분리되어 KV Connector(OffloadingConnector 등)로 제공된다(2026년 말 기준). Recomputation도 Prefix Cache에 남아 있는 Block이 있으면 그 부분은 다시 계산하지 않을 수 있다.
+
 Preemption이 빈번하다면 GPU 메모리를 과도하게 사용하고 있거나 admission control이 적절하지 않을 가능성이 있다.
 
 ### 10.5 Scheduler의 개념적 코드
@@ -1682,37 +1711,47 @@ Preemption이 빈번하다면 GPU 메모리를 과도하게 사용하고 있거�
 def schedule(running, waiting, kv_manager, budget):
     scheduled = []
 
-    # 1. 진행 중인 Decode 우선 처리
-    for req in running:
-        if budget <= 0:
+    i = 0
+    while i < len(running) and budget > 0:
+        req = running[i]
+        num_tokens = min(req.pending_tokens, budget)
+
+        while not kv_manager.can_allocate(req, num_tokens):
+            victim = running.pop()
+            kv_manager.free(victim)
+            victim.num_computed_tokens = 0
+            waiting.insert(0, victim)
+            if victim is req:
+                break
+        else:
+            kv_manager.allocate(req, num_tokens)
+            scheduled.append((req, num_tokens))
+            budget -= num_tokens
+            i += 1
+
+    while waiting and budget > 0:
+        req = waiting[0]
+        num_tokens = min(req.pending_tokens, budget)
+
+        if not kv_manager.can_allocate(req, num_tokens):
             break
 
-        if kv_manager.can_allocate(req, 1):
-            kv_manager.allocate(req, 1)
-            scheduled.append((req, 1))
-            budget -= 1
-
-    # 2. 남은 Token Budget으로 Prefill
-    for req in waiting:
-        if budget <= 0:
-            break
-
-        num_tokens = min(
-            req.remaining_prompt_tokens,
-            budget,
-        )
-
-        if not kv_manager.can_allocate(
-            req, num_tokens
-        ):
-            continue
-
+        waiting.pop(0)
+        running.append(req)
         kv_manager.allocate(req, num_tokens)
         scheduled.append((req, num_tokens))
         budget -= num_tokens
 
     return scheduled
 ```
+
+이 코드는 세 가지를 13.3절의 `pending_tokens` 구조로 처리한다.
+
+- **Chunked Prefill 중인 요청:** running의 요청은 토큰 1개가 아니라 `min(req.pending_tokens, budget)`만큼 받는다. 아직 Prompt가 남은 요청은 Budget이 허용하는 만큼 Chunk를 이어서 처리하고, Decode 중인 요청은 `pending_tokens`가 1이므로 토큰 1개를 받는다.
+- **메모리 부족과 Preemption:** running 요청의 KV Block을 할당하지 못하면 running 맨 뒤의 요청(가장 늦게 들어온 요청)부터 Block을 반납시키고 waiting 맨 앞으로 돌려보낸다(10.4절의 Recomputation). `num_computed_tokens`를 0으로 되돌리므로 나중에 Prompt와 이미 생성한 토큰을 다시 Prefill한다. 자기 자신이 맨 뒤라면 자기가 Preempt된다.
+- **waiting의 FCFS 순서:** 맨 앞 요청이 메모리 때문에 들어가지 못하면 `break`로 대기열 처리를 멈춘다. `continue`로 건너뛰고 뒤의 짧은 요청을 먼저 받으면 긴 요청이 계속 밀리는 starvation이 생기고 FCFS가 깨진다. vLLM도 이 경우 대기열 처리를 멈춘다.
+
+13.4절의 Mini Engine Scheduler는 구현을 단순하게 하려고 `continue`를 쓰고 Preemption도 생략한다. 위 코드와 어떻게 다른지 비교하고, 13.4절의 `continue`가 어떤 입력에서 긴 요청을 굶기는지 직접 찾아보는 것을 연습 문제로 권한다.
 
 실제 엔진에서는 Prefill과 Decode를 별도의 특수한 상태로만 다루지 않고, 각 요청의 계산된 토큰 수와 앞으로 계산해야 할 토큰 수를 중심으로 통합 관리할 수도 있다.
 
@@ -1817,9 +1856,13 @@ $$ L=\lambda W $$
 
 초당 20개의 요청을 처리하고 평균 응답 시간이 5초라면 시스템 내부에는 평균적으로 100개의 요청이 존재한다.
 
-단순한 M/M/1 Queue에서는:
+이 100개는 곧 KV Cache 용량 요구량이다. 각 요청이 Context 2,048토큰의 KV Cache(3.1절의 7B 모델 기준 256 MiB)를 가진다고 가정하면 $100\times256\ \text{MiB}=25\ \text{GiB}$가 필요하다. 가중치 14 GB와 함께 A100 80GB 한 장에 올라가므로 용량 기준으로는 GPU 1개로 충분하다. 응답 시간이 10초로 늘어나면 시스템 내부 요청이 200개로 늘어 50 GiB가 필요하고, 4.3절에서 구한 한 장당 최대 약 245개 요청에 가까워진다. 도착률 $\lambda$와 목표 체류 시간 $W$에서 동시 요청 수 $L$, 필요한 KV 메모리, 필요한 GPU 수를 차례로 구하는 것이 Little's Law를 용량 계획에 쓰는 방식이다.
 
-$$ W=\frac{1}{\mu-\lambda} $$
+단순한 M/M/1 Queue(도착이 Poisson이고 서비스 시간이 지수분포인 서버 1대)에서는 서비스율 $\mu$(서버가 단위 시간에 처리할 수 있는 요청 수)와 이용률 $\rho=\lambda/\mu$를 정의하면:
+
+$$ W=\frac{1}{\mu-\lambda}=\frac{1}{\mu(1-\rho)} $$
+
+$\mu=10$ req/s라고 하면 $\rho=0.5$일 때 $W=0.2$ s, $\rho=0.9$일 때 1 s, $\rho=0.99$일 때 10 s다. 이용률이 1에 가까워질수록 $W$가 발산하므로, 평균 부하가 서비스 용량에 가까워지기 전에 지연이 급격하게 나빠진다. 14.2절 벤치마크의 `--request-rate`가 요청을 Poisson 과정으로 보내는 것도 이 모델과 같은 가정이다.
 
 실제 LLM Serving은 동적 배치와 가변 서비스 시간 때문에 M/M/1 모델과 정확히 일치하지 않지만, 시스템이 포화될수록 지연이 급격하게 증가하는 직관을 얻을 수 있다.
 
@@ -1845,6 +1888,8 @@ $$ W=\frac{1}{\mu-\lambda} $$
 **vLLM**
 
 범용 고성능 LLM Serving Engine. 모델 호환성, 동적 스케줄링, 메모리 관리, 다양한 하드웨어 지원이 강점이다.
+
+이 챕터는 2025년에 V0를 대체한 V1 엔진을 기준으로 한다. V1 Scheduler는 Prefill과 Decode를 구분하지 않고 요청마다 `num_computed_tokens`와 처리할 토큰 수를 정해 토큰 단위로 스케줄링하며(13.4절의 Unified Scheduler와 같은 구조), Chunked Prefill과 Prefix Caching을 기본으로 켠다. V0 구조를 설명하는 자료와 구조가 다르므로 글의 작성 시점이 V1 이후인지 확인해야 한다. 이 절의 엔진 현황은 2026년 말 기준이며 버전에 따라 바뀐다.
 
 [GitHub](https://github.com/vllm-project/vllm) · [Documentation](https://docs.vllm.ai/)
 
@@ -1893,7 +1938,7 @@ TensorRT-LLM은 다음과 같은 하드웨어 특화 최적화를 적극적으�
 
 예전 TensorRT-LLM의 대표적인 실행 방식은 모델을 미리 최적화된 TensorRT Engine으로 Build하는 것이었다.
 
-다만 현대 TensorRT-LLM에는 PyTorch 기반 실행 경로도 있으므로 항상 별도의 Engine Build가 필수라고 이해하면 안 된다.
+TensorRT-LLM 1.0(2025)부터는 PyTorch 기반 경로가 기본 경로이고 `trtllm-serve`의 기본 Backend도 PyTorch다. 이후 릴리스(1.2)에서 TensorRT Engine Build 경로(`trtllm-build`)는 제거되어 Hugging Face 모델을 바로 서빙할 수 있다(2026년 말 기준). 따라서 Engine Build를 전제로 한 옛 튜토리얼은 현재 버전과 맞지 않는다.
 
 ### 12.4 어떤 엔진부터 공부해야 하는가?
 

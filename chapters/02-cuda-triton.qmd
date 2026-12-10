@@ -225,8 +225,10 @@ NVIDIA GPU마다 지원하는 명령어와 하드웨어 기능이 다르다.
 | A100     | Ampere       | 8.0                |
 | RTX 3090 | Ampere       | 8.6                |
 | RTX 4090 | Ada Lovelace | 8.9                |
-| H100     | Hopper       | 9.0                |
+| H100, H200 | Hopper     | 9.0                |
 | B200     | Blackwell    | 10.0               |
+| B300     | Blackwell Ultra | 10.3            |
+| RTX 5090 | Blackwell    | 12.0               |
 
 동일한 CUDA 소스 코드라도 GPU 아키텍처에 따라 다른 SASS가 생성될 수 있다.
 
@@ -247,6 +249,26 @@ GPU Native Binary만 생성할 수도 있다.
 ```bash
 nvcc -O3 -arch=sm_86 -cubin kernel.cu -o kernel.cubin
 ```
+
+`-arch=sm_86`은 `-gencode arch=compute_86,code=[sm_86,compute_86]`의 축약형이다. SASS(Cubin)와 PTX를 함께 실행 파일에 넣는다는 뜻이다. 여러 아키텍처를 한 파일에 담을 때는 `-gencode`를 반복한다.
+
+```bash
+nvcc -O3 \
+  -gencode arch=compute_80,code=sm_80 \
+  -gencode arch=compute_86,code=sm_86 \
+  -gencode arch=compute_90,code=[sm_90,compute_90] \
+  kernel.cu -o kernel
+```
+
+실행 파일에 들어 있는 코드가 GPU에서 실행되는지는 다음 규칙으로 정해진다.
+
+- Cubin(`sm_XY`)은 같은 Major 버전에서 Minor 버전이 같거나 높은 GPU에서만 실행된다. `sm_86` Cubin은 8.6과 8.9 GPU에서는 실행되지만 8.0 GPU와 9.0 GPU에서는 실행되지 않는다.
+- PTX(`compute_XY`)는 더 높은 Compute Capability의 GPU에서 Driver가 JIT로 컴파일해 실행할 수 있다. 2.4절의 JIT가 이 경로이다.
+- `sm_90a`, `sm_100a`처럼 `a`가 붙은 아키텍처 전용 Target은 해당 아키텍처에서만 실행되고, 이후 GPU로 이어지는 호환성이 없다. WGMMA 같은 Hopper 전용 명령어(8.6절)가 이 Target을 요구한다.
+
+새 GPU가 나온 직후 PyTorch 같은 Wheel이 `no kernel image is available for execution on the device` 오류를 내는 것도 이 규칙 때문이다. Wheel에 새 GPU와 호환되는 Cubin도, JIT 가능한 PTX도 들어 있지 않으면 실행할 코드가 없다. 오류가 나면 `torch.cuda.get_arch_list()`로 Wheel이 포함한 아키텍처를 확인하고, 새 GPU를 지원하는 빌드로 바꿔야 한다.
+
+CUDA 13.0부터는 Maxwell, Pascal, Volta 대상의 오프라인 컴파일 지원이 제거되었으므로, 표의 V100을 대상으로 하려면 CUDA 12.x Toolkit이 필요하다. RTX 5090(12.0)과 B300(10.3)은 CUDA 12.8 이후 Toolkit에서 지원하는 것으로 알려져 있으나, 정확한 최소 버전은 NVIDIA 릴리스 노트에서 확인해야 한다.
 
 ### 2.4 AOT와 JIT Compilation
 
@@ -492,11 +514,19 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 ```
 
 ```{ojs}
+viewof sched_warps = Inputs.range([1, 8], {value: 4, step: 1, label: "Scheduler당 Warp 수"})
+viewof sched_lat = Inputs.range([1, 12], {value: 3, step: 1, label: "명령어 Latency (Cycle)"})
+viewof sched_ilp = Inputs.range([1, 4], {value: 1, step: 1, label: "Warp당 연속 발행 가능한 독립 명령어 수 (ILP)"})
+```
+
+```{ojs}
 {
-  const nWarps = 4, nCycles = 16, latency = 3;
+  const nWarps = sched_warps, nCycles = 24, latency = sched_lat, ilp = sched_ilp;
   const readyAt = Array(nWarps).fill(0);
   const lastIssued = Array(nWarps).fill(-1);
+  const inGroup = Array(nWarps).fill(0);
   const rows = [];
+  let issuedCount = 0;
   for (let c = 0; c < nCycles; c++) {
     const ready = d3.range(nWarps).filter((w) => readyAt[w] <= c);
     const pick = ready.length ? d3.least(ready, (w) => lastIssued[w]) : null;
@@ -505,24 +535,43 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
       rows.push({cycle: c, warp: `Warp ${w}`, state});
     }
     if (pick !== null) {
+      issuedCount++;
       lastIssued[pick] = c;
-      readyAt[pick] = c + 1 + latency;
+      inGroup[pick]++;
+      if (inGroup[pick] < ilp) {
+        readyAt[pick] = c + 1;
+      } else {
+        readyAt[pick] = c + 1 + latency;
+        inGroup[pick] = 0;
+      }
     }
   }
-  return Plot.plot({
-    height: 200,
+  const needed = Math.ceil(1 + latency / ilp);
+  const chart = Plot.plot({
+    height: 40 + 24 * nWarps,
     marginLeft: 60,
     x: {label: "Cycle", tickFormat: (d) => d},
     y: {label: null},
     color: {legend: true, domain: ["Issued", "Eligible", "Stalled"], range: ["#2f6fd6", "#9fd49a", "#d0d4da"]},
     marks: [Plot.cell(rows, {x: "cycle", y: "warp", fill: "state", inset: 1})]
   });
+  return html`${simCards([
+    ["Issue Slot 활용률", `${(issuedCount / nCycles * 100).toFixed(0)}%`],
+    ["Stall을 없애는 데 필요한 Warp 수", `${needed}`],
+    ["현재 Warp 수", `${nWarps}`]
+  ])}${chart}`;
 }
 ```
 
-여러 Warp를 번갈아 실행하여 지연을 숨기는 개념도.
+여러 Warp를 번갈아 실행하여 지연을 숨기는 개념도. Warp 수, Latency, ILP를 바꾸면 Stall이 생기고 사라지는 조건을 볼 수 있다. 기본값(Warp 4개, Latency 3 Cycle, ILP 1)은 Warp 수가 정확히 Latency + 1이라 Stall이 없는 경우이다.
 
-GPU가 느릴 때 단순히 Occupancy만 높이는 것이 아니라 Eligible Warp가 충분한지, 어떤 이유로 Warp가 Stall되는지 확인해야 한다.
+Latency를 숨기는 데 필요한 Warp 수는 Little's Law로 구할 수 있다. 동시에 진행 중이어야 하는 명령어 수는 Latency에 Cycle당 발행 수를 곱한 값이고, Warp 하나가 독립 명령어를 ILP개씩 이어서 발행할 수 있으면 필요한 Warp 수는 그만큼 줄어든다.
+
+$$ W_{\text{needed}}\approx 1+\frac{L}{\text{ILP}} $$
+
+Global Memory Load처럼 Latency $L$이 약 400 Cycle이고 ILP가 4이면 Scheduler 하나에 약 100개의 Warp가 필요하다. RTX 3090의 SM은 최대 48 Warp를 상주시키고 Scheduler가 4개이므로 Scheduler당 12 Warp가 상한이다. Occupancy만으로는 Memory Latency를 숨길 수 없으므로, 한 Thread가 여러 Load를 연달아 발행하게 하거나(ILP), Tiling과 Pipelining으로 Load를 미리 발행해 두어야 한다. Register를 더 써서 ILP를 높이는 방식이 낮은 Occupancy에서도 높은 성능을 내는 이유이며, Volkov가 "Better Performance at Lower Occupancy"(GTC 2010)에서 이를 실험으로 보였다.
+
+GPU가 느릴 때 단순히 Occupancy만 높이는 것이 아니라 Eligible Warp가 충분한지, 어떤 이유로 Warp가 Stall되는지 확인해야 한다. Nsight Compute가 보여 주는 Stall 원인의 종류는 16.3절에서 정리한다.
 
 ### 4.3 Occupancy의 수학적 계산
 
@@ -538,26 +587,33 @@ $$ B_{\text{regs}}= \left\lfloor \frac{R_{\text{SM}}} {R_{\text{thread}}T_{\text
 
 $$ B_{\text{smem}}= \left\lfloor \frac{S_{\text{SM}}}{S_{\text{block}}} \right\rfloor $$
 
+Occupancy는 상주 Block의 Warp 수를 SM이 상주시킬 수 있는 최대 Warp 수로 나눈 값이다(Chapter 1의 정의와 같다).
+
+$$ \text{Occupancy}=\frac{B_{\text{resident}}\times T_{\text{block}}/32}{W_{\text{max}}} $$
+
+RTX 3090의 SM은 $T_{\text{SM}}=1{,}536$ Thread, 즉 $W_{\text{max}}=48$ Warp까지 상주시킬 수 있다. Block이 256 Thread이고 Thread당 Register를 64개 쓰면 $B_{\text{regs}}=\lfloor 65{,}536/(64\times256)\rfloor=4$, $B_{\text{threads}}=\lfloor1{,}536/256\rfloor=6$이므로 $B_{\text{resident}}=4$이다. 상주 Warp는 $4\times8=32$개이고 Occupancy는 $32/48=66.7\%$이다. 이때 Register가 병목이다.
+
 예를 들어 RTX 3090의 SM 자원 한도를 단순화하여 다음 계산기를 만들어 볼 수 있다.
 
 #### Interactive SM Occupancy Calculator
 
-SM 8.6 기반 단순 모델 · 1,536 Threads · 65,536 Registers · 최대 100 KiB Shared Memory
+SM 8.6 기반 단순 모델 · 1,536 Threads · 65,536 Registers · 최대 100 KiB Shared Memory (Block당 1 KiB는 시스템 예약)
 
 ```{ojs}
 viewof occ_threads = Inputs.radio([128, 256, 512, 1024], {value: 256, label: "Threads per Block"})
 viewof occ_regs = Inputs.range([16, 255], {value: 64, step: 1, label: "Registers per Thread"})
-viewof occ_smem = Inputs.range([0, 100], {value: 16, step: 1, label: "Shared Memory per Block (KiB)"})
+viewof occ_smem = Inputs.range([0, 99], {value: 16, step: 1, label: "Shared Memory per Block (KiB)"})
 ```
 
 ```{ojs}
 {
-  const T_SM = 1536, R_SM = 65536, S_SM = 100, B_HW = 16, MAX_WARPS = T_SM / 32;
-  const bThreads = Math.floor(T_SM / occ_threads);
-  const bRegs = Math.floor(R_SM / (occ_regs * occ_threads));
-  const bSmem = occ_smem === 0 ? Infinity : Math.floor(S_SM / occ_smem);
-  const resident = Math.min(bThreads, bRegs, bSmem, B_HW);
+  const T_SM = 1536, R_SM = 65536, S_SM = 100, S_RESERVED = 1, B_HW = 16, MAX_WARPS = T_SM / 32;
   const warpsPerBlock = occ_threads / 32;
+  const bThreads = Math.floor(T_SM / occ_threads);
+  const regsPerWarp = Math.ceil(occ_regs * 32 / 256) * 256;
+  const bRegs = Math.floor(R_SM / (regsPerWarp * warpsPerBlock));
+  const bSmem = Math.floor(S_SM / (occ_smem + S_RESERVED));
+  const resident = Math.min(bThreads, bRegs, bSmem, B_HW);
   const residentWarps = resident * warpsPerBlock;
   const occupancy = residentWarps / MAX_WARPS;
   const cells = d3.range(MAX_WARPS).map((i) => ({
@@ -572,22 +628,28 @@ viewof occ_smem = Inputs.range([0, 100], {value: 16, step: 1, label: "Shared Mem
   return html`${simCards([
     ["Thread 제한", `${bThreads} Blocks`],
     ["Register 제한", `${bRegs} Blocks`],
-    ["Shared Memory 제한", bSmem === Infinity ? "제한 없음" : `${bSmem} Blocks`],
+    ["Shared Memory 제한", `${bSmem} Blocks`],
     ["Hardware Block 제한", `${B_HW} Blocks`]
   ])}${simCards([
-    ["Resident Blocks", `${resident}`],
-    ["Theoretical Occupancy", `${(occupancy * 100).toFixed(1)}%`]
+    ["Resident Blocks", resident === 0 ? "0 (Launch 불가)" : `${resident}`],
+    ["Theoretical Occupancy", resident === 0 ? "-" : `${(occupancy * 100).toFixed(1)}%`]
   ])}${grid}`;
 }
 ```
 
-각 사각형은 Warp 하나. 실제 Occupancy는 Register 할당 단위, Shared Memory 설정, 예약 공간 등의 영향을 추가로 받는다.
+각 사각형은 Warp 하나. 이 계산기는 Register를 Warp 단위로 256개씩 올려서 할당하고, Block마다 Shared Memory 1 KiB를 더해서 계산한다. 그래서 기본값(16 KiB)의 Shared Memory 제한은 $\lfloor100/16\rfloor=6$이 아니라 $\lfloor100/17\rfloor=5$ Block이다. Resident Block이 0이면 Kernel이 Launch되지 않는다. 1,024 Thread에 Thread당 255 Register를 쓰는 Kernel이 이 경우이며, CUDA Runtime은 `too many resources requested for launch` 오류를 낸다.
+
+이 값은 Theoretical Occupancy이다. Kernel 실행 중에 Warp가 실제로 상주한 평균 비율인 Achieved Occupancy는 Block이 끝나는 시점의 불균형, Tail Effect(4.4절), Barrier 대기 때문에 이보다 낮게 측정된다. Nsight Compute는 두 값을 함께 보여 준다.
 
 Register 수를 증가시키거나 Shared Memory 사용량을 증가시키면 Occupancy가 감소하는 것을 확인할 수 있다.
 
 그렇다면 Register를 무조건 적게 사용하는 것이 좋을까?
 
 그렇지 않다. Register를 충분히 활용하면 데이터를 반복해서 읽는 비용을 줄일 수 있다. 반대로 Register를 강제로 줄이면 Register Spilling이 발생할 수 있다.
+
+Register 사용량은 컴파일러가 정하지만, 개발자가 상한을 줄 수 있다. Kernel 선언에 `__launch_bounds__(maxThreadsPerBlock, minBlocksPerMultiprocessor)`를 붙이면 컴파일러가 그 Block 크기와 상주 Block 수를 만족하도록 Register를 제한한다. 파일 전체에는 nvcc 옵션 `-maxrregcount=N`으로 Thread당 상한을 줄 수 있다. 상한이 너무 낮으면 Register가 Local Memory로 넘치는 Spilling이 생기므로, `-Xptxas -v` 출력(3.3절)의 spill 항목으로 확인한다.
+
+Block당 48 KiB를 넘는 Shared Memory는 Dynamic Shared Memory로 선언하고, Launch 전에 `cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)`로 허용량을 늘려야 한다. 이 설정을 하지 않으면 계산기에서 가능한 값이라도 Launch가 실패한다. Triton은 `num_stages`와 Tile 크기에서 필요한 양을 계산해 이 설정을 대신한다.
 
 이러한 상충 관계를 이해하는 것이 GPU 최적화의 핵심이다.
 
@@ -938,7 +1000,21 @@ Padding으로 각 행의 Bank 배치가 한 칸씩 이동
 :::
 ::::
 
-실제 CUDA Transpose Kernel은 다음과 같이 작성할 수 있다.
+Shared Memory가 필요한 이유부터 보자. Shared Memory 없이 전치하는 Naive Kernel은 다음과 같다.
+
+```cpp
+__global__ void transpose_naive(const float* input, float* output, int width, int height) {
+    int x = blockIdx.x * 32 + threadIdx.x;
+    int y = blockIdx.y * 32 + threadIdx.y;
+    if (x < width && y < height) {
+        output[x * height + y] = input[y * width + x];
+    }
+}
+```
+
+같은 Warp의 Thread는 `threadIdx.x`만 다르므로 읽기 `input[y * width + x]`는 연속 주소이고 Coalescing된다. 쓰기 `output[x * height + y]`는 Thread마다 `height` 원소(FP32이면 `4 * height` Byte)씩 떨어진 주소이다. 5.1절의 Stride 접근과 같아서, Thread마다 Sector 하나를 가져와 4 Byte만 쓰므로 Sector 효율이 4/32 = 12.5%이다. 읽기와 쓰기 중 하나는 반드시 열 방향이 되므로 Global Memory 접근 패턴만 바꿔서는 해결되지 않는다.
+
+해결 전략은 Global Memory는 항상 행 방향으로 읽고 쓰고, 행과 열의 방향 전환은 Shared Memory 안에서 하는 것이다. 한 Block이 32×32 Tile을 Shared Memory에 행 방향으로 적재하고, Tile 안에서 전치한 뒤 출력 위치로 행 방향으로 쓴다. 이때 Tile을 열 방향으로 읽는 단계가 앞의 $\operatorname{bank}(t,j)=(32t+j)\bmod32=j$ 식에 해당하므로 `[32][33]` Padding이 필요하다. 이 전략을 구현한 Kernel은 다음과 같다.
 
 ```cpp
 #define TILE 32
@@ -993,9 +1069,35 @@ transpose<<<grid, block>>>(
 );
 ```
 
-이 구현은 Global Memory의 Coalescing과 Shared Memory의 Bank Conflict를 함께 고려한 코드다.
+이 구현은 Global Memory의 Coalescing과 Shared Memory의 Bank Conflict를 함께 고려한 코드다. 코드의 세 가지 구조는 다음과 같다.
 
-고성능 Kernel에서는 단순 Padding뿐 아니라 Swizzling을 이용해 Shared Memory의 물리적 데이터 배치를 변경하기도 한다.
+- **Block 구성**: Block은 32×8 = 256 Thread이고 Tile은 32×32 = 1,024 원소이다. `ROWS` Loop를 4번 돌면서 Thread 하나가 `j = 0, 8, 16, 24`행의 원소 4개를 처리한다.
+- **쓰기 단계의 좌표 교환**: Tile을 전치하면 입력 Block $(b_x,b_y)$의 Tile이 출력의 $(b_y,b_x)$ 위치로 간다. 그래서 쓰기 단계에서는 `x`를 `blockIdx.y` 기준으로, `y`를 `blockIdx.x` 기준으로 다시 계산한다. 이렇게 하면 `threadIdx.x`가 출력의 연속 방향(열)을 가리키므로 Warp의 쓰기가 Coalescing된다.
+- **인덱스 뒤집기**: 적재 단계는 `tile[threadIdx.y + j][threadIdx.x]`로 행 방향으로 채우고, 출력 단계는 `tile[threadIdx.x][threadIdx.y + j]`로 읽는다. 읽기 단계에서 Warp 하나(같은 `threadIdx.y`, `threadIdx.x` = 0..31)는 Tile의 한 열을 읽으므로 위의 $\operatorname{bank}(t,j)$ 식에서 본 열 방향 접근에 해당한다. `tile[32][33]`이면 주소가 $33t+(\text{ty}+j)$이므로 Bank가 $(t+\text{ty}+j)\bmod32$가 되어 32개 Thread가 서로 다른 Bank에 접근한다. 적재 단계의 쓰기는 `tile[ty+j][tx]`이므로 연속 주소이고 Padding과 무관하게 Conflict가 없다.
+
+세 버전을 비교하면 다음과 같다.
+
+| 버전 | Global 읽기 | Global 쓰기 | Shared Memory |
+| --- | --- | --- | --- |
+| `transpose_naive` | Coalesced | Stride 접근, Sector 효율 12.5% | 사용 안 함 |
+| Shared Memory `[32][32]` | Coalesced | Coalesced | 열 방향 읽기에서 32-way Conflict |
+| Shared Memory `[32][33]` | Coalesced | Coalesced | Conflict 없음 |
+
+대역폭 순서는 Naive가 가장 낮고 Padding 버전이 가장 높을 것으로 예상할 수 있다. 실제 격차는 GPU와 행렬 크기에 따라 달라지므로 18절 실습에서 `transpose_naive.cu`와 직접 비교해 측정한다. 복사 Kernel의 대역폭을 상한으로 놓고 Transpose가 그에 얼마나 가까운지 보는 것이 일반적인 기준이다.
+
+### 6.5 XOR Swizzling
+
+Padding은 행마다 원소를 하나씩 밀어서 Bank를 어긋나게 하는 방식이다. 이 방식은 Shared Memory 용량을 더 쓰고, Tile 주소가 연속 배열이어야 하는 명령어와 맞지 않는 경우가 많다. `ldmatrix`, WGMMA, TMA는 Shared Memory Tile의 레이아웃을 정해진 규칙으로 요구하기 때문에, 현대 GEMM Kernel은 Padding 대신 XOR Swizzling을 쓴다. Swizzling은 용량을 늘리지 않고 데이터가 놓이는 위치를 XOR로 섞는다.
+
+FP16 원소는 2 Byte이므로 4 Byte Bank 하나에 두 원소가 들어가고 Bank 번호는 $\operatorname{bank}(i)=\lfloor i/2\rfloor\bmod32$가 된다. 그리고 `ldmatrix`나 128-bit Vectorized Load는 Thread당 16 Byte(FP16 8개)를 읽는다. 한 행이 FP16 64개(128 Byte)이면 행 하나는 16 Byte Chunk 8개로 나뉘고 Chunk 하나가 Bank 4개를 차지한다. 128-bit 접근은 Warp 전체가 한 번에 처리되지 않고 Thread 8개씩 묶어 여러 Phase로 나뉘어 처리되는 것으로 알려져 있다. 따라서 Conflict는 한 Phase 안의 8개 Thread가 서로 다른 Chunk(Bank 4개 묶음)를 읽는지로 판단한다.
+
+행 방향으로 Chunk 8개를 쓰는 경우에는 Chunk 번호가 달라서 Conflict가 없다. 열 방향으로 읽을 때, 즉 8개 행의 같은 Chunk 번호를 읽을 때가 문제이다. 한 행이 정확히 Bank 32개 전체이므로 행이 달라도 같은 Chunk 번호는 같은 Bank 4개로 가서 8-way Conflict가 생긴다. 행 번호로 Chunk 번호를 바꾸면 이 문제가 해소된다.
+
+$$ \text{chunk}'=\text{chunk}\oplus(\text{row}\bmod8) $$
+
+$\oplus$는 XOR이다. 같은 논리적 Chunk 번호라도 행마다 물리적 위치가 다르므로 8개 행의 같은 Chunk는 서로 다른 Bank 묶음에 놓인다. 행 방향 쓰기도 한 행 안에서 Chunk 순서만 섞이므로 여전히 Conflict가 없다. 8×8 Chunk 격자에서 Python으로 세어 보면 Swizzle이 없을 때 열 방향 읽기의 최대 Bank 중복은 8이고, XOR Swizzle을 적용하면 1이다.
+
+TMA에는 이 패턴이 `SWIZZLE_32B`, `SWIZZLE_64B`, `SWIZZLE_128B` 모드로 내장되어 있어서, 개발자가 Tile 폭에 맞는 모드를 지정하면 하드웨어가 Swizzle된 위치에 데이터를 쓴다. Triton과 CUTLASS도 이 패턴을 Shared Memory Layout으로 생성한다.
 
 ## 7. Tiling과 Register Blocking
 
@@ -1322,22 +1424,57 @@ cuobjdump --dump-sass tensor_core.cubin
 
 $$ C_{ij}=\sum_{k=1}^{K}A_{ik}B_{kj} $$
 
-낮은 정밀도로 누적하면 반복되는 반올림 과정에서 오차가 커질 수 있다.
+낮은 정밀도로 누적하면 반복되는 반올림 과정에서 오차가 커질 수 있다. 얼마나 커지는지는 부동소수점의 간격으로 계산할 수 있다. FP16은 Fraction이 10 bit이므로 $[2^{11},2^{12})$ 구간에서 표현 가능한 값의 간격이 $2^{11-10}=2$이다. 합이 2,048에 도달한 뒤 1을 더하면 결과가 2,048과 2,050의 중간인 2,049가 되고, 반올림 때문에 다시 2,048이 된다. 같은 이유로 BF16은 Fraction이 7 bit라서 합이 256에서 멈춘다. 곱이 모두 1이고 $K=4096$인 내적이면 정답은 4,096이다.
 
-그래서 대표적인 Mixed Precision GEMM에서는 FP16이나 BF16 입력을 사용하면서 FP32로 누적한다.
+```python
+import torch
 
-| 형식       | Exponent Bits | Fraction Bits | 저장 크기         |
-| -------- | ------------- | ------------- | ------------- |
-| FP32     | 8             | 23            | 32-bit        |
-| TF32     | 8             | 10            | 일반적으로 FP32 저장 |
-| FP16     | 5             | 10            | 16-bit        |
-| BF16     | 8             | 7             | 16-bit        |
-| FP8 E4M3 | 4             | 3             | 8-bit         |
-| FP8 E5M2 | 5             | 2             | 8-bit         |
+for dtype in (torch.float16, torch.bfloat16, torch.float32):
+    acc = torch.zeros((), dtype=dtype)
+    for v in torch.ones(4096, dtype=dtype):
+        acc = acc + v
+    print(dtype, acc.item())
+```
 
-TF32는 일반적으로 FP32 입력을 Tensor Core 연산에 적합한 낮은 유효 정밀도로 처리하는 연산 형식이다. FP16처럼 저장 용량을 절반으로 줄이는 데이터 타입이라고 생각하면 안 된다.
+| 누적 형식 | 4,096개의 1을 순서대로 더한 결과 |
+| --- | --- |
+| FP16 | 2,048 |
+| BF16 | 256 |
+| FP32 | 4,096 |
 
-RTX 3090에서는 FP16, BF16, TF32 Tensor Core 연산을 활용할 수 있지만 H100과 같은 Native FP8 Tensor Core 연산은 지원하지 않는다.
+RTX 3060에서 PyTorch 2.11로 실행한 값이다. 이 값은 합 하나를 해당 형식으로 순차 누적할 때를 보여 주는 극단적인 예이다. 평균이 0.5인 난수 4,096개의 합은 FP16 누적이 약 2,023으로 FP64 기준 약 2,028.6과 0.3%가량 차이 나고, BF16 누적은 256에서 멈춘다. `torch.cumsum`이나 `sum`은 내부적으로 더 넓은 형식으로 누적하므로 이 실험에는 위처럼 Loop를 써야 한다. Tensor Core가 FP16 입력을 받아 FP32로 누적하는 이유가 이것이며, 누적 항의 수 $K$가 클수록 필요하다.
+
+| 형식       | Exponent Bits | Fraction Bits | 저장 크기         | 최대값 | Machine Epsilon |
+| -------- | ------------- | ------------- | ------------- | --- | --- |
+| FP32     | 8             | 23            | 32-bit        | 약 3.4×10³⁸ | 약 1.2×10⁻⁷ |
+| TF32     | 8             | 10            | 일반적으로 FP32 저장 | 약 3.4×10³⁸ | 약 9.8×10⁻⁴ |
+| FP16     | 5             | 10            | 16-bit        | 65,504 | 약 9.8×10⁻⁴ |
+| BF16     | 8             | 7             | 16-bit        | 약 3.4×10³⁸ | 약 7.8×10⁻³ |
+| FP8 E4M3 | 4             | 3             | 8-bit         | 448 | 0.125 |
+| FP8 E5M2 | 5             | 2             | 8-bit         | 57,344 | 0.25 |
+
+Machine Epsilon은 1에 더해서 1과 구분되는 가장 작은 값($2^{-\text{Fraction Bits}}$)이다. 표에서 두 가지를 읽을 수 있다. FP16은 BF16보다 정밀도가 높지만 최대값이 65,504라서 Activation이나 Gradient가 이 범위를 벗어나면 Overflow가 생기고, 작은 Gradient는 Underflow되므로 Loss Scaling이 필요하다. BF16은 Exponent가 8 bit라서 FP32와 범위가 같으므로 Loss Scaling 없이 쓸 수 있고, 대신 정밀도가 낮아서 누적을 FP32로 해야 한다는 요구가 더 강하다. Mixed Precision Training은 Chapter 6에서 다룬다.
+
+TF32는 일반적으로 FP32 입력을 Tensor Core 연산에 적합한 낮은 유효 정밀도로 처리하는 연산 형식이다. FP16처럼 저장 용량을 절반으로 줄이는 데이터 타입이라고 생각하면 안 된다. PyTorch에서 FP32 `matmul`이 TF32를 쓸지는 `torch.backends.cuda.matmul.allow_tf32`와 `torch.set_float32_matmul_precision`으로 정해지며, 기본값에서는 FP32 `matmul`에 TF32를 쓰지 않으므로 16.1절에서 FP32 기준선을 측정할 때는 이 설정을 함께 기록해야 한다.
+
+RTX 3090에서는 FP16, BF16, TF32 Tensor Core 연산을 활용할 수 있다. Native FP8 Tensor Core 연산은 Ada(8.9, RTX 4090)부터 지원하므로 Ampere인 RTX 3090은 지원하지 않는다.
+
+#### GeForce의 FP32 누적 처리량
+
+GeForce 계열의 Ampere·Ada GPU는 FP16 입력에 FP32로 누적하면 Tensor Core 처리량이 FP16으로 누적할 때의 절반이다. RTX 3090의 Dense Tensor 처리량은 FP16 누적일 때 약 142 TFLOPS이고 FP32 누적일 때 약 71 TFLOPS이다(NVIDIA Ampere GA102 백서 기준). A100과 H100 같은 데이터센터 GPU에는 이 제한이 없다. 이 챕터의 GEMM은 모두 FP32 누적이므로 RTX 3090에서 실행한 cuBLAS와 Triton의 TFLOPS는 약 71 TFLOPS를 기준 Peak로 해석해야 한다. Chapter 1의 Roofline 예시가 쓰는 140 TFLOPS는 FP16 누적 기준이므로 이 챕터의 측정값과 직접 비교하면 효율이 절반으로 보인다. 16.1절의 결과도 이 기준으로 읽는다.
+
+#### FP8과 Block Scaling
+
+FP8은 표현 범위가 좁다. E4M3의 최대값 448로는 Activation의 이상값을 담기 어려우므로, 값을 직접 저장하지 않고 Scale Factor로 나누어 FP8 범위에 맞춘 뒤 Scale을 별도로 저장한다. 실제 값은 `저장된 FP8 값 × Scale`로 복원한다. Scale을 Tensor 전체에 하나만 두면 이상값 하나가 전체의 Scale을 키워서 나머지 값의 정밀도가 떨어지므로, 작은 Block마다 Scale을 두는 Block Scaling이 쓰인다.
+
+| 형식 | 원소 형식 | Block 크기 | Scale 형식 |
+| --- | --- | --- | --- |
+| MXFP8, MXFP6, MXFP4 (OCP MX) | FP8, FP6, FP4 | 32개 | E8M0 (2의 거듭제곱) |
+| NVFP4 | FP4 (E2M1) | 16개 | E4M3, 그리고 Tensor 단위 FP32 Scale 하나 |
+
+Blackwell의 Tensor Core는 이 형식들을 Block Scale과 함께 하나의 MMA 명령어로 처리하는 Block-scaled MMA를 지원한다. Scale 곱셈과 Dequantization을 Kernel에서 따로 하지 않아도 된다. Hopper의 FP8 Tensor Core에는 이런 Block Scaling 지원이 없으므로 Scale 처리를 Kernel이 직접 해야 한다.
+
+FP8 GEMM에서는 누적 정밀도도 문제가 된다. DeepSeek-V3 기술 보고서([DeepSeek-AI, 2024](https://arxiv.org/abs/2412.19437))는 H800의 FP8 Tensor Core 누적이 완전한 FP32 정밀도가 아니라서 K가 클 때 오차가 크다고 보고했고, 일정한 K 간격(128개)마다 부분합을 CUDA Core의 FP32 Register로 옮겨 더하는 방법으로 해결했다. 이 방식은 "누적은 FP32로 한다"는 원칙을 하드웨어가 지켜 주지 못하는 경우에 Kernel이 보완한 예이다. 이 보고서의 설명이 모든 Hopper GPU에 같은 크기로 적용되는지는 확인하지 않았다.
 
 ### 8.5 GPU 세대별 Tensor Core 프로그래밍 방식
 

@@ -234,11 +234,23 @@ $$ w=1.0,\quad \Delta w=0.0001 $$
 
 $$ w_{\text{new}}=0.9999 $$
 
-BF16의 정밀도로는 이 작은 변화가 반올림 과정에서 사라질 수 있다.
+BF16과 FP16에서는 이 변화가 반올림되어 사라진다. $w=1.0$ 바로 아래에서 BF16이 표현하는 값의 간격은 $2^{-8}\approx0.0039$이고, FP16은 $2^{-11}\approx0.00049$다. 0.9999는 이웃한 값인 1.0과의 거리가 이 간격의 절반보다 작으므로 1.0으로 반올림된다. PyTorch에서 `w = torch.tensor(1.0, dtype=...)`에 `w -= 0.0001`을 적용하면 BF16과 FP16은 1.0을 그대로 유지하고 FP32만 0.9999를 얻는다.
 
-Gradient가 존재하는데도 Parameter가 실질적으로 변경되지 않는 것이다.
+값 $w$의 한 칸 간격을 ULP(Unit in the Last Place)라고 한다. 갱신량이 ULP의 절반보다 작으면 갱신은 반올림에서 사라진다.
 
-그래서 전통적인 Mixed Precision Training에서는 FP32 Master Weight를 유지한다.
+$$ |\Delta w|<\tfrac12\,\text{ulp}(w)\;\Longrightarrow\;w+\Delta w\text{가 }w\text{로 반올림된다} $$
+
+ULP는 대략 $|w|\cdot2^{-m}$ 안팎이다($m$은 Mantissa bit 수). 상대 정밀도는 BF16이 $2^{-8}$, FP16이 $2^{-11}$, FP32가 $2^{-24}$ 수준이다.
+
+| 자료형 | Mantissa | $w=1.0$ 부근의 ULP | $\lvert\Delta w\rvert=10^{-4}$ 갱신 |
+| --- | --- | --- | --- |
+| BF16 | 7bit | $2^{-8}\approx3.9\times10^{-3}$ (아래쪽), $2^{-7}$ (위쪽) | 사라짐 |
+| FP16 | 10bit | $2^{-11}\approx4.9\times10^{-4}$ (아래쪽), $2^{-10}$ (위쪽) | 사라짐 |
+| FP32 | 23bit | $2^{-24}\approx6.0\times10^{-8}$ (아래쪽), $2^{-23}$ (위쪽) | 반영됨 |
+
+따라서 이 문제는 BF16만의 문제가 아니라 16bit 자료형 전반의 문제다. Learning Rate가 작아져 $\Delta w$가 줄거나 Parameter 크기 $|w|$가 커지면(ULP도 함께 커진다) 갱신이 사라지는 Parameter의 비율이 늘어난다.
+
+그래서 전통적인 Mixed Precision Training에서는 FP32 Master Weight를 유지한다. 대안으로 BF16 Parameter를 그대로 두되 반올림 방향을 확률적으로 정하는 Stochastic Rounding이나, 반올림 오차를 별도 변수에 누적하는 Kahan Summation을 쓰는 Optimizer도 있다. 이런 방식은 3.3절의 표에서 Master Weight 4 Bytes를 없앨 수 있지만, 수렴 특성이 달라질 수 있어 검증이 필요하다.
 
 ```{mermaid}
 flowchart TB
@@ -314,6 +326,46 @@ PyTorch Native AMP는 FP32 Parameter를 유지하면서 필요한 연산을 저�
 $$ M_{\text{state}}=P(b_w+b_g+b_o) $$
 
 여기서 $b_o$는 Master Weight를 별도로 유지한다면 그것까지 포함한 Optimizer 관련 Bytes/Param이다.
+
+구현에 따른 대표적인 구성을 비교하면 다음과 같다. Weight, Gradient 열은 영구 보관하는 값이고 $b_o$ 열은 Master Weight와 Optimizer State의 합이다.
+
+| 구성 | Weight | Gradient | $b_o$ | 합계 (Bytes/Param) |
+| --- | --- | --- | --- | --- |
+| 전통적 방식 (ZeRO 논문) | BF16 2 | BF16 2 | FP32 Master 4 + $m$, $v$ 8 | 16 |
+| PyTorch AMP (FP32 Parameter + autocast) | FP32 4 | FP32 4 | $m$, $v$ 8 | 16 (Forward 중 BF16 Weight 사본이 임시로 추가) |
+| Megatron 방식 (BF16 Parameter, FP32 `main_grad` 누적) | BF16 2 | FP32 4 | FP32 Master 4 + $m$, $v$ 8 | 18 |
+| FSDP2 `MixedPrecisionPolicy` (FP32 Shard, BF16 연산) | FP32 4 | FP32 4 | $m$, $v$ 8 | $16/N$ (Shard 기준, 층마다 All-Gather한 BF16 Parameter 임시 Buffer가 추가) |
+| 8-bit Adam + FP32 Master | BF16 2 | BF16 2 | FP32 Master 4 + 8-bit $m$, $v$ 2 | 10 |
+| 순수 BF16 (Master 없음, Adam $m$, $v$도 BF16) | BF16 2 | BF16 2 | $m$, $v$ 4 | 8 |
+
+FSDP2 행은 `reduce_dtype=torch.float32`일 때 Reduce-Scatter 결과가 원본 Parameter 자료형(FP32)으로 Shard에 저장된다는 가정이다. Megatron 행과 8-bit Adam 행의 세부는 설정과 버전에 따라 다를 수 있다. 순수 BF16 행은 3.2절의 이유로 Stochastic Rounding이나 Kahan Summation 같은 보정이 없으면 수렴이 나빠질 수 있다. 실습 코드(27절)의 DDP 모드는 FP32 Parameter에 autocast를 쓰므로 AMP 행에 해당한다.
+
+#### 3.4 Loss Scaling과 FP32로 유지하는 연산
+
+FP16은 Exponent가 5bit뿐이어서 최소 정규값이 $6.1\times10^{-5}$이고, Subnormal까지 내려가도 $2^{-24}\approx5.96\times10^{-8}$ 아래는 0이 된다. 활성화 Gradient는 이보다 작은 값이 흔하다. 예를 들어 FP16으로 변환한 $10^{-8}$은 0이 되지만, 먼저 65,536배 한 $6.55\times10^{-4}$는 표현된다. Loss Scaling은 이 성질을 이용한다. Loss에 Scale $S$를 곱한 뒤 Backward하면 연쇄 법칙에 따라 모든 Gradient가 $S$배가 되어 FP16 범위 안에 들어오고, Optimizer Step 직전에 $S$로 나누어 원래 크기로 되돌린다.
+
+$$ \tilde{L}=S\cdot L,\qquad g=\frac{1}{S}\,\nabla_\theta\tilde{L} $$
+
+$S$가 너무 크면 Gradient가 FP16 최대값 65,504를 넘어 Inf나 NaN이 생긴다. Dynamic Loss Scaling은 이 둘을 자동으로 조절한다. Gradient에서 Inf나 NaN을 발견하면 그 Step의 Optimizer 갱신을 건너뛰고 $S$를 절반으로 줄이며, 일정 Step(`torch.amp.GradScaler`의 기본값은 2,000) 동안 문제가 없으면 $S$를 2배로 늘린다. 초기값은 $2^{16}$이다. PyTorch에서는 `torch.amp.GradScaler`가 이 과정을 맡는다.
+
+BF16은 FP32와 같은 8bit Exponent를 가지므로 Gradient가 Underflow하는 일이 드물어 Loss Scaling이 일반적으로 필요 없다. 3.1절 표의 "Loss Scaling" 행이 FP16에서만 "주로 필요"인 이유다.
+
+Autocast는 모든 연산을 저정밀도로 바꾸지 않는다. Matmul과 Convolution처럼 Tensor Core에서 이득이 큰 연산은 BF16이나 FP16으로 실행하고, Softmax, LayerNorm, Cross-Entropy처럼 많은 값을 합산하거나 지수·로그를 취하는 Reduction 연산은 FP32로 실행한다. 합산 항이 많을수록 반올림 오차가 누적되고, BF16의 상대 정밀도($2^{-8}$)에서는 합이 커질수록 작은 항이 사라지기 때문이다. 같은 이유로 N개 Rank의 Gradient를 합산하는 Reduction도 FP32로 하는 것이 안전하다. 27.2절 코드의 `reduce_dtype=torch.float32`와 `logits.float()`가 이 두 경우에 해당한다.
+
+#### 3.5 FP8 학습과 저정밀 Optimizer State
+
+Hopper 이후 GPU(Chapter 2)는 FP8 Tensor Core를 지원하고, FP8은 대규모 사전학습의 선택지가 되었다. FP8은 BF16 대비 Matmul 처리량이 2배이고 Activation과 통신 Tensor의 크기가 절반이다. 다만 표현 가능한 값이 매우 적으므로 Scaling을 함께 써야 한다.
+
+| 형식 | Exponent / Mantissa | 최대값 | 주 용도 |
+| --- | --- | --- | --- |
+| E4M3 | 4 / 3 | 448 | Forward의 Weight와 Activation |
+| E5M2 | 5 / 2 | 57,344 | Backward의 Gradient(범위가 더 필요) |
+
+Scaling 방식은 Tensor 전체에 Scale 하나를 쓰는 Per-tensor Scaling(이전 Step의 최댓값 이력으로 정하는 Delayed Scaling 포함)과 Tensor를 작은 Block으로 나누어 Block마다 Scale을 두는 Block-wise Scaling으로 나뉜다. DeepSeek-V3는 Activation에 1×128 Tile, Weight에 128×128 Block 단위 Scale을 사용했고, Blackwell의 MXFP8은 32개 원소마다 8bit Exponent Scale을 하드웨어 수준에서 지원한다. Block이 작을수록 이상치 하나가 Tensor 전체의 정밀도를 해치는 일이 줄어든다.
+
+FP8로 바뀌는 것은 주로 Matmul 입력이다. Master Weight, Optimizer State, Gradient 누적은 여전히 FP32나 BF16으로 유지하므로 3.3절의 Model State 메모리는 크게 줄지 않는다. FP8의 이득은 연산 속도와 Activation 및 통신량에서 나온다. FSDP2와 torchao의 Float8 지원은 Parameter를 FP8로 변환해 All-Gather할 수 있어서 Parameter 통신량이 BF16 대비 절반이 된다. DeepSeek-V3는 Adam의 $m$, $v$도 BF16으로 저장해 Optimizer State 메모리를 줄였다. 같은 방향으로 bitsandbytes의 8-bit Adam은 $m$, $v$를 8bit로 Block 양자화한다(3.3절 표의 10 Bytes/Param 행).
+
+FP4(NVFP4) 학습은 연구 단계의 보고가 나오는 수준으로, 이 교재에서는 다루지 않는다. 구현별 지원 범위는 버전에 따라 달라지므로 사용 전에 해당 라이브러리 문서를 확인해야 한다.
 
 ## Part 2. Data Parallelism과 DDP
 
@@ -1142,7 +1194,7 @@ GPU마다 Parameter의 1/8만 가지고 있다면 어떻게 전체 Linear Layer�
 viewof mem_model = Inputs.radio(["1B", "7B", "13B", "70B", "직접 입력"], {value: "7B", label: "모델 Parameter 수"})
 viewof mem_custom = Inputs.number([0.1, 2000], {value: 30, step: 0.1, label: "직접 입력 (Billions)"})
 viewof mem_n = Inputs.range([1, 64], {value: 8, step: 1, label: "GPU 수"})
-viewof mem_vram = Inputs.radio([24, 40, 48, 80, 141], {value: 24, label: "GPU당 VRAM (GB)"})
+viewof mem_vram = Inputs.radio([24, 40, 48, 80, 141, 192, 288], {value: 24, label: "GPU당 VRAM (GB)"})
 viewof mem_other = Inputs.range([0, 40], {value: 4, step: 1, label: "Activation 및 기타 메모리 가정 (GB)"})
 ```
 
@@ -1551,7 +1603,7 @@ viewof comm_n = Inputs.radio([2, 4, 8, 16, 32], {value: 8, label: "GPU 수"})
 viewof comm_wdt = Inputs.radio(["BF16 / FP16", "FP32"], {value: "BF16 / FP16", label: "Parameter 통신 Dtype"})
 viewof comm_gdt = Inputs.radio(["BF16 / FP16", "FP32"], {value: "BF16 / FP16", label: "Gradient 통신 Dtype"})
 viewof comm_reshard = Inputs.toggle({value: true, label: "FSDP Reshard After Forward"})
-viewof comm_bw = Inputs.range([10, 450], {value: 100, step: 10, label: "유효 Ring 통신 Bandwidth (GB/s)"})
+viewof comm_bw = Inputs.range([10, 900], {value: 100, step: 10, label: "유효 Ring 통신 Bandwidth (GB/s)"})
 ```
 
 ```{ojs}
@@ -1949,7 +2001,8 @@ Offloading은 GPU에 모든 Model State를 보관하지 않고 일부를 CPU RAM
 
 | 저장 위치        | 예시 Bandwidth 규모   | 특징              |
 | ------------ | ----------------- | --------------- |
-| GPU VRAM     | 1,000\~3,000GB/s  | 연산 장치와 직접 연결    |
+| GPU VRAM     | 약 2,000\~8,000GB/s (A100\~B200 HBM) | 연산 장치와 직접 연결    |
+| NVLink-C2C (GH200, GB200) | 약 450GB/s/방향 (900GB/s 양방향) | CPU-GPU 전송, PCIe보다 한 자릿수 가까이 빠름 |
 | PCIe 4.0 x16 | 이론상 약 31.5GB/s/방향 | CPU-GPU 전송      |
 | PCIe 5.0 x16 | 이론상 약 63GB/s/방향   | CPU-GPU 전송      |
 | NVMe SSD     | 예시 7GB/s          | 대용량, 높은 Latency |
@@ -1987,6 +2040,20 @@ flowchart LR
 
 FSDP2의 `CPUOffloadPolicy`는 분할된 Parameter, Gradient, Optimizer State를 CPU에 두는 정책을 제공한다. 연산에 필요한 Parameter Shard는 GPU로 가져오고 Optimizer Step은 CPU에서 실행한다.
 
+Forward와 Backward는 GPU에 두고 Optimizer Step만 CPU로 보내는 구성은 ZeRO-Offload의 설계다. Forward와 Backward는 연산량이 $O(P\cdot b_{\text{tok}})$로 Token 수에 비례하는 반면, Optimizer Step은 $O(P)$로 Batch와 무관하다. 연산량이 작은 쪽을 CPU에 두면 CPU의 낮은 연산 성능이 병목이 되지 않고, GPU와 주고받는 데이터도 Gradient와 갱신된 Parameter뿐이다.
+
+7B 모델에서 Step당 비용을 따져 보자. 다음을 가정한다: BF16 Gradient와 Parameter를 전송하고, PCIe 4.0의 유효 Bandwidth는 25GB/s이며 두 방향 전송을 겹치지 않는다. CPU Adam은 Parameter당 약 28 Bytes(Master, $m$, $v$ 읽기 12 + 쓰기 12, Gradient 읽기 2, BF16 Parameter 쓰기 2)를 DRAM에서 읽고 쓰며 DRAM Bandwidth는 150GB/s다. GPU는 H100 BF16 Dense 989 TFLOPS의 40%(396 TFLOPS)로 32K Token을 처리한다.
+
+| 항목 | 계산 | 시간 |
+| --- | --- | --- |
+| Gradient D2H + Parameter H2D | $(14+14)\text{GB}/25\text{GB/s}$ | 1.12초 |
+| CPU Adam | $28\times7\times10^9=196\text{GB}$, $196/150$ | 1.31초 |
+| GPU Forward + Backward | $6\cdot7\times10^9\cdot32768/(396\times10^{12})$ | 3.48초 |
+
+Offloading이 추가하는 시간은 1.12 + 1.31 = 2.43초이고 GPU 연산은 3.48초다. 전송과 CPU Optimizer를 겹치지 못하면 Step이 약 70% 늘어난다. Backward 중 Bucket 단위로 Gradient를 내려보내고, 이전 Step의 CPU 갱신을 다음 Step의 GPU 연산과 겹치면(ZeRO-Offload의 Delayed Parameter Update) 노출 시간을 줄일 수 있다. 다만 Parameter가 한 Step 늦게 반영되므로 학습 초기에는 쓰지 않는 방식이 일반적이다.
+
+GPU 연산 시간은 GPU당 Token 수에 비례하지만 전송량과 CPU Optimizer 시간은 일정하다. 따라서 GPU당 Batch가 클수록 Offloading의 상대 비용은 작아진다. 한 Node의 GPU 8개는 PCIe Switch와 CPU 메모리 Bandwidth를 나누어 쓰므로 GPU마다 위 값을 얻지 못할 수 있다. 8개 GPU가 각자 28GB를 동시에 전송하면 Node 전체가 224GB를 옮겨야 한다. NVLink-C2C로 연결된 GH200과 GB200은 이 병목이 훨씬 낮다.
+
 ### 26. NVMe Offloading
 
 CPU RAM까지 부족하다면 NVMe SSD를 Model State의 저장 공간으로 활용할 수 있다.
@@ -2012,7 +2079,8 @@ viewof off_bw = Inputs.radio(new Map([
   ["NVMe — 7 GB/s", 7],
   ["PCIe 4.0 — 25 GB/s", 25],
   ["PCIe 5.0 — 50 GB/s", 50],
-  ["GPU VRAM — 1,000 GB/s", 1000]
+  ["NVLink-C2C — 450 GB/s", 450],
+  ["GPU VRAM (HBM3, H100) — 3,350 GB/s", 3350]
 ]), {value: 25, label: "가정한 유효 Bandwidth"})
 ```
 
@@ -2021,6 +2089,34 @@ simCards([["한 번의 데이터 이동에 필요한 최소 시간", `${(off_gb 
 ```
 
 실제 I/O Latency, 복수 경로 이동, CPU 연산, Overlap을 제외한 Bandwidth 기반 하한이다.
+
+#### CPU Offloading Step 시간 비교
+
+```{ojs}
+viewof ofl_p = Inputs.range([1, 70], {value: 7, step: 1, label: "Parameter 수 (Billions)"})
+viewof ofl_tok = Inputs.range([2048, 131072], {value: 32768, step: 2048, label: "GPU당 Step 처리 Token 수"})
+viewof ofl_link = Inputs.radio(new Map([["PCIe 4.0 — 25 GB/s", 25], ["PCIe 5.0 — 50 GB/s", 50], ["NVLink-C2C — 450 GB/s", 450]]), {value: 25, label: "CPU-GPU 유효 Bandwidth"})
+viewof ofl_dram = Inputs.radio([100, 150, 300], {value: 150, label: "CPU DRAM Bandwidth (GB/s)"})
+viewof ofl_eff = Inputs.range([200, 1000], {value: 396, step: 4, label: "GPU 유효 TFLOPS"})
+```
+
+```{ojs}
+{
+  const p = ofl_p * 1e9;
+  const gpu = 6 * p * ofl_tok / (ofl_eff * 1e12);
+  const link = 4 * p / (ofl_link * 1e9);
+  const cpu = 28 * p / (ofl_dram * 1e9);
+  const s = (x) => `${x.toFixed(2)} 초`;
+  return simCards([
+    ["GPU Forward + Backward", s(gpu)],
+    ["Gradient D2H + Parameter H2D", s(link)],
+    ["CPU Adam", s(cpu)],
+    ["겹치지 못할 때 Step 시간 증가", `${(100 * (link + cpu) / gpu).toFixed(0)}%`]
+  ]);
+}
+```
+
+BF16 전송(Parameter당 4 Bytes), CPU Adam은 Parameter당 28 Bytes의 DRAM 트래픽, 전송과 CPU 연산의 Overlap은 없다고 가정했다. 8개 GPU가 PCIe Switch와 DRAM을 공유하는 효과는 제외했다.
 
 Offloading은 기본적으로 학습 속도를 높이는 기술이라기보다 **원래는 메모리에 들어가지 않는 모델을 학습 가능하게 만드는 기술**이다.
 
@@ -2302,6 +2398,8 @@ def main():
 if __name__ == "__main__":
     main()
 ```
+
+`reduce_dtype=torch.float32`는 Gradient의 Reduce-Scatter를 FP32로 하여 N개 Rank의 합산 오차를 줄이는 설정이고, `logits.float()`는 BF16으로 계산한 Logit을 Cross-Entropy 전에 FP32로 올려 Softmax의 합산과 로그를 FP32로 하는 것이다. 이유는 3.4절에 있다. FSDP2 모드에서는 autocast 대신 `MixedPrecisionPolicy(param_dtype=torch.bfloat16)`가 Forward를 BF16으로 실행하므로 Logit이 BF16으로 나오고, 이 변환이 필요하다.
 
 이 코드는 최근 PyTorch의 FSDP2 API를 기준으로 작성한 학습용 예제다. FSDP2의 Gradient Synchronization 제어는 `set_requires_gradient_sync()`를 이용할 수 있다.
 

@@ -41,6 +41,8 @@ flowchart TB
 | PP          | 레이어 집합        | Send, Recv                 |
 | EP          | Expert        | All-to-All                 |
 
+PP의 통신이 Send와 Recv뿐인 것은 아니다. Input Embedding과 LM Head가 Weight를 공유(Tied Embedding)하면 첫 Stage와 마지막 Stage가 같은 Weight의 복제본을 하나씩 갖는다. 이 둘의 Gradient를 합산해야 하므로 두 Stage 사이에 Embedding Gradient All-Reduce가 추가로 필요하다. Megatron-LM은 이 용도로 첫 Stage와 마지막 Stage를 묶은 Embedding Group을 따로 만든다.
+
 TP에서는 여러 GPU가 하나의 레이어를 동시에 계산한다. 반면 PP에서는 서로 다른 GPU가 서로 다른 레이어를 계산한다.
 
 전체 모델을 함수의 합성으로 표현하면,
@@ -312,6 +314,50 @@ $$ m^*=\arg\min_m T_{\text{step}}(m) $$
 
 이다.
 
+Microbatch 하나가 Stage 하나에서 Forward와 Backward를 처리하는 시간을 $t(B_\mu)=t_0+kB_\mu$로 둔다. $t_0$는 Kernel Launch와 작은 GEMM의 비효율 때문에 Microbatch Size와 무관하게 드는 고정 시간이고, $k$는 Sample 하나당 시간이다. Replica 하나가 처리하는 Batch를 $B_r=B_{\text{global}}/d$라고 하면 $B_\mu=B_r/m$이므로
+
+$$ T_{\text{step}}(m)=(m+p-1)\left(t_0+k\frac{B_r}{m}\right) $$
+
+이다. $m$이 커지면 $(p-1)$ 항의 Bubble 비중은 줄지만 $mt_0$가 늘어난다.
+
+```{ojs}
+viewof mstar_p = Inputs.radio([4, 8, 16], {value: 8, label: "Pipeline Parallel Degree"})
+viewof mstar_br = Inputs.radio([64, 128, 256, 512], {value: 256, label: "Replica당 Batch (B_global/d)"})
+viewof mstar_t0 = Inputs.range([0, 20], {value: 5, step: 0.5, label: "고정 시간 t0 (ms)"})
+```
+
+```{ojs}
+{
+  const k = 1;
+  const rows = d3.range(0, 10).map((e) => 2 ** e).filter((m) => m <= mstar_br)
+    .map((m) => ({m: String(m), t: (m + mstar_p - 1) * (mstar_t0 + k * mstar_br / m), mb: mstar_br / m, mm: m}));
+  const best = d3.least(rows, (d) => d.t);
+  const chart = Plot.plot({
+    width: Math.min(width, 640),
+    height: 260,
+    marginLeft: 60,
+    x: {label: "Microbatch 개수 m", domain: rows.map((d) => d.m)},
+    y: {label: "Step 시간 (ms)", grid: true},
+    marks: [
+      Plot.barY(rows, {x: "m", y: "t", fill: (d) => d === best ? ppPalette["Backward"] : ppPalette["Forward"]}),
+      Plot.text(rows, {x: "m", y: "t", text: (d) => d.t.toFixed(0), dy: -8}),
+      Plot.ruleY([0])
+    ]
+  });
+  return html`${chart}${simCards([
+    ["최적 Microbatch 개수 m*", `${best.mm}`],
+    ["그때의 Microbatch Size", `${best.mb}`],
+    ["그때의 Bubble 비율", `${(100 * (mstar_p - 1) / (best.mm + mstar_p - 1)).toFixed(1)}%`]
+  ])}`;
+}
+```
+
+$k=1$ ms/Sample, 통신 시간 무시, $m$은 2의 거듭제곱만 비교한다.
+
+$t_0=0$이면 $m$이 클수록 Step 시간이 줄어 가능한 최대값이 최적이다. $t_0=5$ ms, PP=8, $B_r=256$이면 $m=16$일 때 $(16+7)(5+16)=483$ ms로 최소가 되고, $m=32$는 507 ms, $m=8$은 555 ms다. $t_0$가 클수록 최적 $m$이 왼쪽으로 이동한다.
+
+3D Parallelism에서는 $m=B_{\text{global}}/(dB_\mu)$이므로 Global Batch와 $B_\mu$를 고정하고 DP Degree $d$를 늘리면 $m$이 줄어든다. PP=8에서 $d$를 두 배로 늘려 $m$이 32에서 16이 되면 Bubble 비율은 17.9%에서 30.4%로 커진다.
+
 ## 4. GPipe
 
 GPipe는 모든 Microbatch의 Forward를 먼저 실행하고, 이후 모든 Backward를 실행하는 Fill-drain 방식이다.
@@ -381,6 +427,12 @@ $$ \boxed{M_{\text{GPipe},i}\approx mA_i} $$
 
 Microbatch 수에 따라 Activation Memory가 증가하는 문제가 있다. Microbatch Size가 고정된 경우 특히 심각하다.
 
+GPipe 원 논문은 이 문제를 Re-materialization으로 완화했다. Forward에서는 Stage 경계의 입력 Activation $[B_\mu,S,H]$만 Microbatch마다 저장하고 Stage 내부 Activation은 버린다. Backward 직전에 해당 Microbatch의 Forward를 다시 실행해 Stage 내부 Activation을 복원한다. 그러면 Stage에 필요한 메모리는 위 식 대신
+
+$$ M_{\text{GPipe+remat},i}\approx mA_{\text{boundary}}+A_i $$
+
+가 된다. 앞 항은 Microbatch $m$개의 Stage 입력이고, 뒤 항은 Backward 중인 Microbatch 하나의 Stage 전체 Activation이다. 대신 Forward를 한 번 더 실행하는 비용을 낸다. 이 방식은 8.3절의 Activation Checkpointing과 같은 원리다.
+
 ## 5. 1F1B — One Forward One Backward
 
 1F1B는 Pipeline을 채운 후 Forward와 Backward를 번갈아 실행하는 스케줄이다.
@@ -391,12 +443,14 @@ Microbatch 수에 따라 Activation Memory가 증가하는 문제가 있다. Mic
 
 ```{ojs}
 viewof cmp_schedule = Inputs.radio(["GPipe", "1F1B"], {value: "1F1B", label: "Schedule"})
+viewof cmp_comm = Inputs.range([0, 1], {value: 0, step: 0.1, label: "Stage 경계 전송 시간 (Slot)"})
 ```
 
 ```{ojs}
 {
-  const r = ppSimulate(4, 4, cmp_schedule === "GPipe" ? "gpipe" : "1f1b");
-  return html`${ppTimeline(r)}
+  const r = ppSimulate(4, 4, cmp_schedule === "GPipe" ? "gpipe" : "1f1b", 1, 1, cmp_comm);
+  const kinds = cmp_comm > 0 ? ["Forward", "Backward", "NCCL", "Idle"] : ["Forward", "Backward", "Idle"];
+  return html`${ppTimeline(r, {kinds})}
     <p style="margin: 0.6rem 0 0;">GPU별 최대 동시 저장 Microbatch 수</p>
     ${simCards(r.peaks.map((n, i) => [`GPU ${i}`, `${n}`]))}
     ${simCards([
@@ -406,9 +460,13 @@ viewof cmp_schedule = Inputs.radio(["GPipe", "1F1B"], {value: "1F1B", label: "Sc
 }
 ```
 
+$t_f=t_b=1$ Slot 기준이다. 전송 시간을 0보다 크게 두면 전송이 끝날 때까지 송신 GPU도 다음 연산을 시작하지 않는 단순 모델로 계산한다. 통신이 연산과 겹치지 않을 때 Efficiency가 어떻게 낮아지는지 보기 위한 설정이며, 10절에서 이 효과를 다룬다.
+
 여기서 굉장히 중요한 사실이 있다.
 
 **일반적인 1F1B는 GPipe의 이상적인 Bubble 비율 자체를 개선하지 않는다. Activation Memory를 개선한다.**
+
+다만 메모리가 Microbatch 개수 $m$의 상한을 정하는 상황에서는 Bubble을 간접적으로 줄인다. PP=8이고 GPU가 Microbatch 8개분의 Activation까지만 저장할 수 있다고 하자. GPipe는 $m\le8$이므로 Bubble 비율이 $7/15\approx46.7\%$이다. 1F1B는 최대 저장 개수가 $\min(m,p)=8$에서 멈추므로 $m=64$까지 늘려도 메모리가 같고, Bubble 비율은 $7/71\approx9.9\%$로 내려간다. 실전에서 1F1B를 쓰는 이유는 이처럼 같은 메모리로 $m$을 키울 수 있기 때문이다. Global Batch가 허용하는 범위에서만 성립한다.
 
 ### 5.2 Warmup, Steady State, Cooldown
 
@@ -481,7 +539,9 @@ Microbatch 수가 Pipeline Stage 수보다 충분히 크다면 1F1B의 메모리
 
 현대적인 동기식 1F1B는 모든 Microbatch의 Gradient가 누적된 이후 Parameter를 업데이트한다.
 
-초기 PipeDream의 비동기식 Pipeline에서는 서로 다른 Microbatch가 서로 다른 Weight Version을 사용할 수 있었으며, 이를 해결하기 위한 Weight Stashing 등의 기법이 필요했다.
+초기 PipeDream(SOSP 2019)의 비동기식 Pipeline에서는 서로 다른 Microbatch가 서로 다른 Weight Version을 사용할 수 있었으며, 이를 해결하기 위한 Weight Stashing 등의 기법이 필요했다.
+
+Megatron-LM이 쓰는 Flush 포함 동기식 1F1B는 PipeDream-Flush(PipeDream-2BW 논문, ICML 2021)와 DAPPLE(PPoPP 2021)에서 나왔다. 두 방식은 Step마다 Pipeline을 비우고 Gradient를 누적한 뒤 Optimizer Step을 실행하므로 Weight Version이 하나뿐이다.
 
 ## 6. Interleaved Pipeline Parallelism
 
@@ -846,6 +906,8 @@ $$ \min \max_o(s_o+t_o) $$
 
 단, 동일 GPU에서의 연산 충돌, 메모리 제한, 통신 의존성, Optimizer Step 이전 Gradient 완료 등의 제약도 만족해야 한다.
 
+Optimizer Step 직전의 동기화가 마지막 제약이면서 가장 까다롭다. Gradient Norm Clipping과 NaN/Inf 검사는 모든 Stage의 Gradient를 모아야 결과가 나오므로 All-Reduce가 필요하다. 이 동기화가 Step 직전에 있으면 모든 $W$를 끝낸 뒤 전체 Stage가 서로를 기다리게 되어, 스케줄의 Bubble을 모두 메워도 Step 끝에 새로운 Bubble이 생긴다. Zero Bubble 논문은 이 검증을 Optimizer Step 뒤로 미루는 Post-validation을 제안한다. 각 Stage가 먼저 Parameter를 Update하고, 뒤이어 전파되는 검증 결과에서 Clipping이나 NaN/Inf가 확인되면 Update를 되돌리고 다시 수행한다. 이 때문에 "Zero"는 스케줄의 Bubble을 뜻하고, 실제 Step에는 이런 동기화 비용이 남을 수 있다. 20절 Profiling 표의 "Optimizer에서 전체 대기"가 이 구간에 해당한다.
+
 ### 7.4 ZB-H1, ZB-H2, ZB-1p, ZB-2p, ZB-V
 
 Zero Bubble 논문은 먼저 손으로 설계한 두 스케줄 ZB-H1과 ZB-H2를 제시한다.
@@ -1182,6 +1244,8 @@ BF16, Round-robin 배치, 전체 Hidden State 전송 기준. Latency와 통신 �
 
 즉, TP는 통신 빈도가 높고 PP는 상대적으로 낮다.
 
+9.1절과 같은 설정($B_\mu=2$, $S=4096$, $H=4096$)으로 Stage당 Transformer Layer 8개를 계산하면 차이가 숫자로 드러난다. 한 Layer의 Forward FLOPs를 $24NH^2$($N=B_\mu S=8192$)으로 근사하면 Stage Forward는 약 26.4 TFLOP이고, 유효 400 TFLOPS를 가정하면 약 66 ms가 걸린다. PP 경계 전송은 64 MiB를 50 GB/s로 보내 약 1.3 ms이므로 Stage 연산 시간의 약 2%다. 같은 8 Layer를 TP=8로 실행하면 Layer마다 Forward All-Reduce가 2회 일어나고, Ring All-Reduce에서 GPU당 전송량은 $2\frac{t-1}{t}Q=112$ MiB이므로 8 Layer에서 GPU당 약 1.75 GiB가 Forward에서만 오간다. PP는 Stage 경계마다 64 MiB 한 번, TP는 같은 구간에서 그 28배 가까운 양을 매 Layer 반복하므로 대역폭이 낮은 노드 사이 연결에는 PP가 적합하다. 속도 가정(400 TFLOPS, 50 GB/s)은 예시용 값이다.
+
 이 때문에 대규모 GPU Cluster에서는 TP를 NVLink/NVSwitch가 연결된 노드 내부에 배치하고 PP를 노드 사이에 배치하는 전략이 자주 사용된다.
 
 ## 10. Communication-Computation Overlap
@@ -1241,6 +1305,16 @@ $$ T\approx\max(T_{\text{compute}},T_{\text{comm}}) $$
 까지 감소할 수 있다.
 
 하지만 NCCL Kernel도 GPU 리소스와 메모리 대역폭을 사용하므로 실제 중첩 효과는 이보다 작을 수 있다.
+
+#### PP에서 통신을 숨길 수 없는 구간
+
+위 모델은 통신과 독립적인 연산이 있다는 전제다. PP에서는 다음 Stage가 받은 Activation으로 계산을 시작하므로 이 전제가 깨지는 구간이 있다. Fill 구간에서 Stage $i+1$은 Stage $i$의 Forward와 전송이 모두 끝나야 시작하고, Drain 구간의 Backward도 마찬가지다. 전송 시간을 $t_{\text{comm}}$이라 하면 Fill에 $(p-1)(t_f+t_{\text{comm}})$, Drain에 $(p-1)(t_b+t_{\text{comm}})$이 걸리고, Bubble은 최소
+
+$$ T_{\text{bubble}}\ge(p-1)(t_f+t_b+2t_{\text{comm}}) $$
+
+이다. Interleaved 1F1B에서는 Chunk 하나의 연산 시간이 $1/v$로 줄지만 Stage 경계 전송량은 그대로이므로 $(p-1)\left(\frac{t_f+t_b}{v}+2t_{\text{comm}}\right)$로 계산 항만 줄고 통신 항은 줄지 않는다. 경계 수가 $pv-1$개로 늘어난 점은 6.3절에서 다뤘다.
+
+1F1B는 정상상태에서도 통신이 노출될 수 있다. GPU 0이 동시에 진행시키는 Microbatch는 $p$개뿐이고, Microbatch 하나가 Forward로 끝까지 갔다가 Backward로 돌아오는 시간은 $p(t_f+t_b)+2(p-1)t_{\text{comm}}$이다. 그래서 Microbatch 하나를 처리하는 주기가 $(t_f+t_b)+2(p-1)t_{\text{comm}}/p$로 늘어난다. $p=4$, $t_f=t_b=1$, $t_{\text{comm}}=0.3$, 전송을 비동기로 겹치는 단순 시뮬레이션에서 $m=64$일 때 Step 시간이 통신이 없을 때보다 30.0 Slot 늘었고, 이는 Microbatch당 0.45 Slot($=2\times3\times0.3/4$)과 일치한다. 5.1절의 비교 시뮬레이터에서 전송 시간 슬라이더를 올리면 Efficiency가 낮아지는 것을 볼 수 있다.
 
 ## 11. TP + PP + FSDP: 3D Parallelism
 
@@ -1333,6 +1407,35 @@ flowchart LR
 ```
 
 전체 경계 전송량: Q
+
+SP가 이 분할을 받아주는 이유는 다음 Stage의 첫 연산이 LayerNorm이기 때문이다. LayerNorm은 Sequence 방향으로 독립이어서 $[B_\mu,S/4,H]$ 조각 그대로 처리할 수 있고, 이후 Attention 앞에서 SP의 All-Gather가 전체 Sequence를 복원한다(Chapter 7의 Sequence Parallelism 절).
+
+SP를 쓰지 않아 Row Parallel Linear 이후 Activation이 복제되어 있어도 경계 전송량을 줄일 수 있다. Megatron-LM 2021 논문은 송신 측 TP Rank $r$이 복제된 Tensor의 $1/t$ 조각만 수신 측 TP Rank $r$에 보내고, 수신 측이 TP Group의 NVLink All-Gather로 전체 Tensor를 복원하는 Scatter-Gather 최적화를 썼다.
+
+```{mermaid}
+flowchart LR
+  subgraph A["Stage i (TP=4)"]
+    direction TB
+    a0["TP Rank 0<br/>[B_μ, S, H] 복제"]
+    a1["TP Rank 1<br/>[B_μ, S, H] 복제"]
+    a2["TP Rank 2<br/>[B_μ, S, H] 복제"]
+    a3["TP Rank 3<br/>[B_μ, S, H] 복제"]
+  end
+  subgraph B["Stage i+1 (TP=4)"]
+    direction TB
+    b0["TP Rank 0<br/>1/4 수신"]
+    b1["TP Rank 1<br/>1/4 수신"]
+    b2["TP Rank 2<br/>1/4 수신"]
+    b3["TP Rank 3<br/>1/4 수신"]
+  end
+  a0 -->|"Q/4 (노드 사이)"| b0
+  a1 -->|"Q/4 (노드 사이)"| b1
+  a2 -->|"Q/4 (노드 사이)"| b2
+  a3 -->|"Q/4 (노드 사이)"| b3
+  b0 <-.->|"All-Gather (NVLink)"| b3
+```
+
+노드 사이 전송량은 Q로 같아지고, 느린 노드 사이 연결에서 줄인 양을 빠른 노드 내부 NVLink에서 복원하는 구조다. 각 TP Rank가 같은 순번의 Rank와 통신하므로 Rail-optimized 구성에서는 Rank마다 자기 NIC을 쓰고, 경계 전송이 NIC $t$개의 대역폭을 동시에 사용한다. 9.1절의 통신 시간을 계산할 때 단일 NIC 대역폭이 아니라 이 합계를 쓸 수 있다.
 
 단순히 TP와 PP를 결합하는 것뿐 아니라 Tensor Layout까지 설계해야 효율적인 통신이 가능하다.
 
@@ -1878,6 +1981,7 @@ torchrun --standalone --nproc_per_node=4 \
 | `ScheduleLoopedBFS`             | Breadth-first |
 | `ScheduleInterleavedZeroBubble` | ZB-1p 계열      |
 | `ScheduleZBVZeroBubble`         | ZB-V          |
+| `ScheduleDualPipeV`             | DualPipeV     |
 
 Virtual Stage를 사용하는 Schedule은 GPU마다 여러 `PipelineStage` 객체를 생성해 전달하는 구조다.
 
@@ -1993,15 +2097,21 @@ stage = PipelineStage(
 
 Embedding과 LM Head가 존재하고, 레이어마다 연산량이 다르다면 그렇지 않다.
 
+불균형은 주로 양 끝 Stage에서 생긴다. 마지막 Stage에는 LM Head GEMM과 Cross Entropy가 있다. $V=128\text{K}$, $S=8192$, $B_\mu=1$이면 Logits $[B_\mu,S,V]$를 FP32로 두었을 때 $8192\times131072\times4$ bytes로 4 GiB다. LM Head의 Forward FLOPs는 $2B_\mu SHV$이고 Layer 하나는 $24B_\mu SH^2$로 근사하므로 LM Head는 Layer $V/(12H)$개와 같다. $H=4096$이면 약 2.7개, $H=8192$이면 약 1.3개다(Attention Score 연산은 제외). 첫 Stage는 Embedding 조회 자체는 가볍지만, 1F1B에서 가장 많은 Microbatch의 Activation을 저장하는 Stage다(8.2절).
+
+대응은 균등 분할을 포기하는 것이다. Llama 3 논문은 첫 Stage와 마지막 Stage에서 Transformer Layer를 하나씩 줄여 균형을 맞췄다고 보고한다. Megatron-LM에는 첫 Stage와 마지막 Stage의 Layer 수를 따로 지정하는 `--decoder-first-pipeline-num-layers`, `--decoder-last-pipeline-num-layers` 옵션이 있다. Vocabulary 방향으로 LM Head를 여러 Stage에 나누는 Vocabulary Parallelism 연구도 있다.
+
+아래 시뮬레이터에서는 Stage 3이 LM Head를 포함해 다른 Stage보다 느린 상황을 본다. 기본값 13 ms는 Layer 8개 80 ms를 Stage 3에 10 ms로 맞춘 비율에서 LM Head 2.7 Layer분이 더해진 근사값이다.
+
 ### Stage Imbalance Simulator
 
 ```{ojs}
-viewof imb_c2 = Inputs.range([5, 50], {value: 20, step: 1, label: "Stage 2 서비스 시간 (ms)"})
+viewof imb_c3 = Inputs.range([5, 50], {value: 13, step: 1, label: "Stage 3 (LM Head 포함) 서비스 시간 (ms)"})
 ```
 
 ```{ojs}
 {
-  const rows = [10, 10, imb_c2, 10].map((c, i) => ({stage: `Stage ${i}`, c}));
+  const rows = [10, 10, 10, imb_c3].map((c, i) => ({stage: `Stage ${i}`, c}));
   const cmax = d3.max(rows, (d) => d.c);
   const chart = Plot.plot({
     width: Math.min(width, 640),
@@ -2222,6 +2332,10 @@ $A$는 Microbatch 하나의 Activation, $m$은 Microbatch 개수다. Naive PP는
 4. **Zero Bubble**
 
    Backward 자체를 분해하여 Critical Path 최적화.
+
+5. **DualPipe**
+
+   DeepSeek-V3가 사용한 양방향 Pipeline. 양 끝에서 Microbatch를 동시에 넣고, Forward Chunk와 Backward Chunk의 연산과 통신을 서로 겹쳐 MoE의 All-to-All까지 숨긴다. Zero Bubble의 B/W 분리를 이어받는다. Chapter 10의 DualPipe 절에서 MoE 통신 Overlap과 함께 다룬다.
 
 ## 23. 이해도 검증 퀴즈
 
@@ -2447,7 +2561,19 @@ Microbatching, Fill-drain Pipeline, Activation Recomputation.\
 
 SOSP 2019
 
-1F1B 계열 스케줄, Weight Staleness, 비동기 학습.\
+비동기 1F1B, Weight Stashing, Weight Staleness.\
+
+**[Memory-Efficient Pipeline-Parallel DNN Training (PipeDream-2BW, PipeDream-Flush)](https://arxiv.org/abs/2006.09503)**
+
+ICML 2021
+
+Flush 포함 동기식 1F1B와 Weight Version 2개로 줄인 비동기 방식.\
+
+**[DAPPLE: An Efficient Pipelined Data Parallel Approach for Training Large Models](https://arxiv.org/abs/2007.01045)**
+
+PPoPP 2021
+
+동기식 Early-Backward 스케줄, 1F1B와 같은 Activation Memory 절감.\
 
 **[Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM](https://arxiv.org/abs/2104.04473)**
 

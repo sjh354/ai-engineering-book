@@ -97,6 +97,60 @@ $$ \mathcal L =-\sum_{t=1}^{S}\log P_\theta(x_t\mid x_{<t}) $$
 
 이 반복적인 생성 구조가 이후에 배울 Decode의 순차적인 성격과 KV Cache의 필요성을 만든다.
 
+#### 다음 Token 선택(Sampling)
+
+모델이 출력하는 Logit $z\in\mathbb R^V$에서 다음 Token을 고르는 방법이 Sampling이다.
+
+- **Greedy**: $\arg\max_i z_i$ 하나를 고른다. 결과가 결정적이지만 같은 문장을 반복하기 쉽다.
+- **Temperature** $T$: $p_i=\operatorname{softmax}(z_i/T)$로 확률을 만든다. $T<1$이면 분포가 뾰족해져 Greedy에 가까워지고, $T>1$이면 평평해진다.
+- **Top-k**: 확률이 큰 $k$개 외의 Token 확률을 0으로 하고 다시 정규화한다.
+- **Top-p**: 확률이 큰 순서대로 누적합이 $p$를 넘을 때까지의 Token만 남기고 다시 정규화한다. 분포의 모양에 따라 남는 Token 수가 달라진다.
+
+Greedy 외의 방법은 정규화한 분포에서 `torch.multinomial`로 Token을 하나 뽑는다. 15.1절의 `generate`가 이 방식이다. Top-k와 Top-p는 Vocabulary 전체($V=128{,}256$ 등)에 대한 정렬이나 누적합이 필요하므로, Decode 한 Step에서 무시할 수 없는 시간이 들 수 있다. Chapter 4의 Speculative Sampling은 이 분포들을 비교해 Draft Token을 검증한다.
+
+```{ojs}
+viewof sp_temp = Inputs.range([0.1, 2], {value: 1, step: 0.05, label: "Temperature"})
+viewof sp_topk = Inputs.range([1, 8], {value: 8, step: 1, label: "Top-k"})
+viewof sp_topp = Inputs.range([0.1, 1], {value: 1, step: 0.05, label: "Top-p"})
+```
+
+```{ojs}
+{
+  const toks = ["the", "a", "cat", "dog", "sat", "ran", "on", "mat"];
+  const z = [3.2, 2.6, 2.1, 1.7, 1.0, 0.6, 0.0, -0.8];
+  const sm = z.map((x) => Math.exp(x / sp_temp));
+  const sum = sm.reduce((a, b) => a + b, 0);
+  const p = sm.map((x) => x / sum);
+  const order = p.map((v, i) => i).sort((a, b) => p[b] - p[a]);
+  let cum = 0;
+  const keep = new Set();
+  order.forEach((i, r) => {
+    if (r < sp_topk && (r === 0 || cum < sp_topp)) {
+      keep.add(i);
+      cum += p[i];
+    }
+  });
+  const kept = p.map((v, i) => keep.has(i) ? v : 0);
+  const ks = kept.reduce((a, b) => a + b, 0);
+  const rows = toks.flatMap((t, i) => [
+    {tok: t, kind: "Temperature 적용", p: p[i]},
+    {tok: t, kind: "Top-k·Top-p 후", p: kept[i] / ks}
+  ]);
+  const chart = Plot.plot({
+    height: 240,
+    marginBottom: 40,
+    fx: {label: null, domain: toks},
+    x: {axis: null, domain: ["Temperature 적용", "Top-k·Top-p 후"]},
+    y: {label: "확률", domain: [0, 1], grid: true},
+    color: {domain: ["Temperature 적용", "Top-k·Top-p 후"], range: ["#9ecae9", "#e45756"], legend: true},
+    marks: [Plot.barY(rows, {fx: "tok", x: "kind", y: "p", fill: "kind"}), Plot.ruleY([0])]
+  });
+  return html`${chart}${simCards([["남은 Token 수", `${keep.size}`], ["최대 확률", `${(Math.max(...kept) / ks).toFixed(3)}`]])}`;
+}
+```
+
+Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter 수($2VD$)를 정하므로 13.1절의 Parameter 계산에 그대로 들어간다.
+
 ## 2. Tensor Shape와 Linear Layer
 
 ### 2.1 이번 챕터에서 사용할 기호
@@ -384,9 +438,11 @@ $$ F_{AV}=2BH_qS^2d_h $$
 
 $$ \boxed{F_{\text{attention}}=4BH_qS^2d_h} $$
 
-일반적으로 $D=H_qd_h$이므로
+위 식은 Layer 하나 기준이다. 많은 모델에서 $D=H_qd_h$이므로
 
 $$ \boxed{F_{\text{attention}}=4BS^2D} $$
+
+로 줄일 수 있다. 다만 Qwen3-32B처럼 Hidden Size가 5120인데 Query Head가 64개, Head Dimension이 128이라 $H_qd_h=8192$인 모델도 있다. 이런 모델에서는 $4BS^2D$가 아니라 $4BS^2H_qd_h$를 써야 하고, 이 챕터의 $D$를 쓰는 공식은 모두 $D=H_qd_h$를 가정한다.
 
 이는 전체 정사각형 Attention Matrix를 계산하는 기준이다. Causal Attention에서 상삼각형을 실제로 생략하면 주요 GEMM의 유효 연산량은 대략 절반이 된다.
 
@@ -619,7 +675,7 @@ viewof hs_mode = Inputs.radio(["MHA", "GQA", "MQA"], {value: "GQA"})
 
 ### 5.6 Parameter 수 비교
 
-Bias를 제외하고 $D=H_qd_h$라고 하면
+Bias를 제외하고 $D=H_qd_h$라고 하면(그렇지 않은 모델의 일반형은 $P_{\text{attn}}=2DH_qd_h+2DH_{kv}d_h$이다)
 
 $$ P_Q=D^2 $$
 
@@ -836,6 +892,24 @@ $$ i=0,\ldots,\frac{d_h}{2}-1 $$
 RoPE Base를 크게 설정하거나 Position Interpolation, YaRN 같은 기법을 사용하는 이유도 긴 Context에서 이러한 위치 표현을 적절하게 조정하기 위해서다.
 
 단순히 Base만 증가시킨다고 학습하지 않은 긴 Context를 제대로 처리할 수 있는 것은 아니다.
+
+#### Context 확장 기법의 원리
+
+$i$번째 Pair가 한 바퀴(2π) 도는 데 필요한 Token 수는 $2\pi/\theta_i=2\pi\beta^{2i/d_h}$이다. $d_h=128$에서 이 값을 계산하면 다음과 같다.
+
+| Pair 번호 $i$ | 0 | 16 | 32 | 48 | 63 |
+|---|---|---|---|---|---|
+| $\beta=10{,}000$ (Llama 2) | 6 | 63 | 628 | 6,283 | 54,410 |
+| $\beta=500{,}000$ (Llama 3) | 6 | 167 | 4,443 | 118,143 | 2,559,196 |
+
+학습 Context가 4,096 Token이면 $\beta=10{,}000$의 $i=48$ 이상인 Pair는 학습 중 한 바퀴도 돌지 못한다. 이런 저주파 Pair는 학습 길이를 넘는 위치에서 학습 중 본 적 없는 회전 각도를 만든다. 이것이 학습 길이를 넘으면 품질이 무너지는 직접적인 원인이다. Base를 키우면 모든 Pair의 파장이 길어져 같은 길이에서 새로운 각도가 덜 나타난다. Llama 3가 Base를 500,000으로 키운 이유다.
+
+Base 변경만으로 부족한 경우에는 위치나 주파수를 직접 조정한다.
+
+- **Position Interpolation**: 위치를 $p\to p\cdot L_{\text{train}}/L_{\text{target}}$로 압축해 확장된 길이가 학습 때 본 각도 범위 안에 들어오게 한다. 대신 고주파 Pair에서 인접 Token의 각도 차이가 작아져 가까운 위치의 구분이 흐려진다.
+- **NTK-aware, YaRN**: 고주파 Pair는 그대로 두고 저주파 Pair만 보간해 가까운 위치의 해상도를 지킨다. YaRN은 여기에 길이가 늘어날 때 Attention Logit 분포가 달라지는 것을 보정하는 Temperature 조정을 더한다. Llama 3.1의 RoPE Scaling도 파장에 따라 주파수를 다르게 조정하는 같은 계열이다.
+
+이 기법들은 대부분 소량의 추가 학습(Fine-tuning)과 함께 쓴다. 정확한 보간 식과 계수는 각 모델의 구현과 논문(Position Interpolation, YaRN)을 확인해야 한다.
 
 ### 6.6 PyTorch 구현
 
@@ -1332,6 +1406,10 @@ $$ I_{\text{SwiGLU}} =\frac23I_{\text{FFN}} $$
 
 처럼 Intermediate Dimension을 조정할 수 있다.
 
+$D=4096$이면 $\frac23\times4D\approx10923$이다. Llama 2 7B는 이 값을 256의 배수로 올림한 11008을 쓴다. 이 챕터의 예시 모델인 Llama 3 8B의 $I=14336$은 같은 값에 `ffn_dim_multiplier=1.3`을 곱한 약 14199를 1024의 배수로 올림한 것이고, $I/D=3.5$이다. 즉 14336은 2/3 규칙의 결과가 아니라 Parameter Budget을 의도적으로 키운 값이다.
+
+SwiGLU가 일반 FFN보다 좋은 이유는 원 논문(Shazeer, 2020)에서도 이론이 아니라 실험 결과로만 제시되며, 이 챕터에서도 설명하지 않는다.
+
 ### 8.6 Attention보다 FFN이 더 큰 이유
 
 이번 챕터의 예시 모델을 사용하면
@@ -1343,6 +1421,8 @@ $$ P_{\text{FFN}} =3\times4096\times14336 $$
 $$ =176,160,768 $$
 
 GQA Attention Parameter는 약 41.94M이었다.
+
+$D^2$ 단위로 쓰면 이 차이가 드러난다. $H_{kv}/H_q=1/4$인 GQA Attention은 $2D^2+0.5D^2=2.5D^2$이고, SwiGLU FFN은 $3\times D\times3.5D=10.5D^2$이다. FFN이 약 4.2배 큰 이유는 Matrix가 3개이고 $I/D$ 비율이 3.5이기 때문이다.
 
 #### Transformer Layer 내부 Parameter 비율
 
@@ -1542,6 +1622,12 @@ $$ u=x+\operatorname{Attn}(\operatorname{Norm}_1(x)) $$
 $$ y=u+\operatorname{FFN}(\operatorname{Norm}_2(u)) $$
 
 이 두 줄이 현대적인 Dense Decoder Block의 핵심이다.
+
+현대 LLM이 Pre-Norm을 쓰는 이유는 9.4절의 Gradient 식과 연결된다. Pre-Norm에서는 Residual 경로 $x$에 Norm이 끼지 않으므로, 입력에서 출력까지 Identity 경로가 그대로 유지된다. Post-Norm은 Block마다 이 경로가 Norm을 통과해야 하므로, Layer가 깊어지면 학습이 불안정해지기 쉽고 Learning Rate Warmup에 민감하다.
+
+반대로 Pre-Norm에서는 Block의 출력이 Norm을 거치지 않고 Residual Stream에 계속 더해지므로 Stream의 크기가 Layer를 지날수록 커진다. 이 상태로 LM Head에 들어가면 Logit의 크기가 불안정해지므로, 마지막 Block 뒤에 Final RMSNorm(1.1절 그림의 `Final RMSNorm`)을 한 번 더 둔다.
+
+Gemma 2와 Gemma 3는 Attention과 FFN의 입력뿐 아니라 출력에도 Norm을 둔다(Sandwich Norm으로 부르기도 한다). Q와 K에 Norm을 적용하는 QK-Norm은 9.6절에서 다룬다.
 
 ### 9.6 QK-Norm
 
@@ -1856,6 +1942,8 @@ flowchart LR
 
 ### 11.3 FLOPs 비교
 
+아래 FLOPs는 모두 Layer 하나 기준이며, 전체 모델은 Layer 수 $L$을 곱한다.
+
 Prefill Attention의 주요 FLOPs는
 
 $$ F_{\text{prefill}} \approx4BS^2D $$
@@ -2135,6 +2223,28 @@ $$ O\left(\frac{S^2d^2}{M}\right) $$
 
 FlashAttention은 FLOPs가 아니라 IO Complexity를 줄인다. Chapter 1의 Roofline Model에서 보면 동일한 유효 연산량을 더 적은 메모리 이동으로 처리하므로 Arithmetic Intensity가 증가하고, Chapter 2의 Tiling과 Fusion으로 실행 효율을 높이는 것이다.
 
+표준 구현은 Score와 Softmax 결과를 HBM에 쓰고 읽으므로 HBM 접근이 $\Theta(Sd+S^2)$이다. $d=128$, SRAM이 $M\approx5\times10^4$ 원소라고 가정하면 $d^2/M\approx0.33$이므로 FlashAttention의 $S^2d^2/M$은 $S^2$ 항의 약 1/3 수준이다. 상수 인자를 무시한 대략적인 비교이며, 실제 감소 폭은 Kernel과 GPU에 따라 달라진다.
+
+#### Backward와 Recomputation
+
+학습에서는 Backward가 Softmax 결과 $P$를 필요로 한다. FlashAttention은 $S\times S$ 행렬 대신 Forward에서 Query 행마다 logsumexp $L_i=m_i+\log\ell_i$ 하나와 Output $O$만 저장한다. Backward에서는 Tile 단위로 $S=QK^T$를 다시 계산하고 $P=e^{S-L}$로 Softmax 결과를 복원한다. 이 값으로 $dV=P^TdO$, $dS=P\odot(dP-\operatorname{rowsum}(dO\odot O))$, $dQ=dS\,K$, $dK=dS^TQ$를 계산한다. 여기서 $dP=dO\,V^T$이다.
+
+Backward는 $QK^T$ 재계산을 포함해 GEMM이 5개이므로 FLOPs는 Forward(GEMM 2개)의 약 2.5배다. 추가 연산을 감수하고 $O(S^2)$ Memory와 HBM 왕복을 없애는 선택이고, 13.3절의 Activation Recomputation과 같은 Trade-off다.
+
+#### Decode용 Split-KV (Flash-Decoding)
+
+Decode에서는 Query가 1개이므로 Query Tile 단위 병렬화로는 $B\times H_q$개 Block밖에 만들지 못한다. $B=1$, $H_q=32$이면 SM이 82개인 RTX 3090조차 채우지 못하고, Context가 길수록 KV를 읽는 순차 시간이 늘어난다.
+
+Flash-Decoding은 KV를 $n$개 조각으로 나눠 SM에 병렬로 배치한다. 조각 $c$가 부분 결과 $(m_c,\ell_c,u_c)$를 계산하면 12.3절의 보정식을 그대로 써서 합친다.
+
+$$ m=\max_c m_c,\quad \ell=\sum_c e^{m_c-m}\ell_c,\quad u=\sum_c e^{m_c-m}u_c,\quad o=\frac{u}{\ell} $$
+
+Tile을 순차로 누적하던 Online Softmax를 병렬 Reduction으로 바꾼 것이다. 14.8절 표의 "전용 Decode Kernel"이 이 방식을 가리킨다.
+
+#### 버전별 발전
+
+FlashAttention-2는 Block과 Warp 간 작업 분할을 바꿔 GPU 활용률을 높였다. FlashAttention-3는 Hopper의 비동기 실행(TMA, WGMMA)과 FP8을 활용한다(Chapter 2). Blackwell용 후속 버전도 발표되었으나 이 챕터에서는 세부 내용을 다루지 않는다.
+
 ## 13. LLM 전체 FLOPs와 메모리 분석
 
 지금까지 배운 모든 구성 요소를 하나로 합쳐 보자.
@@ -2249,6 +2359,20 @@ $$ \boxed{F_{\text{train}}\approx6PN} $$
 이라는 유명한 근사식이 나온다.
 
 Activation Recomputation, Attention의 Quadratic 비용, Optimizer Update, MoE의 Active Parameter 차이 등은 별도로 고려해야 한다.
+
+$6PN$은 Scaling Law 논문(Kaplan et al., 2020)이 학습 비용 산정에 쓴 근사식이다. 8B 모델을 15T Token으로 학습하는 경우를 계산하면 $6\times8\times10^9\times15\times10^{12}=7.2\times10^{23}$ FLOPs이다. H100 BF16 Dense 989 TFLOPS에서 MFU(Model FLOPs Utilization, 이론 FLOPs 대비 실제로 달성한 비율) 40%를 가정하면 $7.2\times10^{23}/(989\times10^{12}\times0.4)\approx1.8\times10^9$초이고, 이는 약 50.6만 GPU·시간이다. MFU는 Chapter 8에서 다룬다.
+
+Activation Recomputation을 쓰면 Backward 전에 Forward를 한 번 더 수행하므로 $F_{\text{train}}\approx8PN$이 된다. 같은 가정에서 약 67.4만 GPU·시간이다. 다만 MFU는 보통 $6PN$ 기준으로 계산하므로 Recomputation의 추가 연산은 MFU에 반영되지 않는다.
+
+#### 학습 시 Activation과 Logits 메모리
+
+13.1절은 Weight 메모리만 계산했지만, 학습에서는 Backward를 위해 Forward의 중간 Tensor를 저장해야 하고 이것이 메모리의 큰 부분을 차지한다. Korthikanti et al.(2022)은 Layer 하나가 저장하는 Activation을 Sequence Length $s$, Micro-batch $b$, Hidden Size $h$, Head 수 $a$에 대해 다음과 같이 추정한다(FP16, MHA, Tensor Parallelism과 Recomputation 없음).
+
+$$ A_{\text{layer}}\approx sbh\left(34+5\frac{as}{h}\right)\text{ Byte} $$
+
+$34sbh$는 Linear 입력, Norm 입력, FFN 중간값 등 Token 수에 비례하는 항이고, $5as^2b$는 Score와 Softmax 결과, Dropout Mask 등 $S\times S$ 크기 Tensor의 항이다. $s=8192$, $b=1$, $h=4096$, $a=32$이면 $5as/h=320$이므로 Layer 하나가 약 11.1 GiB를 쓰고, 32 Layer면 약 354 GiB이다. FlashAttention은 $S\times S$ 항을 저장하지 않으므로 $34sbh$만 남아 Layer당 약 1.06 GiB, 32 Layer에 약 34 GiB가 된다. 이 공식은 GQA와 SwiGLU를 쓰는 모델에는 계수가 다르므로 자릿수를 가늠하는 용도로만 쓴다. Chapter 8의 $A_i$가 이 Activation 크기에 해당한다.
+
+LM Head의 Logits $[B,S,V]$도 크다. $B=8$, $S=8192$, $V=128{,}256$이고 FP32로 저장하면 $8\times8192\times128{,}256\times4\approx33.6$ GB이고, Softmax 결과나 Gradient까지 더하면 몇 배가 된다. 이것이 Logits를 Chunk 단위로 나눠 Loss를 계산하는 Chunked Cross-Entropy가 쓰이는 이유다. Weight, Gradient, Optimizer State의 Parameter당 Byte 수는 Chapter 6에서 다룬다.
 
 ### 13.4 Context가 길어지면 Attention과 FFN 중 무엇이 더 비쌀까?
 
@@ -2525,13 +2649,25 @@ $$ \approx75.9\text{ FLOP/Byte} $$
 
 이다.
 
+Ridge Point는 GPU마다 크게 다르다. 아래는 공개 사양 기준 BF16 Dense 값을 근사한 것이다.
+
+| GPU | BF16 Dense Peak | Memory Bandwidth | Ridge Point |
+|---|---|---|---|
+| RTX 3090 (FP32 누산) | 71 TFLOPS | 936 GB/s | 약 76 FLOP/B |
+| A100 80GB SXM | 312 TFLOPS | 2.04 TB/s | 약 153 FLOP/B |
+| H100 SXM | 989 TFLOPS | 3.35 TB/s | 약 295 FLOP/B |
+| B200 | 약 2,250 TFLOPS | 약 8 TB/s | 약 281 FLOP/B |
+
+Weight GEMM이 Compute-bound가 되는 Token 수 $M$은 대략 Ridge Point에 비례하므로, H100에서는 RTX 3090보다 약 4배 큰 Batch가 필요하다. B200은 Bandwidth도 함께 늘어 Ridge Point가 H100과 비슷하다. B200 수치는 제품 구성에 따라 다르므로 NVIDIA 공식 사양표로 확인해야 한다. FP8(Hopper 이후)과 FP4(Blackwell)의 Tensor Core는 Compute 상한을 BF16 대비 각각 약 2배, 4배로 높인다. 따라서 14.8절의 Quantization은 Memory 읽기량뿐 아니라 Compute 상한과 Ridge Point도 바꾼다.
+
 Arithmetic Intensity가 이 값보다 작다면 해당 이상적 Roofline에서는 Memory-bound 영역에 위치한다.
 
 #### LLM GEMM Roofline Simulator
 
-RTX 3090 · BF16 Dense Tensor Core(FP32 누산) · 이론적 Roofline
+BF16 Dense Tensor Core · 이론적 Roofline · GPU는 아래에서 선택(기본값 RTX 3090, FP32 누산)
 
 ```{ojs}
+viewof rf_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 8000e9]]]), {label: "GPU"})
 viewof rf_m = Inputs.range([1, 4096], {value: 1, step: 1, transform: Math.log, label: "M — 동시에 처리하는 Token 수"})
 viewof rf_k = Inputs.radio([1024, 4096, 8192], {value: 4096, label: "K — Input Dimension"})
 viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Output Dimension"})
@@ -2539,7 +2675,7 @@ viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Outp
 
 ```{ojs}
 {
-  const peak = 71e12, bw = 936e9, b = 2;
+  const [peak, bw] = rf_gpu, b = 2;
   const F = 2 * rf_m * rf_n * rf_k;
   const Q = b * (rf_m * rf_k + rf_k * rf_n + rf_m * rf_n);
   const ai = F / Q;
@@ -2551,7 +2687,7 @@ viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Outp
     height: 260,
     marginLeft: 55,
     x: {type: "log", label: "Arithmetic Intensity (FLOP/Byte)", domain: [0.1, 10000], grid: true},
-    y: {type: "log", label: "성능 상한 (TFLOPS)", domain: [0.05, 300], grid: true},
+    y: {type: "log", label: "성능 상한 (TFLOPS)", domain: [0.05, 5000], grid: true},
     marks: [
       Plot.line(xs.map((x) => ({x, y: Math.min(peak, bw * x) / 1e12})), {x: "x", y: "y", stroke: "#4c78a8", strokeWidth: 2}),
       Plot.ruleX([ridge], {stroke: "#999", strokeDasharray: "4 3"}),
@@ -2650,6 +2786,7 @@ $$ \boxed{ \text{Tokens/s}\lesssim58.5 } $$
 Dense 8B급 구조의 단순 Roofline 모델 · BF16 Tensor Core(FP32 누산) Compute Roof
 
 ```{ojs}
+viewof tp_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 8000e9]]]), {label: "GPU"})
 viewof tp_p = Inputs.radio(new Map([["3B", 3e9], ["7B", 7e9], ["8B", 8e9], ["14B", 14e9], ["32B", 32e9], ["70B", 70e9]]), {value: 8e9, label: "Streaming Weight Parameter 수"})
 viewof tp_bits = Inputs.radio(new Map([["16-bit", 2], ["8-bit", 1], ["4-bit", 0.5]]), {value: 2, label: "Weight Precision"})
 viewof tp_b = Inputs.range([1, 256], {value: 1, step: 1, label: "Batch Size"})
@@ -2659,14 +2796,14 @@ viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cac
 
 ```{ojs}
 {
-  const L = 32, D = 4096, dh = 128, bw = 936e9, peak = 71e12;
+  const L = 32, D = 4096, dh = 128, [peak, bw] = tp_gpu;
   const wBytes = tp_p * tp_bits;
   const kvBytes = 2 * L * tp_b * tp_kv * tp_s * dh * 2;
   const memTime = (wBytes + kvBytes) / bw;
   const flops = tp_b * (2 * tp_p + 4 * tp_s * D * L);
   const compTime = flops / peak;
   const step = Math.max(memTime, compTime);
-  return html`<p>Memory Bandwidth <b>936 GB/s</b> · Decode Step당 메모리 읽기: Weight <b>${(wBytes / 1e9).toFixed(2)} GB</b>, KV <b>${(kvBytes / 1e9).toFixed(2)} GB</b></p>${simCards([
+  return html`<p>Memory Bandwidth <b>${(bw / 1e9).toFixed(0)} GB/s</b> · Decode Step당 메모리 읽기: Weight <b>${(wBytes / 1e9).toFixed(2)} GB</b>, KV <b>${(kvBytes / 1e9).toFixed(2)} GB</b></p>${simCards([
     ["Step Latency 하한", `${(step * 1e3).toFixed(2)} ms`],
     ["요청당 생성 속도 상한", `${(1 / step).toFixed(1)} tokens/s`],
     ["전체 Throughput 상한", `${(tp_b / step).toFixed(1)} tokens/s`],
@@ -2676,6 +2813,17 @@ viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cac
 ```
 
 Layer=32, D=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
+
+#### 같은 GPU에서 본 Prefill과 Decode의 시간
+
+8B 모델($P=8\times10^9$, BF16 Weight 16 GB)을 RTX 3090(71 TFLOPS, 936 GB/s)에서 실행한다고 하자. KV Cache와 Attention 연산, Kernel Overhead는 무시한 Roofline 하한이다.
+
+| 단계 | Compute 하한 | Weight 읽기 하한 | 병목 |
+|---|---|---|---|
+| Prefill (Prompt 2,048 Token) | $2PN/71\text{T}\approx$ 462 ms | 약 17 ms | Compute |
+| Decode (Token 1개) | $2P/71\text{T}\approx$ 0.23 ms | 약 17 ms | Memory |
+
+Prefill은 Weight를 한 번 읽는 동안 2,048개 Token에 재사용하므로 Compute 시간이 Memory 시간의 약 27배다. Decode는 같은 Weight를 읽고 Token 하나만 계산하므로 Memory 시간이 Compute 시간의 약 76배다. 이 76배가 Ridge Point 75.9와 일치하는 것은 우연이 아니라 $M=1$일 때 $AI\approx1$이기 때문이다. 첫 Token이 나오기까지의 시간(TTFT)이 Prefill에, Token 사이의 간격(TPOT)이 Decode 한 Step에 대응하며, Chapter 4에서 이 지표들을 다룬다.
 
 ### 14.8 Quantization과의 관계
 
@@ -2965,7 +3113,14 @@ def test_kv_cache(model, ids):
 - Cache의 Sequence Dimension을 올바르게 사용했는지
 - GQA Head Mapping이 일치하는지
 
-특히 Decode에서 `is_causal=True`를 무조건 사용하면 비정사각형 Attention Mask의 정렬 방식 때문에 잘못된 결과가 나올 수 있다.
+특히 Decode에서 `is_causal=True`를 무조건 사용하면 잘못된 결과가 나온다. PyTorch SDPA의 `is_causal=True`는 Query 길이와 Key 길이가 달라도 왼쪽 위(Top-left)를 기준으로 삼각 Mask를 만든다. Decode에서 $T=1$, $S_k=5$이면 Mask는 다음과 같다.
+
+| 정렬 방식 | Query 1개가 보는 Key (0~4번) | 결과 |
+|---|---|---|
+| Top-left (`is_causal=True`) | 0번만 | Cache를 사실상 무시하여 틀림 |
+| Bottom-right (올바른 Decode) | 0~4번 전부 | 정상 |
+
+Query는 Cache의 마지막 Position에 해당하므로 Bottom-right 정렬이어야 한다. PyTorch 2.11에서 `is_causal=True`의 결과가 `v[:, :, :1]`과 일치하는 것을 확인했다. Decode에서는 Mask 없이 호출하거나(Query 1개는 모든 Key를 볼 수 있다), `torch.nn.attention.bias.causal_lower_right`를 `attn_mask`로 쓴다. 15.1절 구현이 Mask를 Position 기준으로 직접 만드는 이유도 이것이다. Cache 위에 Token 여러 개를 한 번에 추가하는 경우(Chunked Prefill)에도 같은 이유로 Top-left 정렬은 맞지 않는다.
 
 ### 15.3 Training Loop
 
@@ -3541,7 +3696,7 @@ $$ F_{\text{prefill}}\approx4BS^2D $$
 
 $$ F_{\text{decode}}\approx4BSD $$
 
-전체 Dense Attention 기준. Causal Prefill에서 불필요한 삼각 영역을 생략하면 약 절반으로 감소한다.
+Layer 하나 기준이며 $D=H_qd_h$를 가정한다. 전체 정사각형 Matrix(Dense) 기준이며, Causal Prefill에서 불필요한 삼각 영역을 생략하면 약 절반으로 감소한다.
 
 **③ GQA Parameter 수**
 

@@ -42,6 +42,19 @@ $$ X\in\mathbb{R}^{B\times S\times H} $$
 | $I$ | FFN intermediate dimension |
 | $N$ | 전체 GPU 수                   |
 
+Parallelism degree와 개수를 나타내는 기호는 챕터 전체에서 다음처럼 구분한다. 같은 글자가 다른 뜻으로 쓰이지 않도록, degree와 크기를 나타내는 기호를 따로 둔다.
+
+| 기호 | 의미 |
+| ---- | ---- |
+| $D,\ T,\ P,\ C$ | DP, TP, PP, CP degree |
+| $E_P,\ E_T,\ E_D$ | Expert Parallel, Expert Tensor Parallel, Expert Data Parallel degree |
+| $D_s$ | FSDP sharding degree |
+| $P_m$ | 모델 파라미터 수 |
+| $B_\mu,\ m$ | Microbatch 크기, DP rank당 Microbatch 수 |
+| $N_{\text{tok}}$ | GPU당 입력 Token 수 |
+
+$P$는 Pipeline degree이고 파라미터 수는 $P_m$이다. 곱은 $T\cdot P$처럼 가운뎃점으로 쓰며, $TP$처럼 붙여 쓴 글자는 곱이 아니라 기법 이름으로만 사용한다.
+
 각 Parallelism은 서로 다른 차원을 분할한다.
 
 #### Transformer의 분할 가능한 차원
@@ -92,7 +105,7 @@ Microbatch 크기를 $B_\mu$, Pipeline 한 번에 흘려보내는 Microbatch 수
 
 $$ B_{\text{global}}S=D\,m\,B_\mu S $$
 
-1F1B Pipeline은 모든 Stage를 채우려면 $m\ge P$가 필요하고, Bubble 비율 $(P-1)/(m+P-1)$을 줄이려면 $m$이 그보다 커야 한다(Chapter 8). $m\ge P$와 $N=DTPC$에서 $D\cdot m\ge D\cdot P=N/(TC)$이므로:
+1F1B Pipeline은 모든 Stage를 채우려면 $m\ge P$가 필요하고, Bubble 비율 $(P-1)/(m+P-1)$을 줄이려면 $m$이 그보다 커야 한다(Chapter 8). $m\ge P$와 $N=D\cdot T\cdot P\cdot C$에서 $D\cdot m\ge D\cdot P=N/(TC)$이므로:
 
 $$ \boxed{ B_{\text{global}}S\ \ge\ \frac{N}{TC}B_\mu S } $$
 
@@ -289,11 +302,11 @@ $$ D_{\text{dense}}=8 $$
 
 Expert 기준으로는:
 
-$$ E_P=4,\qquad D_{\text{expert}}=2 $$
+$$ E_P=4,\qquad E_D=2 $$
 
 따라서 단순화된 이 구성에서는:
 
-$$ D_{\text{dense}}=E_P D_{\text{expert}} $$
+$$ D_{\text{dense}}=E_P E_D $$
 
 전체 GPU 수는 여전히 8개다.
 
@@ -301,11 +314,11 @@ $$ D_{\text{dense}}=E_P D_{\text{expert}} $$
 
 독립적인 차원으로 표현하면 다음과 같다.
 
-$$ N=TPC E_P D_{\text{expert}} $$
+$$ N=T\cdot P\cdot C\cdot E_P\cdot E_D $$
 
 반면 Dense DP를 기준으로 표현하면:
 
-$$ N=TPC D_{\text{dense}} $$
+$$ N=T\cdot P\cdot C\cdot D_{\text{dense}} $$
 
 실제 프레임워크에서는 Expert Tensor Parallelism과 CP의 그룹 구성까지 달라질 수 있다.
 
@@ -1070,21 +1083,21 @@ Activation memory는 아직 포함하지 않았다.
 
 이상적으로 균등 분할되는 경우:
 
-$$ M_{\text{DDP}}\approx\frac{16P_m}{TP} $$
+$$ M_{\text{DDP}}\approx\frac{16P_m}{T\cdot P} $$
 
 ZeRO-1:
 
-$$ M_{\text{Z1}}\approx \frac{P_m}{TP} \left(4+\frac{12}{D_s}\right) $$
+$$ M_{\text{Z1}}\approx \frac{P_m}{T\cdot P} \left(4+\frac{12}{D_s}\right) $$
 
 ZeRO-2:
 
-$$ M_{\text{Z2}}\approx \frac{P_m}{TP} \left(2+\frac{14}{D_s}\right) $$
+$$ M_{\text{Z2}}\approx \frac{P_m}{T\cdot P} \left(2+\frac{14}{D_s}\right) $$
 
 ZeRO-3 / Full Shard:
 
-$$ M_{\text{Z3}}\approx \frac{16P_m}{TPD_s} $$
+$$ M_{\text{Z3}}\approx \frac{16P_m}{T\cdot P\cdot D_s} $$
 
-여기서 $TP$는 Tensor Parallel degree와 Pipeline Parallel degree의 곱이다.
+여기서 $T\cdot P$는 Tensor Parallel degree와 Pipeline Parallel degree의 곱이다. 모델 하나를 $T\cdot P$개 GPU가 나눠 가진다.
 
 FSDP는 Forward 및 Backward 시점에 Parameter All-Gather를 수행하므로 실제 Peak memory는 마지막 공식보다 크다.
 
@@ -1252,11 +1265,11 @@ $A$는 단일 Microbatch의 Hidden activation 크기다.
 | PP, Stage 경계          | $A$                |
 | FSDP Parameter AG     | $(D_s-1)W/D_s$     |
 | CP KV 교환              | $(C-1)A_{KV}/C$   |
-| EP Dispatch + Combine | 약 $2NKHb(1-1/E_P)$ |
+| EP Dispatch + Combine | 약 $2N_{\text{tok}}KHb(1-1/E_P)$ |
 
 TP 공식은 일반적인 Transformer Block에서 Forward All-Reduce가 두 번 발생하는 구성을 가정했다.
 
-EP 공식에서 $N$은 GPU당 입력 Token 수, $K$는 Top-K routing 수다. 균등한 Routing을 가정한 근사치이며 실제 통신량은 Expert 배치, Local routing, Token deduplication 등에 따라 달라진다.
+EP 공식에서 $N_{\text{tok}}$은 GPU당 입력 Token 수, $K$는 Top-K routing 수다. 균등한 Routing을 가정한 근사치이며 실제 통신량은 Expert 배치, Local routing, Token deduplication 등에 따라 달라진다.
 
 ### 10.3 TP 통신을 실제 숫자로 계산하기
 
@@ -1515,11 +1528,12 @@ viewof am_n = Inputs.radio([8, 32, 64, 256, 1024], {value: 64, label: "병렬 �
 
 지금까지 배운 내용을 종합하면 병렬화 전략은 하나의 최적화 문제로 정의할 수 있다.
 
-$$ \theta=(D,T,P,C,E,M,V,Z,R) $$
+$$ \theta=(D,T,P,C,E_P,B_\mu,V,Z,R) $$
 
 여기서:
 
-- $M$: Microbatch size
+- $B_\mu$: Microbatch size
+- $E_P$: Expert Parallel degree (MoE 모델에서만 쓴다)
 - $V$: Virtual pipeline stages
 - $Z$: Sharding strategy
 - $R$: Recompute strategy
@@ -1530,15 +1544,17 @@ $$ \theta^*= \arg\min_\theta t_{\text{step}}(\theta) $$
 
 제약 조건:
 
-$$ N=DTPC $$
+$$ N=D\cdot T\cdot P\cdot C $$
 
 $$ M_{\text{peak}}(\theta) \leq M_{\text{GPU}} $$
 
-$$ B_{\text{global}} =D B_\mu M_{\text{microbatches}} $$
+$$ B_{\text{global}} =D\cdot B_\mu\cdot m $$
 
-$$ M_{\text{microbatches}}\ge P,\qquad B_{\text{global}}S\le B_{\text{crit}} $$
+$$ m\ge P,\qquad B_{\text{global}}S\le B_{\text{crit}} $$
 
 마지막 식은 Token 단위 Global batch가 Critical Batch Size $B_{\text{crit}}$를 넘지 않아야 한다는 조건이다. 두 식을 합치면 $N B_\mu S/(TC)\le B_{\text{crit}}$이 되어, GPU 수 $N$이 커질수록 허용되는 $TC$의 최솟값이 올라간다(1.2절).
+
+MoE 모델에서는 Attention 쪽과 Expert 쪽 GPU 수가 같아야 한다는 제약도 추가된다. $T\cdot C\cdot D=E_T\cdot E_P\cdot E_D$이며 PP는 양쪽에 공통이다(3.2절).
 
 추가로 Attention head divisibility, Expert divisibility, Layer partition, 물리적 Topology 등의 제약이 존재한다.
 
@@ -1554,7 +1570,7 @@ $$ t_{\text{compute}}\approx \frac{F_{\text{train}}} {N F_{\text{peak}}\eta_{\te
 
 Pipeline bubble fraction:
 
-$$ f_{\text{bubble}}\approx \frac{P-1}{M_{\text{microbatches}}+P-1} $$
+$$ f_{\text{bubble}}\approx \frac{P-1}{m+P-1} $$
 
 균등한 Stage 실행 시간을 가정한 일반적인 non-interleaved pipeline 근사식이다.
 
@@ -2340,7 +2356,7 @@ nsys profile \
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 2
 
-해설(12.1절, 14.3절): Dense 모델의 GPU 수는 $N=DTPC$로 정해진다. 따라서 $D=64/(4\times4\times2)=2$이고, 14.3절의 권장 구성 $TP=4,\ PP=4,\ CP=2,\ DP=2$와 같다.
+해설(12.1절, 14.3절): Dense 모델의 GPU 수는 $N=D\cdot T\cdot P\cdot C$로 정해진다. 따라서 $D=64/(4\times4\times2)=2$이고, 14.3절의 권장 구성 $TP=4,\ PP=4,\ CP=2,\ DP=2$와 같다.
 
 :::
 
@@ -2462,14 +2478,14 @@ RTX 3090 한 장처럼 단일 GPU만 확보할 수 있다면, CPU Gloo backend�
 | 개념                     | 핵심 공식                                           |
 | ---------------------- | ----------------------------------------------- |
 | 3D Parallelism         | $N=DTP$                                     |
-| Dense 4D Parallelism   | $N=DTPC$                                    |
-| Expert DP 분해 예시        | $D_{\text{dense}}=E_PD_{\text{expert}}$   |
+| Dense 4D Parallelism   | $N=D\cdot T\cdot P\cdot C$                |
+| Expert DP 분해 예시        | $D_{\text{dense}}=E_PE_D$   |
 | Global batch           | $B_g=DB_\mu M$                             |
 | Batch 하한               | $B_gS\ge NB_\mu S/(TC)$                     |
 | SP Activation          | $BSHb/T$                                    |
 | 1F1B 첫 Stage Activation | $34LSB_\mu H/(TC)$                          |
 | CP KV 통신량              | $(C-1)A_{KV}/C$                            |
-| Full Shard Model State | $16P_m/(TPD_s)$                             |
+| Full Shard Model State | $16P_m/(T\cdot P\cdot D_s)$                             |
 | 통신 비용                  | $\alpha+\beta V$                            |
 | Pipeline bubble        | $(P-1)/(M+P-1)$                             |
 | MFU                    | $F_{\text{model}}/(NF_{\text{peak}}t)$    |

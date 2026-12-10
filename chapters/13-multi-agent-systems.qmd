@@ -210,6 +210,22 @@ Tool Calling은 특별한 하드웨어 기능이 아니다.
 
 $$ p_\theta(a|h) = p_\theta(\text{tool name},\text{arguments}|h) $$
 
+모델이 Tool의 존재를 아는 방식은 단순하다. Chat Template이 Tool Schema를 System 영역에 텍스트로 이어 붙이고, 모델은 Fine-tuning 단계에서 이 형식과 호출 특수 Token을 학습해 둔 상태다. 아래는 모델마다 다른 Template을 단순화한 예시다.
+
+```text
+<|system|>
+사용할 수 있는 Tool 목록이다. 호출할 때는 JSON으로 답한다.
+[{"name": "get_container_status", "description": "컨테이너 상태 조회",
+  "parameters": {"type": "object",
+                 "properties": {"container": {"type": "string"}},
+                 "required": ["container"]}}]
+<|user|>
+api-server 상태를 알려줘.
+<|assistant|>
+```
+
+따라서 Tool Schema도 Context의 일부이고, Tool이 많을수록 매 호출의 Prefill Token이 늘어난다. 9.1절 그래프의 "Tool Schemas" 비중과 7.3절에서 MCP Tool이 많을 때의 Context 비용이 여기서 나온다.
+
 Tool Schema를 제공하고 Constrained Decoding을 사용하면 출력 형식을 제한할 수 있다.
 
 Chapter 3에서 공부한 Vocabulary Logits가 다음과 같다면,
@@ -221,6 +237,8 @@ $$ z_t\in\mathbb R^V $$
 $$ z'_{t,i}= \begin{cases} z_{t,i}&i\in A_t\\ -\infty&i\notin A_t \end{cases} $$
 
 이후 Softmax와 Sampling을 수행한다.
+
+$A_t$를 매 Step 계산하는 일은 생각보다 어렵다. 첫째, Grammar는 문자 단위로 정의되지만 BPE Token 하나가 `{"` 처럼 여러 문자와 여러 Grammar 기호에 걸치므로, Token을 문자열로 풀어서 현재 Grammar 상태에서 끝까지 유효한지 검사해야 한다. 둘째, Vocabulary가 10만 개 이상이므로 매 Step 모든 Token을 검사하면 Decode가 느려진다. 이를 줄이는 방법이 Outlines의 FSM 기반 Index(Grammar 상태별로 허용 Token 집합을 미리 만들어 둔다)와 XGrammar의 사전 계산 Mask(문맥과 무관하게 판정되는 Token은 Mask를 미리 계산하고 일부 Token만 실행 중에 검사한다)이며, 둘 다 vLLM과 SGLang 같은 Serving Engine에 통합되어 있다. 2.4절 코드의 `"strict": True`가 이 기능을 요청하는 설정이다.
 
 다만 JSON Schema를 만족한다는 것과 올바른 도구를 선택했다는 것은 별개의 문제다.
 
@@ -348,6 +366,8 @@ AI Swarm은 엄밀하게 표준화된 하나의 LLM 알고리즘 명칭은 아�
 고전적인 Swarm Intelligence에서는 개미 군집, 새 떼, 입자 군집처럼 개별 구성원의 단순한 상호작용으로 집단적인 행동이 나타나는 현상을 연구한다.
 
 LLM 기반 Swarm에서는 구성원 자체가 복잡한 언어적 추론과 도구 사용을 수행할 수 있다는 차이가 있다.
+
+"Swarm"이라는 이름은 OpenAI가 2024년 말에 공개한 실험용 교육 라이브러리 OpenAI Swarm에서도 유명해졌다. Agent와 Handoff 두 가지 추상화만으로 Multi-Agent를 구성한 이 라이브러리는 이후 OpenAI Agents SDK로 대체되었고, 12.3절의 Handoff가 그 계승이다.
 
 ### 3.3 MoE와 Multi-Agent System의 차이
 
@@ -763,6 +783,52 @@ Frontend Agent, Backend Agent, Database Agent처럼 역할을 나누는 것도 �
 
 특히 코딩 Agent에서는 파일 하나를 수정할 때마다 별도의 Agent를 생성하는 것보다 서로 다른 Context와 수정 범위를 가진 작업 단위로 분리하는 것이 효율적일 수 있다.
 
+#### Planner가 생성하는 Task Graph
+
+위의 DAG는 사람이 그린다고 가정했지만, Agent 시스템에서는 LLM Planner가 작업 요청을 받아 DAG를 생성하는 경우가 많다. Planner의 출력은 자유 문장이 아니라 JSON처럼 검증할 수 있는 형식이어야 한다.
+
+```python
+import json
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+
+
+@dataclass
+class PlannedTask:
+    id: str
+    description: str
+    deps: list[str]
+    agent: str
+
+
+def parse_plan(text: str) -> list[PlannedTask]:
+    return [PlannedTask(**t) for t in json.loads(text)["tasks"]]
+
+
+def validate_plan(tasks: list[PlannedTask], agents: set[str]) -> list[str]:
+    errors = []
+    ids = [t.id for t in tasks]
+    if len(ids) != len(set(ids)):
+        errors.append("중복된 task id")
+    for t in tasks:
+        if t.agent not in agents:
+            errors.append(f"{t.id}: 등록되지 않은 agent {t.agent}")
+        for d in t.deps:
+            if d not in ids:
+                errors.append(f"{t.id}: 존재하지 않는 dependency {d}")
+    if errors:
+        return errors
+    try:
+        TopologicalSorter({t.id: t.deps for t in tasks}).prepare()
+    except CycleError as e:
+        errors.append(f"Cycle: {e.args[1]}")
+    return errors
+```
+
+`validate_plan`은 중복된 `id`, 등록되지 않은 Agent, 존재하지 않는 Dependency, Cycle을 찾아 오류 목록을 돌려준다. 오류가 있으면 이 목록을 Planner에게 다시 보내 계획을 고치게 하고, 오류가 없을 때만 5.4절의 Scheduler로 넘긴다. 예를 들어 `a`와 `b`가 서로를 Dependency로 가리키면 `Cycle: ['a', 'b', 'a']`가 반환된다.
+
+실행 중에 작업이 실패하면 전체를 다시 계획하는 대신 실패한 작업과 그 후속 작업으로 이루어진 하위 그래프만 Planner에 넘겨 Replanning한다. 이미 완료된 작업의 결과는 새 계획의 입력으로 고정한다. LLMCompiler(Kim et al., 2023)는 LLM이 함수 호출 DAG를 만들고 Executor가 병렬로 실행하는 방식으로 5.4절과 같은 구조를 다루며, Plan-and-Execute와 ReWOO도 계획과 실행을 분리하는 같은 계열의 패턴이다.
+
 ### 5.4 Python DAG Scheduler 직접 구현
 
 ```python
@@ -878,6 +944,22 @@ def route_tasks(
 | Bandit Router    | 실행 결과를 통해 학습      | 비용·품질 최적화   |
 | Hybrid Router    | 여러 방법 결합          | 실무에 유용      |
 
+Bandit Router는 Agent(또는 모델)를 Bandit의 Arm으로 보고, 선택한 Arm의 성공·실패 결과만 관찰하면서 선택 확률을 갱신한다. 지금까지 가장 좋았던 Arm을 계속 고르는 Exploitation과 아직 불확실한 Arm을 시험하는 Exploration의 균형이 핵심이다. 작업 Embedding 같은 입력 특징에 따라 Arm 선택이 달라지면 Contextual Bandit이 된다. 가장 단순한 Thompson Sampling은 Arm마다 성공·실패 횟수로 Beta 분포를 두고 그 분포에서 값을 하나씩 뽑아 가장 큰 Arm을 선택한다. 6.3절의 비용 항을 함께 반영한 예시는 다음과 같다.
+
+```python
+import random
+
+
+def thompson_route(stats, lam, costs):
+    scores = {
+        a: random.betavariate(s + 1, f + 1) - lam * costs[a]
+        for a, (s, f) in stats.items()
+    }
+    return max(scores, key=scores.get)
+```
+
+`stats`는 Agent별 (성공 횟수, 실패 횟수)이다. 예를 들어 Small이 30승 20패, Large가 45승 5패이고 비용이 각각 0.1, 0.8, $\lambda=0.3$이면 1,000번 중 Large가 약 83%(실행 결과 833회) 선택된다. 이 값은 난수에 따라 달라진다.
+
 LLM Router를 모든 요청에 적용하면 실제 Worker를 실행하기도 전에 추가적인 LLM Inference 비용이 발생한다.
 
 단순한 요청은 규칙이나 작은 분류 모델로 처리하고, 모호한 요청만 강력한 LLM으로 Routing하는 방식이 효율적이다.
@@ -894,6 +976,8 @@ $$ \boxed{ U_i(x)= Q_i(x)-\lambda C_i(x)-\mu L_i(x) } $$
 - $C_i$: 정규화된 실행 비용
 - $L_i$: 정규화된 지연 시간
 - $\lambda,\mu$: 비용과 지연 시간의 중요도
+
+$\lambda$는 임의로 정하는 값이 아니라 업무 가치에서 나온다. 작업 성공 1건의 금전적 가치를 $V$, 실제 비용을 $C^{\$}_i$라고 하면 기대 이익은 $V\cdot Q_i-C^{\$}_i$이고, 양변을 $V$로 나누면 $Q_i-C^{\$}_i/V$가 된다. 비용을 최댓값 $C_{\max}$로 정규화한 $C_i=C^{\$}_i/C_{\max}$를 쓰면 $\lambda=C_{\max}/V$이다. 예를 들어 성공 1건이 2달러 가치이고 가장 비싼 모델의 비용이 0.60달러이면 $\lambda=0.3$이다.
 
 **Cost-aware Router 시뮬레이터**
 
@@ -924,6 +1008,12 @@ viewof router_mu = Inputs.range([0, 1], {value: 0.20, step: 0.01, label: "지연
 
 품질·비용·지연 시간은 알고리즘 설명을 위한 가상의 정규화된 값이다.
 
+실무에서 가장 흔한 비용 절감 방식은 Cascade다. 작은 모델이 먼저 답하고, 신뢰도가 낮거나 검증(Unit Test, Schema 검사 등)에 실패하면 큰 모델로 넘긴다(FrugalGPT, 2023). 작은 모델 비용이 $C_{\text{small}}$, 큰 모델 비용이 $C_{\text{large}}$, 작은 모델의 답이 통과되는 비율이 $q_{\text{accept}}$이면 기대 비용은,
+
+$$ \mathbb E[C]=C_{\text{small}}+(1-q_{\text{accept}})\,C_{\text{large}} $$
+
+이다. 위 시뮬레이터의 정규화 비용(Small 0.10, Large 0.80)에서 $q_{\text{accept}}=0.8$이면 $0.10+0.2\times0.80=0.26$으로 General Model을 직접 호출하는 0.35보다 낮다. 통과 임계값을 높이면 $q_{\text{accept}}$는 낮아져 비용이 오르지만 큰 모델 없이 통과하는 오답은 줄어든다. 통과 판정이 틀리면 품질 손실이 생기므로 이 계산은 판정 기준이 정확하다는 가정을 전제한다. 선호 데이터로 강한 모델과 약한 모델 사이를 고르는 학습형 Router(RouteLLM, 2024)도 같은 목적의 방법이다.
+
 Chapter 11\~12에서 배운 Distillation과 Model Specialization이 여기서 활용된다.
 
 강력한 Teacher 모델이 모든 작업을 처리하도록 두는 대신, 반복적인 전문 작업을 작은 Student 모델에 학습시키고 Router가 적절히 선택하게 만들 수 있다.
@@ -942,7 +1032,7 @@ Agent가 $N$개이고 각 메시지 크기가 $M$ Token이라고 하자.
 | ------------- | ------------------ |
 | Chain         | $N-1$          |
 | Ring          | $N$            |
-| Supervisor 왕복 | $2(N-1)$       |
+| Supervisor 왕복 ($N$은 Supervisor 포함) | $2(N-1)$       |
 | Full Mesh     | $N(N-1)$       |
 | Sparse Graph  | $O(Nk)$        |
 
@@ -976,6 +1066,14 @@ GPU 통신과 다른 점은 Agent 메시지를 수신한 뒤 LLM이 다시 처�
 즉, 통신 비용이 단순한 네트워크 전송 비용에서 끝나지 않는다.
 
 **메시지 전달 자체가 추가적인 Prefill 연산과 Token 비용을 발생시킨다.**
+
+위 표는 새 메시지를 한 번씩 전달하는 경우만 센다. 12.2절의 RoundRobinGroupChat처럼 모든 Agent가 공유된 대화 기록(Shared Transcript)을 쓰는 Group Chat은 매 Turn마다 지금까지의 기록 전체를 입력으로 다시 읽는다. $N$명이 $R$ Round 동안 한 번씩 발언하면 모델 호출은 $T=NR$번이고, 초기 Context를 $C_0$로 보면 9.3절의 식에 $m=M$을 넣은 것과 같다.
+
+$$ N_{\text{input}}=TC_0+\frac{MT(T-1)}2 $$
+
+$N=8$, $R=3$, $M=500$, $C_0=0$이면 $T=24$이므로 입력은 $500\times24\times23/2=138{,}000$ Token이다. 같은 조건에서 Full Mesh는 한 Round에 $8\times7\times500=28{,}000$ Token이고 3 Round면 84{,}000 Token이므로, 공유 대화 기록을 쓰는 Group Chat이 오히려 더 큰 입력을 만든다. Prefix Cache가 이전 기록의 Prefill을 줄여 주지만 입력 Token 과금 단가가 낮아질 뿐 Context 길이는 그대로 늘어난다.
+
+Chapter 5의 $\alpha$-$\beta$ 모델과 비교하면 고정 지연 $\alpha$의 단위도 다르다. GPU 간 통신에서 $\alpha$는 마이크로초 단위지만, Agent 메시지 한 번은 LLM 호출 한 번이므로 $\alpha$가 수 초에 이른다. 따라서 Agent 통신에서는 메시지 크기 $\beta M$보다 호출 횟수에 비례하는 항이 먼저 지배적이 되는 경우가 많다.
 
 ### 7.2 Agent Message Protocol
 
@@ -1246,6 +1344,28 @@ Agent는 작업을 수행하면서 Event를 기록하고 Artifact를 생성한�
 
 Supervisor는 모든 자연어 대화를 다시 읽지 않고 구조화된 State를 조회할 수 있다.
 
+여러 Worker가 `pending` 작업을 동시에 가져가는 경쟁은 8.2절의 Version 검사 대신 행 잠금으로 해결하는 편이 낫다. `FOR UPDATE SKIP LOCKED`는 다른 Worker가 잠근 행을 건너뛰고 다음 `pending` 행을 가져온다. Worker가 작업을 잡은 채 죽으면 그 작업이 `running`에 영원히 남으므로, 선점할 때 `lease_until` 칼럼(`TIMESTAMPTZ`, 위 테이블에 추가한다)에 만료 시각을 기록하고 Worker는 작업 중 주기적으로 갱신(Heartbeat)한다.
+
+```sql
+UPDATE agent_tasks
+SET status = 'running', assigned_agent = $1,
+    lease_until = now() + interval '60 seconds', version = version + 1
+WHERE id = (
+    SELECT id FROM agent_tasks
+    WHERE status = 'pending'
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+RETURNING *;
+
+UPDATE agent_tasks
+SET status = 'pending', assigned_agent = NULL, version = version + 1
+WHERE status = 'running' AND lease_until < now();
+```
+
+첫 번째 쿼리가 작업 선점이고, 두 번째 쿼리가 만료된 Lease를 `pending`으로 되돌려 다른 Worker가 재할당받게 한다. 재할당된 작업은 이전 Worker가 일부를 실행했을 수 있으므로 14.3절의 Idempotency가 함께 필요하다.
+
 PostgreSQL을 중심으로 홈서버 인프라를 구성해 왔던 환경이라면, 처음부터 별도의 복잡한 Vector DB와 Message Broker를 도입하지 않고 PostgreSQL 기반 Blackboard부터 구현하는 것도 적절하다.
 
 ### 8.4 Event Sourcing
@@ -1320,13 +1440,17 @@ $$ x_i\in\{0,1\} $$
 
 이것은 0-1 Knapsack Problem의 형태다.
 
-실제 정보 가치에는 중복성과 정보 사이의 의존 관계가 존재하므로 단순한 합산 모델보다 복잡하다.
+실제 정보 가치에는 중복성과 정보 사이의 의존 관계가 존재하므로 단순한 합산 모델보다 복잡하다. 중복을 고려한 가치 함수 $f(S)$는 보통 Submodular이다. 이미 선택한 집합이 클수록 새 정보 하나가 더하는 이득이 줄어든다는 뜻이고,
+
+$$ f(S\cup\{i\})-f(S)\ \ge\ f(T\cup\{i\})-f(T)\quad (S\subseteq T) $$
+
+로 쓴다. $f$가 단조 증가하는 Submodular 함수이고 선택 개수에 제한이 있을 때, 현재 집합에 대한 추가 이득이 가장 큰 항목을 하나씩 고르는 Greedy 선택은 최적해의 $(1-1/e)\approx63\%$ 이상을 보장한다. Token 길이가 제각각인 Budget 제약에서는 이득을 길이로 나눈 값으로 고르는 변형을 쓰며 보장 비율은 달라진다.
 
 MMR(Maximal Marginal Relevance) 같은 방법은 관련성과 다양성을 함께 고려한다.
 
 $$ \operatorname{MMR}(d_i)= \lambda\operatorname{sim}(d_i,q) -(1-\lambda) \max_{d_j\in S}\operatorname{sim}(d_i,d_j) $$
 
-이미 선택된 문서와 지나치게 유사한 문서는 우선순위를 낮춘다.
+이미 선택된 문서와 지나치게 유사한 문서는 우선순위를 낮춘다. MMR은 이 Greedy 선택에서 매번 남은 후보 중 점수가 가장 높은 문서를 고르는 방식이므로 Submodular 이득을 근사하는 한 형태로 볼 수 있다.
 
 ### 9.3 Context Explosion
 
@@ -1432,6 +1556,12 @@ viewof ctx_cache = Inputs.range([0, 100], {value: 10, step: 1, label: "Cached In
 
 초기 Context 2,000 Token을 가정한다. 비용은 일반 입력 Token으로 환산한 값이다. 요약을 만드는 호출의 비용, 요약으로 인한 정보 손실, Cache 쓰기에 추가 단가를 매기는 API의 과금 규칙은 제외한다.
 
+#### 긴 Context의 품질 저하
+
+Context를 관리하는 이유는 비용만이 아니다. Context가 길어지면 모델이 앞부분이나 뒷부분보다 중간에 놓인 정보를 덜 활용하는 현상이 보고되었고(Lost in the Middle, Liu et al., 2023), 정답과 관련 없는 내용이 늘어날수록 같은 정보를 두고도 성능이 떨어진다는 관찰도 있다. 이를 흔히 Context Rot이라고 부르지만 정립된 학술 용어는 아니다. 정답 위치에 따른 정확도가 앞쪽과 뒤쪽은 높고 중간에서 낮은 U자 모양이 되는 것이 전형적인 결과이며, 모델과 Context 길이에 따라 정도가 다르다.
+
+이 현상은 Context Isolation(9.4절)과 하위 Agent 분리(Part 4)에 품질 측면의 근거를 준다. Token 비용이 문제가 되지 않아도, 하위 Agent가 필요한 정보만 가진 짧은 Context에서 일하도록 나누면 중요한 정보가 긴 기록 중간에 묻히는 위험이 줄어든다.
+
 ### 9.4 Context Engineering의 대표적인 방법
 
 | 방법                     | 핵심 원리                   |
@@ -1500,7 +1630,17 @@ viewof vote_n = Inputs.radio([3, 5, 9, 15], {value: 5, label: "Agent 수", forma
 
 각 Agent의 정답 여부가 독립적이며 이진 정답 문제라고 가정한다. 실제 LLM에서는 오류가 서로 상관될 수 있다.
 
-개별 Agent의 정확도가 50%보다 낮다면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다.
+개별 Agent의 정확도가 50%보다 낮다면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다. 이 식은 Condorcet Jury Theorem으로 알려진 결과이며, 이진 문제에서 $p>0.5$이면 독립적인 투표자 수가 늘수록 다수결 정확도가 1에 가까워진다는 내용이다.
+
+50%라는 기준은 정답과 오답이 둘뿐일 때의 결과다. 수학 답이나 코드 출력처럼 오답이 여러 값으로 흩어지는 문제에서는 정답이 가장 많은 표를 얻기만 하면 되는 Plurality Voting이 쓰인다. 개별 정확도가 $p=0.4$이고 오답 $K$개가 같은 확률로 나온다고 가정하고, Monte Carlo(200,000회, 동률은 균등 분할)로 계산하면 다음과 같다.
+
+| 오답 선택지 수 $K$ | 5 Agents | 15 Agents |
+| --- | --- | --- |
+| 1 (이진 문제) | 31.7% | 21.3% |
+| 4 | 54.7% | 77.8% |
+| 10 | 63.8% | 92.3% |
+
+$K=1$에서는 $p<0.5$라서 Agent를 늘릴수록 정확도가 떨어지지만, 오답이 흩어지면 $p=0.4$여도 Agent를 늘릴수록 올라간다. 다만 실제 LLM은 같은 오답을 반복하는 경향이 있어 오답이 균등하게 흩어진다는 가정이 성립하지 않는 경우가 많다.
 
 ### 10.2 Correlated Errors
 
@@ -1528,15 +1668,41 @@ simCards([
 
 평균 추정의 분산 관점에서 계산한 유효 표본 크기다. Majority Voting 정확도 자체를 계산하는 공식은 아니다.
 
+상관이 Voting 정확도를 직접 얼마나 깎는지는 Beta-Binomial 모델로 계산할 수 있다. 문제마다 Agent의 정답 확률이 평균 $p$인 Beta 분포에서 뽑히고, 같은 문제에서는 모든 Agent가 그 확률로 독립적으로 답한다고 가정하면 Agent 사이 정답 여부의 상관이 $\rho=1/(a+b+1)$(Beta의 두 모수 $a,b$)이 된다. $p=0.7$일 때 결과는 다음과 같다.
+
+| 상관계수 $\rho$ | 5 Agents | 15 Agents |
+| --- | --- | --- |
+| 0 (독립) | 83.7% | 95.0% |
+| 0.1 | 79.4% | 85.1% |
+| 0.3 | 74.4% | 76.2% |
+| 0.5 | 71.9% | 72.4% |
+| 1 | 70.0% | 70.0% |
+
+$\rho$가 커질수록 Agent를 15개로 늘려도 정확도가 단일 Agent의 70%에 가까워진다.
+
 Agent가 10개라도 오류 상관성이 높으면 독립적인 Agent 2개보다 작은 정보량을 제공할 수 있다.
 
 따라서 Multi-Agent 시스템에서는 Agent 수뿐 아니라 **독립적인 증거와 검증 방법의 다양성**이 중요하다.
 
 ### 10.3 Debate와 Evaluator-Optimizer
 
-Debate는 Agent들이 서로의 답변을 검토하고 수정하는 과정이다. AutoGen 공식 문서에서도 여러 Solver가 답변을 교환한 후 Aggregator가 결과를 종합하는 패턴을 제공한다.
+세 방식은 호출 구조와 정보 흐름이 다르다.
+
+| 방식 | 호출 구조 | 호출 횟수 | Agent 사이 정보 흐름 |
+| --- | --- | --- | --- |
+| Self-Consistency | 같은 모델이 Sampling으로 $N$개 답을 독립 생성하고 투표 | $N$ | 없음 |
+| Debate | $N$명이 답하고, 다른 Agent의 답을 읽고 수정하는 과정을 $R$ Round 반복한 뒤 집계 | $N\times R$ | 매 Round마다 다른 Agent의 답 |
+| Evaluator-Optimizer | Generator가 답하고 Evaluator가 피드백, 통과할 때까지 반복 | 최대 $2K$ ($K$는 반복 횟수) | 평가 피드백 |
+
+Self-Consistency(17.1절)는 10.1절의 Majority Voting과 같은 구조로, Temperature를 올린 단일 모델에서 여러 번 Sampling해 투표한다. 15.3절의 실험 C가 이에 해당하고, Agent 사이에 통신이 없다는 점에서 실험 D·E의 Supervisor·Shared Memory 구성과 구분된다.
+
+Debate는 Agent들이 서로의 답변을 검토하고 수정하는 과정이다. 각 Agent가 먼저 답하고, 다음 Round부터 다른 Agent의 답을 입력에 넣어 자기 답을 고치며, $R$ Round 후에 투표나 Aggregator로 최종 답을 정한다. 매 Round의 입력에 다른 Agent의 답이 포함되므로 입력 Token은 $N\times R$회 호출보다 더 빨리 늘어난다. AutoGen 공식 문서에서도 여러 Solver가 답변을 교환한 후 Aggregator가 결과를 종합하는 패턴을 제공한다. Debate로 얻는 이득의 상당 부분이 단순한 투표 효과일 수 있다는 후속 연구가 있지만, 구체적인 수치는 이 책에서 확인하지 않았다.
 
 다만 Debate가 항상 더 정확한 것은 아니다. 올바른 소수 의견이 잘못된 다수 의견에 동화될 수도 있다.
+
+Evaluator-Optimizer는 Anthropic의 "Building Effective Agents"가 소개한 Workflow 패턴 중 하나로, 생성 Agent가 만든 결과를 평가 Agent가 기준에 따라 점검하고 피드백을 주면 생성 Agent가 이를 반영해 다시 만드는 루프다. 번역 품질 개선이나 코드 수정처럼 평가 기준이 분명한 작업에 맞고, 반복 횟수 상한이 없으면 무한 루프가 되므로 Max Steps를 둔다.
+
+평가자를 LLM으로 쓸 때는 알려진 편향이 있다. 자신이 생성한 답을 더 높게 평가하는 자기 선호, 먼저 제시된 답을 선호하는 위치 편향, 긴 답을 선호하는 길이 편향이 대표적이다. 평가 모델을 생성 모델과 다르게 하고, 후보 순서를 바꿔 두 번 평가하는 방식으로 줄일 수 있다.
 
 코딩 문제라면 Agent의 투표보다 컴파일러, Unit Test, Integration Test가 더 강력한 검증 수단이 될 수 있다.
 
@@ -2002,7 +2168,7 @@ asyncio.run(main())
 
 공식 자료: [AutoGen Documentation](https://microsoft.github.io/autogen/stable/)
 
-2026년 12월 기준으로 [microsoft/autogen 저장소](https://github.com/microsoft/autogen)는 보관(archived) 상태이고, 새 사용자에게는 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 안내한다. 개념 학습용으로는 유효하지만, 12.4절의 학습 순서와 16.4절의 프레임워크 비교에서 AutoGen을 실무 도구로 고를 때는 다시 판단해야 한다.
+2026년 12월 기준으로 [microsoft/autogen 저장소](https://github.com/microsoft/autogen)는 새 기능을 추가하지 않는 유지보수 모드이며, Microsoft는 새 프로젝트에 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 안내한다. Microsoft Agent Framework는 AutoGen의 Agent 추상화와 Semantic Kernel의 상태·Telemetry 기능을 합친 후속 프레임워크로, 2026년 4월 초에 1.0이 정식 출시되었다([Microsoft 발표](https://devblogs.microsoft.com/agent-framework/microsoft-agent-framework-version-1-0/)). 이 장의 AutoGen 예시는 Group Chat과 Agent 간 메시지 교환 개념을 배우는 용도로 유효하지만, 실무 도구로는 12.4절의 비교표에서 Microsoft Agent Framework를 기준으로 판단한다.
 
 ### 12.3 OpenAI Agents SDK
 
@@ -2121,20 +2287,22 @@ manager = Agent(
 
 ### 12.4 프레임워크 비교
 
-| 항목     | LangGraph            | AutoGen             | OpenAI Agents SDK         |
-| ------ | -------------------- | ------------------- | ------------------------- |
-| 핵심 추상화 | State Graph          | Message / Actor     | Agent / Handoff           |
-| 제어 흐름  | 명시적 Graph            | 대화 및 메시지            | Tool Call 및 위임            |
-| 상태 관리  | Typed State 중심       | Agent State 중심      | Run Context, Session      |
-| 동적 협력  | Conditional Edge     | Group Chat          | Handoff                   |
-| 적합한 연구 | Workflow, Scheduling | Agent Communication | Lightweight Orchestration |
-| 대표 활용  | 장기 작업, 복잡한 Workflow  | Debate, Agent 협력    | Tool Agent, Routing       |
+| 항목     | LangGraph            | AutoGen → Microsoft Agent Framework | OpenAI Agents SDK         | CrewAI                    | Google ADK                |
+| ------ | -------------------- | ------------------- | ------------------------- | ------------------------- | ------------------------- |
+| 핵심 추상화 | State Graph          | Message / Actor → Agent와 Graph Workflow | Agent / Handoff           | Role / Task / Crew, Flow  | Agent / Workflow Agent    |
+| 제어 흐름  | 명시적 Graph            | 대화 및 메시지 → 명시적 Workflow            | Tool Call 및 위임            | Process(Sequential, Hierarchical)와 Flow의 이벤트 기반 제어 | Sequential, Parallel, Loop Agent와 LLM 위임 |
+| 상태 관리  | Typed State 중심       | Agent State 중심 → Session·Checkpoint      | Run Context, Session      | Flow State, Crew 내부 Memory | Session, State            |
+| 동적 협력  | Conditional Edge     | Group Chat          | Handoff                   | Hierarchical Process의 Manager Agent | LLM 기반 Transfer, A2A 원격 Agent |
+| 적합한 연구 | Workflow, Scheduling | Agent Communication | Lightweight Orchestration | 역할 기반 Pipeline, 빠른 Prototype | Google Cloud 환경, A2A 연동 |
+| 대표 활용  | 장기 작업, 복잡한 Workflow  | Debate, Agent 협력, .NET 기반 기업 시스템    | Tool Agent, Routing       | 업무 자동화, 조사·보고서 Crew | A2A로 연결되는 Multi-Agent |
+
+CrewAI는 Agent에 Role, Goal, Backstory를 부여하고 Task를 할당해 Crew로 묶는 역할 중심 추상화를 사용한다. 2026년 12월 기준으로 1.x 계열이 계속 출시되고 있으며([CrewAI Changelog](https://docs.crewai.com/edge/en/changelog)), 이벤트 기반으로 Crew를 조합하는 Flow를 함께 제공한다. Google ADK는 Agent Development Kit의 약자로 A2A 프로토콜(7.3절)과 함께 공개되었고, 2.0이 2026년 5월 Python에서 정식 출시되면서 Graph 기반 Workflow 실행을 지원한다([Google 개발자 블로그](https://developers.googleblog.com/en/agents-adk-agent-engine-a2a-enhancements-google-io/)). 두 프레임워크 모두 이 장의 Agent Loop, Supervisor, Handoff, Group Chat 같은 개념의 변형이므로 한 프레임워크를 익히면 나머지로 옮기기 쉽다. 이 표의 내용은 2026년 12월 시점의 공개 자료를 기준으로 하며, 프레임워크의 버전은 빠르게 바뀐다.
 
 프레임워크가 다르면 동일한 Agent 구성에서도 실행 방식, 지연 시간, Token 사용량, 정확도가 달라질 수 있다. 이를 비교하는 연구도 진행되고 있다.
 
 프레임워크는 다음 순서로 공부하는 것이 좋다.
 
-**순수 Python Runtime → OpenAI Agents SDK → LangGraph → AutoGen**
+**순수 Python Runtime → OpenAI Agents SDK → LangGraph → CrewAI → Microsoft Agent Framework(AutoGen의 개념 포함) → Google ADK**
 
 먼저 Agent Loop를 직접 구현하고, 이후 프레임워크가 어떤 복잡성을 대신 처리해 주는지 이해하는 순서다.
 
@@ -2380,6 +2548,8 @@ def idempotency_key(
         payload.encode()
     ).hexdigest()
 ```
+
+이 Key의 생성 시점에 주의해야 한다. `arguments`는 LLM이 생성한 값이라서, 재시도할 때 LLM이 인자를 조금 다르게 생성하면 Key가 달라져 중복 실행을 막지 못한다. Key는 행동 의도를 처음 기록할 때 한 번 만들어 저장하고, 재시도에서는 저장된 Key를 재사용해야 한다. 순서는 의도 Event(`tool_name`, `arguments`, Key)를 8.4절의 Event Store에 먼저 기록하고, 그 뒤에 Tool을 실행하며, 결과를 같은 Key로 기록하는 것이다. 상태 변경과 실행 요청을 같은 저장소에 먼저 쓰고 나중에 처리하는 Outbox 패턴과 같은 흐름이다.
 
 실제 시스템에서는 이 Key를 Database의 Unique Constraint 및 외부 API의 Idempotency 기능과 연결해야 한다.
 
@@ -2828,7 +2998,7 @@ flowchart TB
 
 **Level 5 — Production & Research**
 
-- [ ] LangGraph, AutoGen, Agents SDK 비교
+- [ ] LangGraph, Agents SDK, CrewAI, Microsoft Agent Framework 비교
 - [ ] Tracing 및 Token 비용 측정
 - [ ] Cost-matched Ablation Study
 - [ ] Task Success와 Pareto Frontier 평가
@@ -2879,7 +3049,10 @@ flowchart TB
 - [Don't Build Multi-Agents (Cognition, 2025)](https://cognition.com/blog/dont-build-multi-agents): Context 공유와 암묵적 결정 충돌, 단일 스레드 Agent
 - [The lethal trifecta for AI agents (Simon Willison, 2025)](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/): Prompt Injection으로 데이터가 유출되는 세 조건
 - [LangGraph (GitHub)](https://github.com/langchain-ai/langgraph): State Graph 및 장기 실행 Workflow
-- [AutoGen (GitHub)](https://github.com/microsoft/autogen): Actor Model, Agent Communication, Group Chat
+- [Microsoft Agent Framework (GitHub)](https://github.com/microsoft/agent-framework): AutoGen과 Semantic Kernel의 후속, Graph Workflow
+- [AutoGen (GitHub)](https://github.com/microsoft/autogen): 유지보수 모드, Actor Model·Group Chat 개념 학습용
+- [CrewAI (GitHub)](https://github.com/crewAIInc/crewAI): Role 기반 Crew와 Flow
+- [Google ADK (GitHub)](https://github.com/google/adk-python): Workflow Agent와 A2A 연동
 - [OpenAI Agents SDK (GitHub)](https://github.com/openai/openai-agents-python): Agent Runtime, Handoff, Guardrails, Tracing
 - [PettingZoo (GitHub)](https://github.com/Farama-Foundation/PettingZoo): Multi-Agent Reinforcement Learning 환경
 - [OpenHands (GitHub)](https://github.com/OpenHands/OpenHands): 실제 소프트웨어 개발 Agent 시스템
