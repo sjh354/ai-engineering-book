@@ -309,24 +309,24 @@ GPU의 연산 유닛이 아무리 빨라도 연산할 데이터가 도착하지 
 - 높은 대역폭
 - 작은 저장 용량
 
-::::: {.layer-stack}
-::: {.layer style="width: 30%; align-self: center;"}
+::::: {.pyramid}
+::: {.level style="width: 30%;"}
 **Register**
 :::
 
-::: {.layer style="width: 45%; align-self: center;"}
+::: {.level style="width: 45%;"}
 **Shared Memory / L1 Cache**
 :::
 
-::: {.layer style="width: 60%; align-self: center;"}
+::: {.level style="width: 60%;"}
 **L2 Cache**
 :::
 
-::: {.layer style="width: 78%; align-self: center;"}
+::: {.level style="width: 78%;"}
 **VRAM (HBM / GDDR)**
 :::
 
-::: {.layer style="width: 95%; align-self: center;"}
+::: {.level style="width: 95%;"}
 **Host RAM**
 :::
 :::::
@@ -336,10 +336,6 @@ GPU의 연산 유닛이 아무리 빨라도 연산할 데이터가 도착하지 
 - 높은 접근 지연
 - 낮은 대역폭
 - 큰 저장 용량
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "위쪽으로 갈수록", "아래쪽으로 갈수록" 설명 문구만 남고 메모리 계층 그림이 사라져 있었습니다. 설명 문구는 목록으로 나누고, 계층 그림은 바로 아래 표의 메모리 종류를 위에서 아래로 쌓아 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
-:::
 
 | 메모리           | 일반적인 용량 규모        | 접근 범위        |
 | ------------- | ----------------- | ------------ |

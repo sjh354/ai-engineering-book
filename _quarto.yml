@@ -26,16 +26,82 @@ number-sections: false
 format:
   html:
     toc: true
-    mermaid:
-      theme: neutral
+    fig-align: center
     include-in-header:
       text: |
         <style>
-        .layer-stack { display: flex; flex-direction: column; gap: 6px; margin: 1rem 0; }
-        .layer-stack .layer { border: 1px solid #c8d1dc; border-radius: 6px; padding: 0.5rem 0.9rem; background: #f5f8fb; text-align: center; }
-        .layer-stack .layer p { margin: 0.1rem 0; }
-        .sim-grid { display: flex; flex-wrap: wrap; gap: 10px; margin: 0.6rem 0; }
-        .sim-card { flex: 1 1 140px; border: 1px solid #c8d1dc; border-radius: 6px; padding: 0.5rem 0.8rem; }
-        .sim-card .sim-label { font-size: 0.85rem; color: #555; }
-        .sim-card .sim-value { font-size: 1.5rem; font-weight: 700; }
+        .chip { display: inline-block; font-size: 0.82rem; line-height: 1.4; padding: 0.1rem 0.55rem; margin: 0.12rem 0.1rem; border-radius: 999px; background: #eef2f6; color: #3d4b5c; }
+        .desc, .step-label { font-size: 0.88rem; color: #5f6b7a; }
+        .steps { counter-reset: step; margin: 1rem 0; }
+        .steps .step { counter-increment: step; position: relative; padding: 0 0 0.9rem 2.6rem; }
+        .steps .step::before { content: counter(step); position: absolute; left: 0; top: 0; width: 1.7rem; height: 1.7rem; border-radius: 50%; background: #dbe8f5; color: #2b5d8a; font-size: 0.85rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+        .steps .step:not(:last-child)::after { content: ""; position: absolute; left: 0.85rem; top: 1.85rem; bottom: 0.15rem; width: 1px; background: #b6c3d1; }
+        .steps .step p { margin: 0.1rem 0; }
+        .bands, .pyramid { position: relative; margin: 1rem 0; padding-left: 3.4rem; background: linear-gradient(#b6c3d1, #b6c3d1) no-repeat 1.35rem 2.8rem / 1px calc(100% - 5.6rem); }
+        .bands::before, .bands::after, .pyramid::before, .pyramid::after { position: absolute; left: 0; width: 2.7rem; text-align: center; font-size: 0.78rem; line-height: 1.3; color: #5f6b7a; white-space: pre; }
+        .bands::before, .pyramid::before { top: 0; }
+        .bands::after, .pyramid::after { bottom: 0; }
+        .bands.axis-up::before { content: "응용\A↑"; }
+        .bands.axis-up::after { content: "기반"; }
+        .bands.axis-down::before { content: "기반"; }
+        .bands.axis-down::after { content: "↓\A응용"; }
+        .pyramid::before { content: "빠름\A작음"; }
+        .pyramid::after { content: "느림\A큼"; }
+        .bands .band { border-top: 1px solid #dfe5ec; padding: 0.45rem 0.6rem; }
+        .bands .band:last-child { border-bottom: 1px solid #dfe5ec; }
+        .bands .band > p { display: grid; grid-template-columns: minmax(9rem, 30%) 1fr auto; align-items: center; gap: 0.6rem; margin: 0; }
+        .bands.axis-up .band:last-child, .bands.axis-down .band:first-child { background: #eef4fa; }
+        .bands.axis-up .band:last-child .chip, .bands.axis-down .band:first-child .chip { background: #ffffff; }
+        .bands .band-ch { font-size: 0.85rem; color: #5f6b7a; white-space: nowrap; }
+        .pyramid { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+        .pyramid .level { border: 1px solid #c8d1dc; border-radius: 6px; padding: 0.35rem 0.6rem; background: #f5f8fb; text-align: center; }
+        .pyramid .level:first-child { background: #dbe8f5; }
+        .pyramid .level p { margin: 0; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.6rem; margin: 1rem 0; }
+        .cards .card { border: 1px solid #c8d1dc; border-radius: 8px; padding: 0.6rem 0.75rem; background: #f9fbfc; }
+        .cards .card p { margin: 0.15rem 0; }
+        .ratio-bar { display: flex; border: 1px solid #c8d1dc; border-radius: 6px; overflow: hidden; margin: 1rem 0; }
+        .ratio-bar .seg { flex: 1 1 0; padding: 0.45rem 0.3rem; text-align: center; background: #f5f8fb; }
+        .ratio-bar .seg + .seg { border-left: 1px solid #c8d1dc; }
+        .ratio-bar .seg:first-child { background: #dbe8f5; }
+        .ratio-bar .seg p { margin: 0.05rem 0; }
+        .ratio-bar .desc { font-size: 0.8rem; }
+        @media (max-width: 600px) { .bands .band > p { grid-template-columns: 1fr; } .ratio-bar { flex-direction: column; } .ratio-bar .seg + .seg { border-left: 0; border-top: 1px solid #c8d1dc; } }
+        .cell:has(form[class^="oi-"]) { background: #f5f8fb; border: 1px solid #dfe5ec; border-radius: 10px; padding: 0.75rem 1rem 0.35rem; margin: 0.8rem 0 0.4rem; }
+        .cell-output-display form[class^="oi-"] { --input-width: 24rem; flex-wrap: wrap; width: 100%; font-size: 0.92rem; margin-bottom: 0.35rem; }
+        .cell-output-display form[class^="oi-"] > label { width: 100%; margin-right: 0; padding-bottom: 0.1rem; color: #3d4b5c; font-weight: 600; }
+        .cell-output-display form[class^="oi-"] > div[class$="-input"] { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.6rem; width: 100%; max-width: 34rem; }
+        .cell-output-display form[class^="oi-"] > div[class$="-input"] > input[type="number"] { width: 5.5rem; flex: none; }
+        .cell-output-display form[class^="oi-"] > div[class$="-input"] > input[type="range"] { flex: 1 1 8rem; min-width: 0; width: auto; }
+        .cell-output-display form[class*="-toggle"] > label { width: auto; margin-right: 0.6rem; padding-bottom: 0; }
+        .cell-output-display form[class*="-toggle"] { flex-wrap: nowrap; }
+        .cell-output-display div:has(> form[class^="oi-"] + form[class^="oi-"]) { columns: 2 16rem; column-gap: 1.6rem; }
+        .cell-output-display div:has(> form[class^="oi-"] + form[class^="oi-"]) > form { break-inside: avoid; }
+        .cell-output-display form[class^="oi-"] input[type="number"], .cell-output-display form[class^="oi-"] input[type="text"], .cell-output-display form[class^="oi-"] select { border: 1px solid #c8d1dc; border-radius: 6px; padding: 0.15rem 0.45rem; background: #ffffff; }
+        .cell-output-display form[class^="oi-"] input[type="range"], .cell-output-display form[class^="oi-"] input[type="radio"], .cell-output-display form[class^="oi-"] input[type="checkbox"] { accent-color: #2f6fd6; }
+        .cell-output-display form[class^="oi-"] button { border: 1px solid #c8d1dc; border-radius: 6px; background: #ffffff; padding: 0.2rem 0.8rem; }
+        .sim-grid { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.7rem 0; }
+        .sim-card { flex: 1 1 9.5rem; min-width: min(100%, max-content); border: 1px solid #dfe5ec; border-radius: 10px; padding: 0.6rem 0.85rem; background: #ffffff; }
+        .sim-card .sim-label { font-size: 0.78rem; line-height: 1.3; color: #5f6b7a; word-break: keep-all; }
+        .sim-card .sim-value { font-size: 1.3rem; font-weight: 700; line-height: 1.3; margin-top: 0.2rem; color: #1f3a5a; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        div[class*="-swatches"] { font-size: 0.8rem; }
+        body { --mermaid-bg-color: #ffffff; --mermaid-node-bg-color: #ffffff; --mermaid-node-fg-color: #3a4048; --mermaid-fg-color: #1f2328; --mermaid-fg-color--lighter: #c3c9d1; --mermaid-fg-color--lightest: #f5f7f9; --mermaid-edge-color: #4a525c; --mermaid-label-fg-color: #1f2328; --mermaid-label-bg-color: #ffffff; --mermaid-font-family: inherit; --mermaid-font-weight: 400; }
+        .cell-output-display svg[id^="mermaid"] .node rect, .cell-output-display svg[id^="mermaid"] .node polygon, .cell-output-display svg[id^="mermaid"] .node circle, .cell-output-display svg[id^="mermaid"] .node path { stroke-width: 1px; }
+        .cell-output-display svg[id^="mermaid"] { display: block; margin-left: auto; margin-right: auto; }
+        .cell-output-display figure:has(svg[id^="mermaid"]) figcaption { text-align: center; }
+        .cell-output-display svg[id^="mermaid"] .node rect { rx: 3px; ry: 3px; }
+        .cell-output-display svg[id^="mermaid"] .cluster rect { stroke-width: 1px; stroke-dasharray: 4 3; rx: 4px; ry: 4px; }
+        .cell-output-display svg[id^="mermaid"] .cluster-label .nodeLabel, .cell-output-display svg[id^="mermaid"] .cluster span { font-size: 0.85em; font-weight: 600; color: #5f6b7a; }
+        .cell-output-display svg[id^="mermaid"] .flowchart-link { stroke-width: 1.2px; }
+        .cell-output-display svg[id^="mermaid"] .edgeLabel { font-size: 0.85em; color: #4a525c; }
+        .cell-output-display svg[id^="mermaid"] .edgeLabel, .cell-output-display svg[id^="mermaid"] .edgeLabel p, .cell-output-display svg[id^="mermaid"] .edgeLabel rect, .cell-output-display svg[id^="mermaid"] .labelBkg { background-color: #ffffff !important; fill: #ffffff !important; opacity: 1 !important; }
+        .cell-output-display svg[id^="mermaid"] .nodeLabel, .cell-output-display svg[id^="mermaid"] .edgeLabel { word-break: keep-all; }
+        .cell-output-display svg[id^="mermaid"] .actor-line { stroke: #c3c9d1 !important; }
+        .cell-output-display svg[id^="mermaid"] rect.note { fill: #f5f7f9 !important; stroke: #c3c9d1 !important; }
+        .cell-output-display svg[id^="mermaid"] .noteText, .cell-output-display svg[id^="mermaid"] .noteText > tspan { fill: #1f2328 !important; }
         </style>
+        <script>
+        if (typeof mermaid !== "undefined" && typeof mermaidOpts !== "undefined") {
+          mermaid.initialize(Object.assign({}, mermaidOpts, { flowchart: { curve: "linear", padding: 14, nodeSpacing: 36, rankSpacing: 44 } }));
+        }
+        </script>

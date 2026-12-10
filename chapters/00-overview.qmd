@@ -7,47 +7,32 @@ execute:
 
 ## 1. 전체 학습 지도
 
-::::: {.layer-stack}
-::: {.layer}
-**Foundation Model**
-
-Transformer · Attention · MoE · 사전학습
+::::: {.bands .axis-down}
+::: {.band}
+[**Foundation Model**]{.band-name} [[Transformer]{.chip} [Attention]{.chip} [MoE]{.chip} [사전학습]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**모델 학습 및 특화**
-
-Fine-tuning · Knowledge Distillation · Continual Learning · Catastrophic Forgetting
+::: {.band}
+[**모델 학습 및 특화**]{.band-name} [[Fine-tuning]{.chip} [Knowledge Distillation]{.chip} [Continual Learning]{.chip} [Catastrophic Forgetting]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**분산 컴퓨팅**
-
-Data Parallelism · Tensor Parallelism · Pipeline Parallelism · Expert Parallelism
+::: {.band}
+[**분산 컴퓨팅**]{.band-name} [[Data Parallelism]{.chip} [Tensor Parallelism]{.chip} [Pipeline Parallelism]{.chip} [Expert Parallelism]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**Model Serving**
-
-Quantization · KV Cache · Batching
-
-vLLM · SGLang · TensorRT-LLM
+::: {.band}
+[**Model Serving**]{.band-name} [[Quantization]{.chip} [KV Cache]{.chip} [Batching]{.chip}\
+[vLLM]{.chip} [SGLang]{.chip} [TensorRT-LLM]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**AI Swarm / Agent System**
-
-Multi-Agent · Orchestration · Routing
+::: {.band}
+[**AI Swarm / Agent System**]{.band-name} [[Multi-Agent]{.chip} [Orchestration]{.chip} [Routing]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**Production AI Service**
+::: {.band}
+[**Production AI Service**]{.band-name}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 계층 라벨을 원래 순서대로 쌓아 계층도로 다시 배치했습니다. 라벨 문구는 원문 그대로이고(붙어 버린 항목 사이에만 가운뎃점(·)을 넣었습니다), 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 | 분야                   | 해결하려는 문제                     |
 | -------------------- | ---------------------------- |

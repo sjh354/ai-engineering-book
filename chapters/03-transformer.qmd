@@ -3515,43 +3515,39 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 
 ### 세 챕터의 연결 관계
 
-::::: {.layer-stack}
-::: {.layer}
-Chapter 1 — Hardware
+::::: {.steps}
+::: {.step}
+[Chapter 1 — Hardware]{.step-label}
 
 **GPU Architecture & Roofline**
 
-GPU가 얼마나 빠르게 연산하고 데이터를 이동할 수 있는가?
+[GPU가 얼마나 빠르게 연산하고 데이터를 이동할 수 있는가?]{.desc}
 :::
 
-::: {.layer}
-Chapter 2 — Kernel
+::: {.step}
+[Chapter 2 — Kernel]{.step-label}
 
 **CUDA & Triton**
 
-어떻게 연산을 배치해야 하드웨어의 성능을 최대한 활용할 수 있는가?
+[어떻게 연산을 배치해야 하드웨어의 성능을 최대한 활용할 수 있는가?]{.desc}
 :::
 
-::: {.layer}
-Chapter 3 — Model
+::: {.step}
+[Chapter 3 — Model]{.step-label}
 
 **Transformer & LLM**
 
-모델은 어떤 연산을 수행하고, 각 연산의 병목은 무엇인가?
+[모델은 어떤 연산을 수행하고, 각 연산의 병목은 무엇인가?]{.desc}
 :::
 
-::: {.layer}
-Chapter 4 — System
+::: {.step}
+[Chapter 4 — System]{.step-label}
 
 **LLM Serving Engine**
 
-여러 사용자의 요청과 모델 실행을 어떻게 관리해야 전체 시스템 성능이 극대화되는가?
+[여러 사용자의 요청과 모델 실행을 어떻게 관리해야 전체 시스템 성능이 극대화되는가?]{.desc}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 Chapter 1~4의 라벨, 제목, 질문을 원래 순서대로 묶어 단계 그림으로 다시 배치했습니다. 문구는 원문 그대로이고, 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 지금까지는 하나의 모델이 하나의 GPU에서 실행되는 원리를 주로 공부했어.
 

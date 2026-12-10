@@ -2370,51 +2370,47 @@ Feature 기반 Speculative Decoding을 이해하기 위한 논문.
 
 이번 챕터에서 다룬 기술을 어떤 자원을 최적화하는지 기준으로 분류하면 다음과 같다.
 
-::::: {.layer-stack}
-::: {.layer}
+::::: {.cards}
+::: {.card}
 **Memory Capacity**
 
-GPU에 더 많은 요청을 적재
+[GPU에 더 많은 요청을 적재]{.desc}
 
-PagedAttention · KV Cache Quantization · Prefix Sharing
+[PagedAttention]{.chip} [KV Cache Quantization]{.chip} [Prefix Sharing]{.chip}
 :::
 
-::: {.layer}
+::: {.card}
 **Memory Bandwidth**
 
-데이터 로딩 비용 감소 및 재사용
+[데이터 로딩 비용 감소 및 재사용]{.desc}
 
-Continuous Batching · Weight Quantization · GQA / MLA
+[Continuous Batching]{.chip} [Weight Quantization]{.chip} [GQA / MLA]{.chip}
 :::
 
-::: {.layer}
+::: {.card}
 **Compute**
 
-불필요한 연산 제거 및 병렬화
+[불필요한 연산 제거 및 병렬화]{.desc}
 
-Prefix Caching · Speculative Decoding · Kernel Fusion
+[Prefix Caching]{.chip} [Speculative Decoding]{.chip} [Kernel Fusion]{.chip}
 :::
 
-::: {.layer}
+::: {.card}
 **Execution Overhead**
 
-CPU-GPU 실행 비용 감소
+[CPU-GPU 실행 비용 감소]{.desc}
 
-CUDA Graph · Persistent Batch · Fused Kernels
+[CUDA Graph]{.chip} [Persistent Batch]{.chip} [Fused Kernels]{.chip}
 :::
 
-::: {.layer}
+::: {.card}
 **Resource Scheduling**
 
-Latency와 Throughput 간 균형
+[Latency와 Throughput 간 균형]{.desc}
 
-Chunked Prefill · Request Scheduling · P/D Disaggregation
+[Chunked Prefill]{.chip} [Request Scheduling]{.chip} [P/D Disaggregation]{.chip}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 분류 카드의 라벨(자원 이름, 설명, 대표 기술)을 그대로 써서 자원별 상자로 다시 배치했습니다. 라벨 문구는 원문 그대로이고, 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 가장 중요한 것은 각 기술이 독립적으로 존재하지 않는다는 점이다.
 

@@ -2525,47 +2525,31 @@ mini-distributed-llm/
 
 그리고 Chapter 1\~10을 하나의 시스템으로 연결하면 다음과 같다.
 
-::::: {.layer-stack}
-::: {.layer}
-**Cluster Design** (Chapter 10)
-
-DP × TP × PP × CP × EP, DeviceMesh, Topology mapping, Memory·통신 비용 모델
+::::: {.bands .axis-up}
+::: {.band}
+[**Cluster Design**]{.band-name} [[DP × TP × PP × CP × EP]{.chip} [DeviceMesh]{.chip} [Topology mapping]{.chip} [Memory·통신 비용 모델]{.chip}]{.band-items} [Chapter 10]{.band-ch}
 :::
 
-::: {.layer}
-**Expert Parallelism** (Chapter 9)
-
-MoE, Router, All-to-All
+::: {.band}
+[**Expert Parallelism**]{.band-name} [[MoE]{.chip} [Router]{.chip} [All-to-All]{.chip}]{.band-items} [Chapter 9]{.band-ch}
 :::
 
-::: {.layer}
-**Model Parallelism** (Chapter 6\~8)
-
-DDP · FSDP · ZeRO, Tensor Parallelism, Pipeline Parallelism
+::: {.band}
+[**Model Parallelism**]{.band-name} [[DDP]{.chip} [FSDP]{.chip} [ZeRO]{.chip} [Tensor Parallelism]{.chip} [Pipeline Parallelism]{.chip}]{.band-items} [Chapter 6\~8]{.band-ch}
 :::
 
-::: {.layer}
-**Distributed Communication** (Chapter 5)
-
-NCCL, All-Reduce, All-Gather, Reduce-Scatter
+::: {.band}
+[**Distributed Communication**]{.band-name} [[NCCL]{.chip} [All-Reduce]{.chip} [All-Gather]{.chip} [Reduce-Scatter]{.chip}]{.band-items} [Chapter 5]{.band-ch}
 :::
 
-::: {.layer}
-**Model & Serving** (Chapter 3\~4)
-
-Transformer, Attention, KV Cache, Serving Engine
+::: {.band}
+[**Model & Serving**]{.band-name} [[Transformer]{.chip} [Attention]{.chip} [KV Cache]{.chip} [Serving Engine]{.chip}]{.band-items} [Chapter 3\~4]{.band-ch}
 :::
 
-::: {.layer}
-**GPU & Kernel** (Chapter 1\~2)
-
-GPU Architecture, Roofline, CUDA, Triton
+::: {.band}
+[**GPU & Kernel**]{.band-name} [[GPU Architecture]{.chip} [Roofline]{.chip} [CUDA]{.chip} [Triton]{.chip}]{.band-items} [Chapter 1\~2]{.band-ch}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에서 그림이 통째로 사라지고 "다음과 같다"는 문장만 남아 있어, 챕터 첫머리의 학습 과정 목록(Chapter 1\~10)을 아래 계층부터 위로 쌓은 계층도를 새로 그렸습니다. 각 계층의 묶음과 설명 문구는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 여기까지가 AI 모델을 효율적으로 실행하고 대규모로 학습시키기 위한 AI Systems Engineering의 핵심 영역이다.
 

@@ -1337,47 +1337,43 @@ PyTorch, Megatron-LM, DeepSpeed, FSDP, vLLM 등은 NCCL을 활용하여 GPU 간 
 
 ### 9.2 전체 Software Stack
 
-::::: {.layer-stack}
-::: {.layer}
+::::: {.steps}
+::: {.step}
 **Application**
 
-LLM Training / Inference
+[LLM Training / Inference]{.chip}
 :::
 
-::: {.layer}
+::: {.step}
 **Parallelism Framework**
 
-DDP / FSDP / Megatron / vLLM
+[DDP]{.chip} [FSDP]{.chip} [Megatron]{.chip} [vLLM]{.chip}
 :::
 
-::: {.layer}
+::: {.step}
 **Distributed Runtime**
 
-PyTorch ProcessGroupNCCL
+[PyTorch ProcessGroupNCCL]{.chip}
 :::
 
-::: {.layer}
+::: {.step}
 **NCCL**
 
-Collectives / Algorithms / Protocols
+[Collectives]{.chip} [Algorithms]{.chip} [Protocols]{.chip}
 :::
 
-::: {.layer}
+::: {.step}
 **CUDA & Network Transport**
 
-P2P / Shared Memory / RDMA / Socket
+[P2P]{.chip} [Shared Memory]{.chip} [RDMA]{.chip} [Socket]{.chip}
 :::
 
-::: {.layer}
+::: {.step}
 **Physical Hardware**
 
-GPU / PCIe / NVLink / NIC / Switch
+[GPU]{.chip} [PCIe]{.chip} [NVLink]{.chip} [NIC]{.chip} [Switch]{.chip}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 계층 이름과 설명을 원래 순서대로 쌓아 계층도로 다시 배치했습니다. 문구는 원문 그대로이고, 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 예를 들어 다음 PyTorch 코드가 실행되면:
 
@@ -2954,51 +2950,32 @@ $$ E_N=\frac{T_1}{NT_N} $$
 
 그리고 기술들을 추상화 계층에 따라 분류하면 다음과 같다.
 
-::::: {.layer-stack}
-::: {.layer}
-**Physical Interconnect**
-
-데이터가 이동하는 물리적인 연결
-
-PCIe · NVLink · NVSwitch · InfiniBand · Ethernet
+::::: {.bands .axis-down}
+::: {.band}
+[**Physical Interconnect**\
+[데이터가 이동하는 물리적인 연결]{.desc}]{.band-name} [[PCIe]{.chip} [NVLink]{.chip} [NVSwitch]{.chip} [InfiniBand]{.chip} [Ethernet]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**Transport**
-
-메모리 사이에서 데이터를 전송하는 방식
-
-P2P · RDMA · GPUDirect RDMA · Socket
+::: {.band}
+[**Transport**\
+[메모리 사이에서 데이터를 전송하는 방식]{.desc}]{.band-name} [[P2P]{.chip} [RDMA]{.chip} [GPUDirect RDMA]{.chip} [Socket]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**Collective**
-
-어떤 데이터를 누구에게 전달할지 정의
-
-All-Reduce · All-Gather · Reduce-Scatter · All-to-All
+::: {.band}
+[**Collective**\
+[어떤 데이터를 누구에게 전달할지 정의]{.desc}]{.band-name} [[All-Reduce]{.chip} [All-Gather]{.chip} [Reduce-Scatter]{.chip} [All-to-All]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**Algorithm**
-
-Collective를 실제로 수행하는 절차
-
-Ring · Tree · Recursive Doubling · Hierarchical
+::: {.band}
+[**Algorithm**\
+[Collective를 실제로 수행하는 절차]{.desc}]{.band-name} [[Ring]{.chip} [Tree]{.chip} [Recursive Doubling]{.chip} [Hierarchical]{.chip}]{.band-items}
 :::
 
-::: {.layer}
-**Runtime / Library**
-
-하드웨어와 알고리즘을 연결
-
-NCCL · PyTorch Distributed · MPI
+::: {.band}
+[**Runtime / Library**\
+[하드웨어와 알고리즘을 연결]{.desc}]{.band-name} [[NCCL]{.chip} [PyTorch Distributed]{.chip} [MPI]{.chip}]{.band-items}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 계층 이름, 설명, 기술 이름을 원래 순서대로 묶어 계층도로 다시 배치했습니다. 문구는 원문 그대로이고, 기술 이름을 한 줄에 가운뎃점으로 이은 것과 상자 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 이 계층들을 서로 혼동하지 않는 것이 중요하다.
 

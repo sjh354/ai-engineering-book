@@ -145,35 +145,31 @@ AdamW는 여기에 분리된 Weight Decay를 적용한다.
 
 예를 들어 Weight가 `[4096, 4096]`이라면:
 
-::::: {.layer-stack}
-::: {.layer}
+::::: {.ratio-bar}
+::: {.seg}
 **Parameter W**
 
-[4096, 4096] · 16,777,216 elements
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
 :::
 
-::: {.layer}
+::: {.seg}
 **Gradient G**
 
-[4096, 4096] · 16,777,216 elements
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
 :::
 
-::: {.layer}
+::: {.seg}
 **Adam First Moment m**
 
-[4096, 4096] · 16,777,216 elements
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
 :::
 
-::: {.layer}
+::: {.seg}
 **Adam Second Moment v**
 
-[4096, 4096] · 16,777,216 elements
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 네 Tensor의 이름과 Shape을 같은 크기의 상자로 나란히 쌓아 다시 배치했습니다. 문구는 원문 그대로이고, 상자 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Parameter뿐 아니라 Gradient와 Optimizer State까지 GPU 메모리를 차지한다.
 
@@ -1762,33 +1758,29 @@ Chapter 1의 GPU Memory Hierarchy를 시스템 전체로 확장해 보자.
 
 위쪽: 빠르고 작은 메모리
 
-::::: {.layer-stack}
-::: {.layer}
+::::: {.pyramid}
+::: {.level style="width: 30%;"}
 **GPU Register · Shared Memory / L1**
 :::
 
-::: {.layer}
+::: {.level style="width: 45%;"}
 **GPU L2 Cache**
 :::
 
-::: {.layer}
+::: {.level style="width: 60%;"}
 **GPU VRAM (HBM / GDDR)**
 :::
 
-::: {.layer}
+::: {.level style="width: 78%;"}
 **CPU RAM**
 :::
 
-::: {.layer}
+::: {.level style="width: 95%;"}
 **NVMe SSD**
 :::
 :::::
 
 아래쪽: 느리고 큰 메모리
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에는 "위쪽: 빠르고 작은 메모리"와 "아래쪽: 느리고 큰 메모리" 두 설명만 남고 계층 이름이 사라져, Chapter 1의 GPU 메모리 계층에 아래 표의 CPU RAM과 NVMe SSD를 이어 붙인 계층도를 새로 그렸습니다. 계층 구분은 추정한 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 Offloading은 GPU에 모든 Model State를 보관하지 않고 일부를 CPU RAM이나 NVMe SSD로 이동하는 방식이다.
 

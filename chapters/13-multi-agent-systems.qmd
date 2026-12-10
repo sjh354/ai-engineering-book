@@ -13,51 +13,28 @@ Chapter 1\~12에서는 AI 모델 자체를 어떻게 구현하고, 효율적으�
 
 **하나의 AI 모델을 만드는 것이 아니라, 여러 AI 모델과 도구를 결합하여 복잡한 목표를 달성하는 시스템을 어떻게 설계하는가?**
 
-::::: {.layer-stack}
-::: {.layer}
-Application Layer
-
-**AI Swarm · Multi-Agent Systems**
-
-Task Decomposition, Routing, Planning, Collaboration
+::::: {.bands .axis-up}
+::: {.band}
+[**Application Layer**]{.band-name} [[AI Swarm]{.chip} [Multi-Agent Systems]{.chip}\
+[Task Decomposition, Routing, Planning, Collaboration]{.desc}]{.band-items}
 :::
 
-::: {.layer}
-Model Optimization Layer
-
-**Distillation · Specialization**
-
-Chapter 11\~12
+::: {.band}
+[**Model Optimization Layer**]{.band-name} [[Distillation]{.chip} [Specialization]{.chip}]{.band-items} [Chapter 11\~12]{.band-ch}
 :::
 
-::: {.layer}
-Distributed Computing Layer
-
-**DP · TP · PP · EP · NCCL**
-
-Chapter 5\~10
+::: {.band}
+[**Distributed Computing Layer**]{.band-name} [[DP]{.chip} [TP]{.chip} [PP]{.chip} [EP]{.chip} [NCCL]{.chip}]{.band-items} [Chapter 5\~10]{.band-ch}
 :::
 
-::: {.layer}
-Model & Serving Layer
-
-**Transformer · Inference Engine**
-
-Chapter 3\~4
+::: {.band}
+[**Model & Serving Layer**]{.band-name} [[Transformer]{.chip} [Inference Engine]{.chip}]{.band-items} [Chapter 3\~4]{.band-ch}
 :::
 
-::: {.layer}
-Hardware & Kernel Layer
-
-**GPU · CUDA · Triton · Roofline**
-
-Chapter 1\~2
+::: {.band}
+[**Hardware & Kernel Layer**]{.band-name} [[GPU]{.chip} [CUDA]{.chip} [Triton]{.chip} [Roofline]{.chip}]{.band-items} [Chapter 1\~2]{.band-ch}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 계층 라벨을 원래 순서대로 쌓아 계층도로 다시 배치했습니다. 라벨 문구는 원문 그대로이고, 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 지금까지 배운 기술들이 최종적으로 하나의 AI 시스템에서 어떻게 결합되는지 이해하는 것이 이번 챕터의 목표다.
 
@@ -2959,65 +2936,61 @@ flowchart TB
 
 ### 지금까지 배운 기술이 하나의 시스템에서 만나는 과정
 
-::::: {.layer-stack}
-::: {.layer}
+::::: {.steps}
+::: {.step}
 **User Goal**
 
-사용자가 복잡한 작업을 요청
+[사용자가 복잡한 작업을 요청]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **Multi-Agent Orchestration**
 
-작업 분해, Routing, Planning, 검증
+[작업 분해, Routing, Planning, 검증]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **Model Specialization**
 
-작업별 전문 모델 및 LoRA 선택
+[작업별 전문 모델 및 LoRA 선택]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **Knowledge Distillation**
 
-작은 모델로 추론 비용 절감
+[작은 모델로 추론 비용 절감]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **Model Serving**
 
-Continuous Batching, KV Cache 관리
+[Continuous Batching, KV Cache 관리]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **Distributed Execution**
 
-TP, PP, EP, NCCL
+[TP, PP, EP, NCCL]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **Transformer Computation**
 
-Attention, FFN, Normalization
+[Attention, FFN, Normalization]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **CUDA / Triton Kernels**
 
-Tiling, Fusion, Tensor Core
+[Tiling, Fusion, Tensor Core]{.desc}
 :::
 
-::: {.layer}
+::: {.step}
 **GPU Hardware**
 
-SM, Warp, Registers, HBM/GDDR
+[SM, Warp, Registers, HBM/GDDR]{.desc}
 :::
 :::::
-
-::: {.callout-caution .restored title="복원한 내용"}
-원문에 한 줄씩 남은 계층 라벨과 설명을 원래 순서대로 쌓아 계층도로 다시 배치했습니다. 라벨 문구는 원문 그대로이고, 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
-:::
 
 이제 AI 시스템에서 성능 문제가 발생했을 때 단순히 모델이 느리다고 판단하는 것이 아니라 다음과 같이 계층별로 원인을 분석할 수 있다.
 
