@@ -2446,19 +2446,33 @@ torchrun \
   bench_allreduce.py
 ```
 
-Ring과 Tree를 비교하는 실험:
+Ring과 Tree를 비교하는 실험은 서버 2대 이상에서 해야 한다. NCCL의 Tree는 서버 안의 GPU를 Chain으로 잇고, 서버 사이에서만 8.3절의 Double Binary Tree를 쓴다. 서버 1대에서 `NCCL_ALGO=Tree`를 강제하면 사실상 Chain 하나로 통신하므로, 작은 메시지에서 Tree가 Ring보다 빠른 결과가 나오지 않는다.
+
+11.5절과 같이 서버 2대에 GPU가 4개씩 있다면, 두 서버에서 각각 다음 명령을 실행한다. Node 1에서는 `--node-rank=1`로 바꾼다.
 
 ```bash
 NCCL_ALGO=Ring \
-torchrun --standalone \
-  --nproc-per-node=4 bench_allreduce.py
+torchrun \
+  --nnodes=2 \
+  --nproc-per-node=4 \
+  --node-rank=0 \
+  --master-addr=192.168.1.10 \
+  --master-port=29500 \
+  bench_allreduce.py
 ```
 
 ```bash
 NCCL_ALGO=Tree \
-torchrun --standalone \
-  --nproc-per-node=4 bench_allreduce.py
+torchrun \
+  --nnodes=2 \
+  --nproc-per-node=4 \
+  --node-rank=0 \
+  --master-addr=192.168.1.10 \
+  --master-port=29500 \
+  bench_allreduce.py
 ```
+
+메시지 크기를 바꿔 가며 두 결과를 비교하면, 작은 메시지에서는 단계 수가 적은 Tree가, 큰 메시지에서는 Ring이 유리한 경향을 볼 수 있다. 서버 수가 많을수록 Tree의 단계 수 이점이 커진다.
 
 환경변수로 알고리즘을 강제하는 것은 비교 실험이나 디버깅에 유용하다. 실제 서비스에서는 특별한 이유가 없다면 NCCL의 자동 선택을 우선 사용하는 것이 좋다.
 

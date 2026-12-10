@@ -1974,6 +1974,7 @@ def main():
 
     model = build_model(args, device, world)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    data_gen = torch.Generator(device=device).manual_seed(1 + rank)
 
     warmup = min(2, args.steps - 1)
     torch.cuda.reset_peak_memory_stats(device)
@@ -2001,6 +2002,7 @@ def main():
                 args.vocab,
                 (args.batch, args.seq + 1),
                 device=device,
+                generator=data_gen,
             )
             inputs, targets = tokens[:, :-1], tokens[:, 1:]
 

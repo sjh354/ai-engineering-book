@@ -1575,6 +1575,12 @@ def projected_training_step(
         old_loss, params
     )
 
+    if dist.is_initialized():
+        world = dist.get_world_size()
+        for g in (*g_new, *g_old):
+            dist.all_reduce(g)
+            g /= world
+
     dot = sum(
         (a.float() * b.float()).sum()
         for a, b in zip(g_new, g_old)
@@ -1606,6 +1612,8 @@ DDP에서 각 GPU가 서로 다른 데이터로 Gradient를 계산한다면, Pro
 $$ \operatorname{Proj} \left(\sum_r g_r\right) \neq \sum_r\operatorname{Proj}(g_r) $$
 
 Projection은 비선형 연산이므로 일반적으로 두 결과는 다르다.
+
+11.3절의 코드는 여러 GPU에서 실행되면 $g_{\text{new}}$와 $g_{\text{old}}$를 각각 All-Reduce로 평균한 뒤 Projection하므로 Global Gradient를 사용한다. 이 함수에는 DDP로 감싸지 않은 모델을 넘겨야 한다. Chapter 6에서 본 것처럼 DDP는 `.backward()`가 `.grad`에 Gradient를 누적할 때 실행되는 Hook으로 All-Reduce를 수행한다. `torch.autograd.grad`는 `.grad`에 누적하지 않으므로 이 Hook이 실행되지 않고, DDP 모델을 넘기면 Rank마다 Local Gradient로 서로 다른 업데이트를 하게 된다. DDP 없이 쓰므로 학습 시작 전에 모든 Rank의 Parameter를 Broadcast로 일치시켜 두어야 한다.
 
 FSDP처럼 Gradient가 여러 GPU에 Sharding되어 있다면 각 GPU가 자신의 Shard에서 내적을 계산하고, Scalar에 대해서만 All-Reduce를 수행할 수 있다.
 

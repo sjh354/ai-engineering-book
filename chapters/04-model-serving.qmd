@@ -762,7 +762,30 @@ Linear layer는 10개의 토큰을 한꺼번에 처리한다.
 
 Attention layer에서는 sequence boundary와 Block Table을 이용하여 다른 요청의 토큰을 참조하지 않도록 한다.
 
-이 구조가 서로 다른 길이의 Prefill과 Decode를 동일한 forward pass에 포함할 수 있게 해준다.
+같은 구조에 Decode 요청과 Chunked Prefill 요청도 함께 넣을 수 있다. 이때는 이번 step에서 계산할 Query 토큰 수와 Attention이 읽어야 할 전체 Context 길이가 달라진다.
+
+```
+Request A: Prefill 3 tokens (처음 시작)
+Request B: Decode 1 token (이미 57개 토큰 처리)
+Request C: Prefill chunk 2 tokens (이미 100개 토큰 처리)
+```
+
+```python
+input_ids = [
+    A1, A2, A3,
+    B58,
+    C101, C102,
+]
+positions = [
+    0, 1, 2,
+    57,
+    100, 101,
+]
+cu_seqlens = [0, 3, 4, 6]
+seq_lens = [3, 58, 102]
+```
+
+`cu_seqlens`는 Flattened Batch 안에서 요청별 Query 토큰의 경계를 나타낸다. `seq_lens`는 각 요청이 이번 step까지 포함해 Attention에서 읽어야 할 전체 토큰 수다. Request B는 Query가 1개지만 KV Cache에서 58개 토큰을 읽어야 한다. 이 두 정보가 있어야 서로 다른 길이의 Prefill과 Decode를 동일한 forward pass에 포함할 수 있다.
 
 ## Part 5. Chunked Prefill
 
@@ -1922,6 +1945,7 @@ def prepare_inputs(batch, block_manager):
     positions = []
     slot_mapping = []
     cu_seqlens = [0]
+    seq_lens = []
     block_tables = []
 
     for req, n in batch:
@@ -1937,6 +1961,7 @@ def prepare_inputs(batch, block_manager):
             )
 
         cu_seqlens.append(len(input_ids))
+        seq_lens.append(end)
         block_tables.append(
             block_manager.tables[req.id].copy()
         )
@@ -1946,13 +1971,14 @@ def prepare_inputs(batch, block_manager):
         "positions": positions,
         "slot_mapping": slot_mapping,
         "cu_seqlens": cu_seqlens,
+        "seq_lens": seq_lens,
         "block_tables": block_tables,
     }
 ```
 
 이 단계에서 서로 다른 요청의 토큰이 하나의 Flattened Batch로 합쳐진다.
 
-Attention Kernel은 `block_tables`와 `cu_seqlens` 등을 이용하여 요청별 Context를 구분한다.
+Attention Kernel은 `cu_seqlens`로 요청별 Query 토큰의 경계를, `seq_lens`로 요청별 Context 길이를 알고, `block_tables`로 그 Context가 저장된 KV Cache Block을 찾는다.
 
 ### 13.6 Engine Loop
 

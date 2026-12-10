@@ -1291,6 +1291,8 @@ def main():
 
         dist.all_reduce(model.router.weight.grad)
         model.router.weight.grad /= world
+        for p in model.experts.parameters():
+            p.grad /= world
 
         optimizer.step()
 
@@ -1328,6 +1330,12 @@ Router는 모든 GPU에서 복제되어 있으므로 Gradient를 동기화해야
 동일한 Expert가 여러 DP Replica에 복제되어 있을 때만 해당 Expert끼리 Gradient를 동기화해야 한다.
 
 이것이 일반 DDP와 Expert Parallelism을 결합할 때 Parameter별 통신 Group을 구분해야 하는 이유다.
+
+Expert Gradient는 All-Reduce하지 않지만 스케일은 맞춰야 한다. Expert를 가진 Rank는 Backward의 All-to-All을 통해 모든 Rank의 Token에서 온 Gradient를 받는다. 따라서 Expert Gradient에는 이미 모든 Rank의 Loss가 합쳐져 있다.
+
+$$ g_{\text{expert}} = \sum_{r} \frac{\partial L_r}{\partial W_{\text{expert}}} $$
+
+반면 Router Gradient는 All-Reduce 후 `world`로 나눈 평균이다. 전체 Loss를 Rank별 Loss의 평균으로 정의했다면 Expert Gradient도 `world`로 나눠야 두 Parameter가 같은 목적 함수의 Gradient를 받는다. 위 코드에서 Expert Parameter의 `grad`를 `world`로 나누는 이유다. 나누지 않으면 Expert만 EP 크기만큼 큰 Gradient를 받는다. Adam은 Parameter별 스케일에 둔감해서 차이가 잘 드러나지 않지만, SGD를 쓰거나 전체 Gradient Norm으로 Clipping할 때는 결과가 달라진다.
 
 위 코드는 원리 학습용으로, Load Balancing Loss, Grouped GEMM, 통신 중첩, Expert Replica 및 장애 복구 등은 구현하지 않았다.
 
@@ -1549,12 +1557,16 @@ class BiasBalancedRouter(nn.Module):
     @torch.no_grad()
     def update_bias(self, counts, gamma=1e-3):
         counts = counts.float()
+        if dist.is_initialized():
+            dist.all_reduce(counts)
         self.routing_bias += gamma * torch.sign(
             counts.mean() - counts
         )
 ```
 
 실제 학습에서는 Gradient Accumulation에 포함된 전체 Microbatch의 Expert Load를 집계한 뒤 Optimizer Step 단위로 Bias를 업데이트하는 방식이 적절하다.
+
+`routing_bias`는 Parameter가 아니라 Buffer이므로 DDP나 12.3절의 Gradient All-Reduce로 동기화되지 않는다. 각 Rank가 자기 Token의 `counts`만으로 Bias를 갱신하면 Rank마다 Bias가 달라지고, 같은 Token이 Rank에 따라 다른 Expert로 Routing된다. 그래서 `update_bias`는 `counts`를 All-Reduce해 전체 Rank의 Expert Load를 합산한 뒤 Bias를 갱신한다. 모든 Rank가 같은 값으로 같은 갱신을 하므로 Bias가 계속 일치한다.
 
 위 코드는 핵심 알고리즘만 구현한 것으로 Group-limited Routing과 보완적 Auxiliary Loss 등은 생략했다.
 
@@ -2035,7 +2047,7 @@ EDP는 Expert Data Parallelism으로, 동일한 Expert가 복제되는 축이다
 | Attention       | TP, Dense DP/FSDP           |
 | Router          | 복제 또는 별도 TP, Dense DP 동기화   |
 | Routed Expert   | EP, Expert TP               |
-| Expert Gradient | 동일 Expert의 EDP Group        |
+| Expert Gradient | 동일 Expert의 EDP Group, 전체 DP 크기 기준으로 스케일 |
 | Shared Expert   | Dense Parameter와 유사하게 구성 가능 |
 | Pipeline Layer  | PP                          |
 
