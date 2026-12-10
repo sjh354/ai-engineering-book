@@ -111,12 +111,15 @@ Teacher의 출력에는 Paris가 정답이라는 정보뿐 아니라 다른 유�
 
 대표적인 증류 손실 함수는 다음과 같다.
 
-$$ \mathcal L = (1-\alpha)\mathcal L_{\text{CE}} +\alpha T^2 D_{\text{KL}}(p_t^T\|p_s^T) $$
+$$ \mathcal L = (1-\lambda)\mathcal L_{\text{CE}} +\lambda\tau^2 D_{\text{KL}}(p^{(\tau)}\|q^{(\tau)}) $$
 
-- CE: 실제 정답에 대한 Cross Entropy Loss
-- KL Divergence: Teacher와 Student의 확률 분포 차이
-- T: Temperature
-- α: 두 손실 함수의 반영 비율
+- $\mathcal L_{\text{CE}}$: 실제 정답에 대한 Cross Entropy Loss
+- $D_{\text{KL}}$: Teacher와 Student의 확률 분포 차이
+- $p^{(\tau)}$, $q^{(\tau)}$: Teacher와 Student의 Logit을 $\tau$로 나눈 뒤 Softmax를 적용한 확률 분포
+- $\tau$: Temperature
+- $\lambda$: 두 손실 함수의 반영 비율
+
+$\tau^2$를 곱하는 이유는 Temperature를 높이면 KL 항의 Gradient가 $1/\tau^2$배로 작아지기 때문이다. Chapter 11에서 이 식을 유도한다.
 
 Temperature를 높이면 확률 분포가 부드러워지면서 낮은 확률의 토큰들이 가지고 있는 정보도 학습하기 쉬워진다.
 
@@ -662,25 +665,35 @@ viewof par_model = Inputs.radio(new Map([["7B", 7], ["32B", 32], ["70B", 70], ["
 viewof par_dp = Inputs.radio([1, 2, 4, 8], {value: 1, label: "Data Parallelism"})
 viewof par_tp = Inputs.radio([1, 2, 4, 8], {value: 4, label: "Tensor Parallelism"})
 viewof par_pp = Inputs.radio([1, 2, 4, 8], {value: 2, label: "Pipeline Parallelism"})
+viewof par_mode = Inputs.radio(["추론 (가중치만)", "학습 (ZeRO 없음)", "학습 + ZeRO-1", "학습 + ZeRO-3"], {value: "학습 (ZeRO 없음)", label: "메모리 구성"})
 ```
 
 ```{ojs}
 {
   const gpus = par_dp * par_tp * par_pp;
-  const perGpu = (par_model * 2) / (par_tp * par_pp);
+  const bytesPerParam = {
+    "추론 (가중치만)": 2,
+    "학습 (ZeRO 없음)": 16,
+    "학습 + ZeRO-1": 4 + 12 / par_dp,
+    "학습 + ZeRO-3": 16 / par_dp
+  }[par_mode];
+  const perGpu = (par_model * bytesPerParam) / (par_tp * par_pp);
   return simCards([
     ["필요한 GPU", `${gpus}개`],
-    ["GPU당 가중치 메모리", `${perGpu.toFixed(2)} GB`],
-    ["80GB GPU 대비 가중치 사용량", `${(100 * perGpu / 80).toFixed(1)}%`]
+    ["Parameter당 Bytes", `${bytesPerParam.toFixed(1)} B`],
+    ["GPU당 메모리", `${perGpu.toFixed(2)} GB`],
+    ["80GB GPU 대비 사용량", `${(100 * perGpu / 80).toFixed(1)}%`]
   ]);
 }
 ```
 
-균등한 TP·PP 분할을 가정한 이론적 가중치 메모리. Gradient, Optimizer State, Activation, KV Cache 및 복제되는 파라미터는 고려하지 않음.
+균등한 TP·PP 분할을 가정한 이론적 메모리. 학습은 BF16 Mixed Precision AdamW 기준으로 Parameter당 16 Bytes(BF16 가중치 2 + BF16 Gradient 2 + FP32 Master Weight 4 + Adam m 4 + v 4)를 사용함. Activation, KV Cache 및 복제되는 파라미터는 고려하지 않음.
 
-DP를 늘려도 기본적인 DP에서는 GPU당 모델 가중치 메모리가 줄어들지 않는다는 것을 확인할 수 있다.
+추론에서는 70B 모델의 가중치를 TP=4, PP=2로 나누면 GPU당 17.5 GB로 충분히 들어간다. 하지만 학습에서는 Parameter당 메모리가 8배가 되어 같은 구성에서 GPU당 140 GB가 필요하다.
 
-반면 TP와 PP는 GPU당 모델 가중치 메모리를 줄여 준다.
+ZeRO 없이 DP를 늘리면 GPU당 메모리가 줄어들지 않는다는 것도 확인할 수 있다. 각 Replica가 Model State 전체를 복제하기 때문이다. ZeRO-1은 Optimizer State(12 Bytes)를, ZeRO-3는 16 Bytes 전체를 DP Rank에 나눠 저장하므로 DP를 늘릴수록 GPU당 메모리가 줄어든다. ZeRO는 Chapter 6에서, Activation 메모리는 Chapter 6과 Chapter 10에서 자세히 다룬다.
+
+TP와 PP는 ZeRO 여부와 관계없이 GPU당 메모리를 줄여 준다.
 
 ### 6.2 왜 3D Parallelism을 잘하는 사람이 드물까?
 
@@ -787,15 +800,9 @@ flowchart TB
 
 ### 7.1 Multi-Agent 구조의 종류
 
-::::: {layout-ncol=2}
-```{mermaid}
-%%| fig-cap: "**Hierarchical**: 관리 Agent가 하위 Agent를 지휘"
-flowchart TB
-  M[Manager] --> W1[A1]
-  M --> W2[A2]
-  M --> W3[A3]
-```
+Chapter 13에서는 대표적인 구조를 여섯 가지로 나눈다.
 
+::::: {layout-ncol=2}
 ```{mermaid}
 %%| fig-cap: "**Sequential**: Agent들이 순차적으로 작업"
 flowchart LR
@@ -803,7 +810,36 @@ flowchart LR
 ```
 
 ```{mermaid}
-%%| fig-cap: "**Decentralized**: Agent들이 직접 통신하고 협력"
+%%| fig-cap: "**Parallel**: 독립적인 작업을 동시에 실행한 뒤 결과를 합침"
+flowchart LR
+  S[분할] --> P1[A1]
+  S --> P2[A2]
+  S --> P3[A3]
+  P1 --> G[Aggregate]
+  P2 --> G
+  P3 --> G
+```
+
+```{mermaid}
+%%| fig-cap: "**Supervisor**: Supervisor가 상태를 보고 다음 Agent를 선택"
+flowchart TB
+  M[Supervisor] --> W1[A1]
+  M --> W2[A2]
+  M --> W3[A3]
+```
+
+```{mermaid}
+%%| fig-cap: "**Hierarchical**: Supervisor 아래에 하위 Supervisor를 둠"
+flowchart TB
+  R[Top] --> H1[Sub A]
+  R --> H2[Sub B]
+  H1 --> X1[A1]
+  H1 --> X2[A2]
+  H2 --> X3[A3]
+```
+
+```{mermaid}
+%%| fig-cap: "**Decentralized Swarm**: Agent들이 직접 통신하고 협력"
 flowchart LR
   D1[A1] <--> D2[A2]
   D2 <--> D3[A3]

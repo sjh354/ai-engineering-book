@@ -662,6 +662,8 @@ $$ t=\frac{14\times10^9}{10^{12}} =0.014\text{ s} $$
 
 이 수치들은 계산하기 쉽게 반올림한 설명용 사양이며 실제 제품의 공식 사양이나 측정 결과는 아니다.
 
+140 TFLOPS는 RTX 3090의 FP16 입력·FP16 누산 성능(약 142 TFLOPS)을 반올림한 값이다. PyTorch의 FP16·BF16 행렬 곱셈은 FP32로 누산하는데, RTX 3090은 FP32 누산 시 Tensor Core 성능이 절반인 약 71 TFLOPS가 된다. 따라서 12절 실습을 RTX 3090에서 하면 측정값이 140 TFLOPS의 절반 근처에서 멈추는 것이 정상이다. Chapter 3부터는 이 가상 사양 대신 실제 GPU 수치를 사용한다.
+
 FP16 Tensor 연산 성능이 140 TFLOPS이고 대역폭이 1 TB/s라면, GPU는 메모리에서 1 Byte를 가져오는 시간 동안 이론적으로 140번의 부동소수점 연산을 수행할 수 있는 셈이다.
 
 만약 프로그램이 1 Byte를 읽고 단 한 번만 연산한다면?
@@ -1693,7 +1695,7 @@ import numpy as np
 assert torch.cuda.is_available(), "CUDA GPU required"
 
 # 설명용 하드웨어 상한.
-# 실제 실험 시 사용하는 GPU의 사양으로 변경할 것.
+# 실제 실험 시 사용하는 GPU의 FP32 누산 기준 Dense Tensor 성능으로 변경할 것.
 PEAK_TFLOPS = 140.0
 BANDWIDTH_TBPS = 1.0
 

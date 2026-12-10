@@ -686,11 +686,18 @@ $$ M_{\text{step}}\approx Pb+ 2LH_{KV}d_hb_{KV}\sum_{i=1}^{B}T_i $$
 
 ### 4.3 Batch Size와 Throughput의 관계
 
-가중치 로딩 시간 7ms, 요청당 KV 읽기 시간 0.15ms라고 단순화하자.
+앞에서 사용한 7B 모델과 A100 80GB로 Decode step 하나의 시간을 단순화해 보자.
+
+- 가중치 읽기: BF16 가중치 14 GB를 2.039 TB/s로 읽으면 약 6.9 ms이므로 7 ms로 둔다.
+- 요청당 KV 읽기: Context 2,048인 요청의 KV Cache는 3.1절에서 계산한 대로 256 MiB이고, 읽는 데 약 0.13 ms가 걸린다. 여기서는 계산하기 쉽게 0.15 ms로 둔다.
 
 $$ T_{\text{step}}(B)=7+0.15B $$
 
 $$ Throughput(B)=\frac{1000B}{7+0.15B} $$
+
+Batch를 아무리 키워도 Throughput은 $1000/0.15\approx6{,}667$ tokens/s를 넘지 못한다. 가중치 읽기는 여러 요청이 나눠 쓰지만, KV Cache 읽기는 요청마다 따로 해야 하기 때문이다.
+
+메모리 용량도 Batch를 제한한다. 가중치 14 GB를 뺀 66 GB에 256 MiB짜리 KV Cache를 넣으면 최대 약 245개 요청만 올릴 수 있다. Activation과 Workspace까지 고려하면 실제 한계는 더 작다. 아래 그래프의 점선이 이 용량 한계다.
 
 ```{ojs}
 {
@@ -702,7 +709,7 @@ $$ Throughput(B)=\frac{1000B}{7+0.15B} $$
     marginLeft: 60,
     x: {label: "Batch Size", ticks},
     y: {label: "전체 Throughput (tok/s)", domain: [0, 8000], ticks: [0, 2000, 4000, 6000, 8000], tickFormat: (d) => (d === 0 ? "0 tok/s" : `${d / 1000}천 tok/s`), grid: true},
-    marks: [Plot.line(rows, {x: "B", y: "tput", stroke: "steelblue", strokeWidth: 2})]
+    marks: [Plot.line(rows, {x: "B", y: "tput", stroke: "steelblue", strokeWidth: 2}), Plot.ruleX([245], {stroke: "#888", strokeDasharray: "4,3"})]
   });
   const right = Plot.plot({
     width: 320,
@@ -710,7 +717,7 @@ $$ Throughput(B)=\frac{1000B}{7+0.15B} $$
     marginLeft: 50,
     x: {label: "Batch Size", ticks},
     y: {label: "사용자별 토큰 간격 T_step (ms)", domain: [0, 60], ticks: [0, 15, 30, 45, 60], tickFormat: (d) => `${d} ms`, grid: true},
-    marks: [Plot.line(rows, {x: "B", y: "step", stroke: "crimson", strokeWidth: 2})]
+    marks: [Plot.line(rows, {x: "B", y: "step", stroke: "crimson", strokeWidth: 2}), Plot.ruleX([245], {stroke: "#888", strokeDasharray: "4,3"})]
   });
   return html`<div style="display:flex;flex-wrap:wrap;gap:12px">${left}${right}</div>`;
 }

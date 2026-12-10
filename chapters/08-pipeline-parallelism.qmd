@@ -276,11 +276,15 @@ viewof eff_v = Inputs.radio([1, 2, 4, 8], {value: 1, label: "Virtual Pipeline De
 
 ```{ojs}
 {
-  const eta = eff_m / (eff_m + (eff_p - 1) / eff_v);
-  return simCards([
+  const v = eff_m < eff_p ? 1 : eff_v;
+  const eta = eff_m / (eff_m + (eff_p - 1) / v);
+  const cards = simCards([
     ["Pipeline Efficiency", `${(100 * eta).toFixed(2)}%`],
     ["Bubble", `${(100 * (1 - eta)).toFixed(2)}%`]
   ]);
+  return eff_v > 1 && eff_m < eff_p
+    ? html`${cards}<p class="desc">Microbatch 개수가 PP Degree보다 작으면 Interleaved Schedule을 적용할 수 없어 Virtual Pipeline Degree 1로 계산했다.</p>`
+    : cards;
 }
 ```
 
@@ -542,6 +546,8 @@ $$ T_{\text{bubble}} \approx\frac{p-1}{v}(t_f+t_b) $$
 
 $$ \boxed{ \eta_{\text{interleaved}} =\frac{m}{m+(p-1)/v} } $$
 
+이 식은 $m\ge p$일 때 성립한다. Megatron-LM의 원래 구현은 $m$이 $p$의 배수이기를 요구한다. $m<p$이면 Pipeline을 채울 Microbatch가 부족해 Chunk를 나눠도 Bubble이 줄지 않는다. 극단적으로 $m=1$이면 Microbatch 하나가 모든 Layer를 순서대로 지나가야 하므로 $v$와 관계없이 효율은 $1/p$다.
+
 ### PP=8, Microbatch=16에서의 효율
 
 ```{ojs}
@@ -716,7 +722,7 @@ $$ \min \max_o(s_o+t_o) $$
 
 ```{ojs}
 {
-  const rows = d3.range(8).map((s) => ({stage: s, gpu: `GPU ${s < 4 ? s : 7 - s}`}));
+  const rows = d3.range(8).map((s) => ({stage: s, gpu: `GPU ${s < 4 ? s : 7 - s}`, chunk: s < 4 ? "Chunk 0 (Stage 0~3)" : "Chunk 1 (Stage 4~7)"}));
   return Plot.plot({
     width: Math.min(width, 640),
     height: 230,
@@ -724,9 +730,10 @@ $$ \min \max_o(s_o+t_o) $$
     marginTop: 30,
     x: {label: "Stage 실행 순서", domain: [-0.5, 7.5], ticks: d3.range(8)},
     y: {label: null, domain: ["GPU 0", "GPU 1", "GPU 2", "GPU 3"], grid: true},
+    color: {domain: ["Chunk 0 (Stage 0~3)", "Chunk 1 (Stage 4~7)"], range: ["#72B7B2", "#9D755D"], legend: true},
     marks: [
       Plot.line(rows, {x: "stage", y: "gpu", stroke: "#9aa5b1", strokeWidth: 2}),
-      Plot.dot(rows, {x: "stage", y: "gpu", r: 14, fill: (d) => d.stage < 4 ? ppPalette["Forward"] : ppPalette["Backward"]}),
+      Plot.dot(rows, {x: "stage", y: "gpu", r: 14, fill: "chunk"}),
       Plot.text(rows, {x: "stage", y: "gpu", text: (d) => `${d.stage}`, fill: "white", fontWeight: 700})
     ]
   });
@@ -734,6 +741,8 @@ $$ \min \max_o(s_o+t_o) $$
 ```
 
 Stage 0→1→2→3→4→5→6→7. Stage 3과 4는 같은 GPU에 위치한다.
+
+두 Chunk 모두 Forward를 수행하는 Model Chunk이며, 색은 Forward와 Backward가 아니라 Chunk를 구분한다. 첫 Stage와 마지막 Stage가 모두 GPU 0에 있으므로, 마지막 Stage에서 Loss를 계산한 직후 같은 GPU에서 통신 없이 Backward를 시작할 수 있다.
 
 ZB-V가 이상적으로 Bubble을 제거하려면 Forward, Input Backward, Weight Backward 시간이 동일한 조건 등이 필요하다.
 
@@ -1925,12 +1934,14 @@ Serving에서 PP는 특히 모델 수용량과 다중 요청 처리량을 확장
 
 | 방식          | Bubble   | Activation          | 추가 통신 |
 | ----------- | -------- | ------------------- | ----- |
-| Naive PP    | 매우 큼     | 낮음                  | 없음    |
+| Naive PP    | 매우 큼     | $O(mA)$ (Batch 전체) | 없음    |
 | GPipe       | 기본       | $O(mA)$         | 없음    |
 | 1F1B        | 기본       | $O(\min(m,p)A)$ | 없음    |
 | Interleaved | 감소       | 스케줄 의존              | 증가    |
 | Looped BFS  | 스케줄 의존   | 스케줄 의존              | 증가 가능 |
-| Zero Bubble | 크게 감소 가능 | 증가 가능               | 구성 의존 |
+| Zero Bubble | 크게 감소 가능 | ZB-H1은 1F1B와 같음, ZB-H2는 약 2배 | 구성 의존 |
+
+$A$는 Microbatch 하나의 Activation, $m$은 Microbatch 개수다. Naive PP는 Batch 전체를 한 번에 Forward하므로, Global Batch가 같다면 GPipe와 같은 양의 Activation을 Backward까지 저장한다. GPipe와 Naive PP의 차이는 Activation이 아니라 Bubble이다.
 
 ### Pipeline Parallelism의 기술 발전 과정
 

@@ -2312,18 +2312,18 @@ RTX 3090을 기준으로 계산해 보자.
 
 | 항목                          | 값                |
 | --------------------------- | ---------------- |
-| FP16 Dense Tensor Core Peak | 142 TFLOPS · 근사  |
+| BF16 Dense Tensor Core Peak (FP32 누산) | 71 TFLOPS · 근사 |
 | Memory Bandwidth            | 936 GB/s         |
 | VRAM                        | 24 GiB           |
-| Ridge Point                 | 151.7 FLOP/Byte  |
+| Ridge Point                 | 75.9 FLOP/Byte   |
 
-여기서 142 TFLOPS는 FP16 입력·FP16 누산 기준이다. PyTorch의 FP16·BF16 GEMM처럼 FP32로 누산하면 RTX 3090의 Dense Tensor Core 성능은 그 절반인 71 TFLOPS이고, Ridge Point도 약 75.9 FLOP/Byte로 내려가([GA102 백서](https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf) Appendix A).
+이 챕터는 BF16을 가정한다. RTX 3090의 BF16 Tensor Core는 FP32로 누산하며, Dense 성능은 71 TFLOPS다. PyTorch의 FP16 GEMM도 기본적으로 FP32로 누산하므로 같은 상한이 적용된다. 흔히 RTX 3090의 Tensor Core 성능으로 알려진 142 TFLOPS는 FP16 입력·FP16 누산을 명시적으로 쓰는 Kernel에만 해당한다([GA102 백서](https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf) Appendix A).
 
 Ridge Point는
 
-$$ AI_{\text{ridge}}=\frac{142\times10^{12}}{936\times10^9} $$
+$$ AI_{\text{ridge}}=\frac{71\times10^{12}}{936\times10^9} $$
 
-$$ \approx151.7\text{ FLOP/Byte} $$
+$$ \approx75.9\text{ FLOP/Byte} $$
 
 이다.
 
@@ -2331,7 +2331,7 @@ Arithmetic Intensity가 이 값보다 작다면 해당 이상적 Roofline에서�
 
 #### LLM GEMM Roofline Simulator
 
-RTX 3090 · FP16 Dense Tensor Core · 이론적 Roofline
+RTX 3090 · BF16 Dense Tensor Core(FP32 누산) · 이론적 Roofline
 
 ```{ojs}
 viewof rf_m = Inputs.range([1, 4096], {value: 1, step: 1, transform: Math.log, label: "M — 동시에 처리하는 Token 수"})
@@ -2341,7 +2341,7 @@ viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Outp
 
 ```{ojs}
 {
-  const peak = 142e12, bw = 936e9, b = 2;
+  const peak = 71e12, bw = 936e9, b = 2;
   const F = 2 * rf_m * rf_n * rf_k;
   const Q = b * (rf_m * rf_k + rf_k * rf_n + rf_m * rf_n);
   const ai = F / Q;
@@ -2440,7 +2440,7 @@ $$ \boxed{ \text{Tokens/s}\lesssim58.5 } $$
 
 #### LLM Decode Throughput Estimator
 
-Dense 8B급 구조의 단순 Roofline 모델 · FP16 Tensor Core Compute Roof
+Dense 8B급 구조의 단순 Roofline 모델 · BF16 Tensor Core(FP32 누산) Compute Roof
 
 ```{ojs}
 viewof tp_p = Inputs.radio(new Map([["3B", 3e9], ["7B", 7e9], ["8B", 8e9], ["14B", 14e9], ["32B", 32e9], ["70B", 70e9]]), {value: 8e9, label: "Streaming Weight Parameter 수"})
@@ -2452,7 +2452,7 @@ viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cac
 
 ```{ojs}
 {
-  const L = 32, D = 4096, dh = 128, bw = 936e9, peak = 142e12;
+  const L = 32, D = 4096, dh = 128, bw = 936e9, peak = 71e12;
   const wBytes = tp_p * tp_bits;
   const kvBytes = 2 * L * tp_b * tp_kv * tp_s * dh * 2;
   const memTime = (wBytes + kvBytes) / bw;

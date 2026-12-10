@@ -1512,7 +1512,7 @@ def is_valid(s):
 
 def memory_per_gpu(s):
     shard = PARAMS / (s.tp * s.pp)
-    model_state = shard * (4 + 12 / s.dp)
+    model_state = shard * (4 + 12 / (s.dp * s.cp))
 
     tokens = s.microbatch * SEQ / s.cp
     act_per_layer = 34 * tokens * HIDDEN / s.tp
@@ -1554,7 +1554,7 @@ def step_time(s):
 
     grad = 2 * PARAMS / (s.tp * s.pp)
     t_dp = ring_ar(
-        grad, s.dp, group_bw(s.tp * s.cp * s.dp)
+        grad, s.dp * s.cp, group_bw(s.tp * s.cp * s.dp)
     )
 
     t_work = t_compute + t_tp + t_cp
@@ -1772,7 +1772,7 @@ BF16 mixed-precision AdamW 가정, Activation 제외
     {name: "A. FSDP-64", gb: 17.5},
     {name: "B. TP8 + FSDP8", gb: 17.5},
     {name: "C. TP4 PP4 DP4 + ZeRO-1", gb: 30.6},
-    {name: "D. TP4 PP4 CP2 DP2 + ZeRO-1", gb: 43.8}
+    {name: "D. TP4 PP4 CP2 DP2 + ZeRO-1", gb: 30.6}
   ];
   return Plot.plot({
     width: 640, height: 190, marginLeft: 200, marginRight: 60,
@@ -1787,7 +1787,7 @@ BF16 mixed-precision AdamW 가정, Activation 제외
 }
 ```
 
-CP와 결합한 실제 Optimizer sharding group은 프레임워크에 따라 더 넓을 수 있다. 여기서는 명시된 DP degree만 사용한다고 가정했다.
+CP rank들은 같은 Weight를 복제하고 서로 다른 Token의 Gradient를 계산하므로, Gradient 동기화와 Optimizer sharding은 DP×CP 그룹에서 일어난다. Megatron-LM도 이 그룹으로 Distributed Optimizer를 sharding한다. 그래서 D 전략의 sharding degree는 DP×CP=4로 C 전략과 같고, Model State도 30.6 GB로 같다.
 
 모델 상태만 보면 FSDP가 가장 좋아 보인다.
 
@@ -1800,6 +1800,8 @@ Sequence length가 8192라면 다음을 초기 Benchmark 후보로 설정할 수
 $$ \boxed{TP=4,\ PP=4,\ CP=2,\ DP=2} $$
 
 NVIDIA의 Megatron 공식 가이드에도 64 GPU에서 70B급 모델을 위한 동일한 차원 구성이 예시로 제시되어 있다.
+
+8K Sequence에서 CP를 쓰는 이유는 Long-context가 아니라 Activation 메모리다. 12.4절 코드로 계산하면 CP 없이 $TP=4,\ PP=4,\ DP=4$로 구성할 때 GPU당 메모리가 84.3 GB로 80 GB를 넘는다. 1F1B에서 첫 Stage는 Microbatch $p$개분의 Activation을 저장해야 하기 때문이다. CP=2로 Sequence를 나누면 GPU당 Activation이 절반이 되어 61.4 GB로 줄어든다. 반면 Model State는 14.2절에서 본 것처럼 DP×CP 그룹으로 sharding되므로 DP를 CP로 바꿔도 늘어나지 않는다.
 
 #### 64 GPU의 물리적 배치 예시
 
@@ -1953,9 +1955,9 @@ $$ P_{\text{total}}=P_d+P_e $$
 
 TP와 PP, EP를 적용하면 GPU당 상주 파라미터는 단순화하여:
 
-$$ P_{\text{local}}\approx \frac{P_d}{TP} + \frac{P_e}{E_TPE_P} $$
+$$ P_{\text{local}}\approx \frac{P_d}{T\cdot P} + \frac{P_e}{E_T\cdot P\cdot E_P} $$
 
-여기서 $E_T$는 Expert Tensor Parallel degree다.
+여기서 $T$와 $P$는 9.2절과 같이 TP degree와 PP degree이고, $E_T$는 Expert Tensor Parallel degree, $E_P$는 Expert Parallel degree다. PP를 적용하면 각 Stage는 자기 Layer의 Expert만 가지므로 Expert 항도 $P$로 나눈다.
 
 Dense 부분의 TP degree와 Expert 부분의 TP degree는 반드시 같을 필요가 없다.
 
@@ -2047,7 +2049,7 @@ viewof md_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 대�
 
 ### 15.6 DualPipe가 중요한 이유
 
-일반적인 1F1B Pipeline은 Forward와 Backward를 교차 실행하여 Pipeline bubble을 줄인다.
+일반적인 1F1B Pipeline은 Forward와 Backward를 교차 실행하여 GPU에 동시에 저장하는 Activation을 줄이지만, Pipeline bubble 자체는 GPipe와 같다(Chapter 8).
 
 DualPipe는 양방향 Pipeline scheduling과 연산 분해를 이용해 MoE의 통신까지 효과적으로 겹치도록 설계된 방식이다.
 

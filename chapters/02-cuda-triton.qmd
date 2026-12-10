@@ -2057,7 +2057,7 @@ $$ c^*=\underset{c\in\mathcal C}{\arg\min} \ T(c) $$
 
 #### Auto-tuning 동작 시뮬레이션
 
-설명용 가상 Benchmark 데이터 · 실제 측정값 아님
+설명용 가상 Benchmark 데이터 · 실제 측정값 아님 · N=K=4096, FP16, Chapter 1 가상 GPU(140 TFLOPS, 1 TB/s) 기준
 
 ```{ojs}
 viewof tune_m = Inputs.radio(["M=1", "M=32", "M=2048"], {value: "M=1", label: "Workload"})
@@ -2075,17 +2075,24 @@ viewof tune_step = Inputs.range([0, 6], {value: 6, step: 1, label: "측정한 Co
     {tile: "64×128×64", meta: "4 Warps · 2 Stages"}
   ];
   const times = {
-    "M=1": [18, 17, 15, 20, 24, 19],
-    "M=32": [19, 16, 17, 22, 26, 20],
-    "M=2048": [95, 70, 52, 50, 41, 47]
+    "M=1": [48, 45, 40, 53, 63, 50],
+    "M=32": [50, 42, 45, 58, 68, 53],
+    "M=2048": [1350, 1000, 740, 710, 580, 670]
   }[tune_m];
+  const M = {"M=1": 1, "M=32": 32, "M=2048": 2048}[tune_m];
+  const N = 4096, K = 4096;
+  const flops = 2 * M * N * K;
+  const bytes = 2 * (M * K + K * N + M * N);
+  const bound = Math.max(flops / 140e12, bytes / 1e12) * 1e6;
   const rows = configs.map((c, i) => ({...c, us: times[i], measured: i < tune_step}));
   const measured = rows.filter((d) => d.measured);
   const best = measured.length ? d3.least(measured, (d) => d.us) : null;
   const table = html`<table class="table table-sm"><thead><tr><th>Tile (BM×BN×BK)</th><th>설정</th><th>측정 시간</th></tr></thead><tbody>${rows.map((d) => html`<tr style="${best && d === best ? "font-weight:700;color:#2f6fd6" : ""}"><td>${d.tile}</td><td>${d.meta}</td><td>${d.measured ? `${d.us} μs` : "측정 전"}</td></tr>`)}</tbody></table>`;
   return html`${table}${simCards([
     ["현재 최적 설정", best ? best.tile : "-"],
-    ["실행 시간", best ? `${best.us} μs` : "-"]
+    ["실행 시간", best ? `${best.us} μs` : "-"],
+    ["Roofline 하한", `${bound.toFixed(1)} μs`],
+    ["하한 대비 효율", best ? `${(100 * bound / best.us).toFixed(0)}%` : "-"]
   ])}`;
 }
 ```
