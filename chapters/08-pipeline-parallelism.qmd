@@ -435,14 +435,16 @@ $$ \boxed{ M_{\text{1F1B},i}\approx \min(m,p-i)A_i } $$
 ```{ojs}
 viewof mem_p = Inputs.radio([2, 4, 8, 16], {value: 8, label: "Pipeline Stage 수"})
 viewof mem_m = Inputs.range([1, 64], {value: 32, step: 1, label: "Microbatch 개수"})
-viewof mem_a = Inputs.range([0.05, 2], {value: 0.5, step: 0.05, label: "Microbatch당 Stage Activation (GiB)"})
+viewof mem_mode = Inputs.radio(["Stage Activation 고정", "모델 전체 Activation 고정"], {value: "Stage Activation 고정", label: "입력 기준"})
+viewof mem_a = Inputs.range([0.05, 2], {value: 0.5, step: 0.05, label: "Microbatch당 Activation (GiB)"})
 ```
 
 ```{ojs}
 {
+  const a = mem_mode === "Stage Activation 고정" ? mem_a : mem_a / mem_p;
   const rows = d3.range(mem_p).flatMap((i) => [
-    {gpu: `GPU ${i}`, schedule: "GPipe", mem: mem_m * mem_a},
-    {gpu: `GPU ${i}`, schedule: "1F1B", mem: Math.min(mem_m, mem_p - i) * mem_a}
+    {gpu: `GPU ${i}`, schedule: "GPipe", mem: mem_m * a},
+    {gpu: `GPU ${i}`, schedule: "1F1B", mem: Math.min(mem_m, mem_p - i) * a}
   ]);
   const chart = Plot.plot({
     width: Math.min(width, 760),
@@ -459,13 +461,15 @@ viewof mem_a = Inputs.range([0.05, 2], {value: 0.5, step: 0.05, label: "Microbat
     ]
   });
   return html`${chart}${simCards([
-    ["GPipe Peak Activation", `${(mem_m * mem_a).toFixed(2)} GiB`],
-    ["1F1B Peak Activation", `${(Math.min(mem_m, mem_p) * mem_a).toFixed(2)} GiB`]
+    ["GPipe Peak Activation", `${(mem_m * a).toFixed(2)} GiB`],
+    ["1F1B Peak Activation", `${(Math.min(mem_m, mem_p) * a).toFixed(2)} GiB`]
   ])}`;
 }
 ```
 
-Activation만 계산하며 Parameter, Optimizer State, 통신 버퍼는 제외한다.
+Activation만 계산하며 Parameter, Optimizer State, 통신 버퍼는 제외한다. "Stage Activation 고정"에서는 입력값을 Microbatch 하나가 Stage 하나에서 만드는 Activation으로, "모델 전체 Activation 고정"에서는 Microbatch 하나가 모델 전체 Layer에서 만드는 Activation으로 보고 Stage당 값을 입력값의 $1/p$로 둔다.
+
+"모델 전체 Activation 고정"을 고른 뒤 Pipeline Stage 수를 바꿔 보면, $m\ge p$인 동안 1F1B의 GPU 0 막대는 입력값 그대로 변하지 않는다. 이 결과의 이유와 실제 크기는 8.2절에서 계산한다.
 
 GPipe의 Activation Memory 복잡도는 $O(mA)$인 반면, 1F1B는 $O(\min(m,p)A)$다.
 
@@ -534,11 +538,135 @@ $$ L_{\text{chunk}}=\frac{L}{pv} $$
 
 GPU당 Parameter 수는 변하지 않는다.
 
+Chunk는 위 그림처럼 Round-robin으로 배치한다. GPU 0이 Stage 0과 Stage 1을 연달아 맡으면 Microbatch는 GPU 0 안에서 두 Chunk를 이어서 통과하므로, Chunk를 나누기 전과 실행 순서가 같아진다. Stage 경계가 GPU 사이에 놓여야 Microbatch가 Chunk 하나를 끝낼 때마다 다음 GPU로 넘어가고, 다음 GPU는 원래 Stage 시간의 $1/v$만 기다리면 일을 받는다.
+
 ### 6.2 Bubble 감소 원리
 
 Stage를 더 작은 Chunk로 나누면 각 Chunk의 연산 시간은 이상적으로 기존의 $1/v$가 된다.
 
-적절한 Interleaved Schedule에서는 Bubble 시간도 다음과 같이 감소한다.
+Megatron-LM의 Interleaved 1F1B는 Microbatch를 $p$개씩 묶어 Chunk 단위로 실행한다. PP=4, VPP=2라면 GPU 0은 Microbatch 1\~4의 Chunk 0 Forward를 실행한 뒤 같은 Microbatch 1\~4의 Chunk 1 Forward로 넘어가고, 그다음에 Microbatch 5\~8의 Chunk 0으로 돌아온다. Backward는 Chunk 1에서 Chunk 0 순서로 같은 묶음 단위로 진행한다.
+
+Warmup 단계에서 GPU $i$가 먼저 실행하는 Forward 개수는 Chunk 단위로
+
+$$ w_i=\min\left(2(p-i-1)+(v-1)p,\ mv\right) $$
+
+이다. 그 뒤에는 Chunk Forward 하나와 Chunk Backward 하나를 번갈아 실행하고, 마지막에 남은 Chunk Backward를 처리한다. $v=1$이면 일반 1F1B의 $w_i=\min(m,p-i-1)$을 쓴다.
+
+```{ojs}
+//| output: false
+ppRunOps = (p, queues, depOf, durOf) => {
+  const qs = queues.map((q) => q.slice());
+  const finished = new Map();
+  const available = new Array(p).fill(0);
+  const ops = [];
+  while (qs.some((q) => q.length)) {
+    let best = null;
+    for (let i = 0; i < p; i++) {
+      if (!qs[i].length) continue;
+      const dep = depOf(i, qs[i][0]);
+      if (dep !== null && !finished.has(dep)) continue;
+      const start = Math.max(available[i], dep === null ? 0 : finished.get(dep));
+      if (best === null || start < best.start) best = {start, i};
+    }
+    if (best === null) throw new Error("deadlock");
+    const {start, i} = best;
+    const op = qs[i].shift();
+    const end = start + durOf(op);
+    finished.set(`${i}:${op.kind}:${op.mb}:${op.chunk}`, end);
+    available[i] = end;
+    ops.push({gpu: i, ...op, start, end});
+  }
+  return {p, ops, makespan: d3.max(available)};
+}
+
+ppPeakActivation = (r, freeKind, unit) => d3.range(r.p).map((i) => {
+  let alive = 0, peak = 0;
+  for (const o of r.ops.filter((o) => o.gpu === i)) {
+    if (o.kind === "F") alive += unit;
+    else if (o.kind === freeKind) alive -= unit;
+    peak = Math.max(peak, alive);
+  }
+  return peak;
+})
+
+ppOpPlot = (r, kindOf, domain, range, lightKinds = []) => {
+  const gpus = d3.range(r.p).map((i) => `GPU ${i}`);
+  const rows = r.ops.map((o) => ({gpu: `GPU ${o.gpu}`, start: o.start, end: o.end, kind: kindOf(o), label: `${o.mb + 1}`}));
+  const idle = gpus.map((g) => ({gpu: g, start: 0, end: r.makespan}));
+  const dark = rows.filter((d) => !lightKinds.includes(d.kind));
+  const light = rows.filter((d) => lightKinds.includes(d.kind));
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 50 + 32 * r.p,
+    marginLeft: 50,
+    x: {label: "시간 (Slot)", domain: [0, r.makespan]},
+    y: {domain: gpus, label: null},
+    color: {domain, range, legend: true},
+    marks: [
+      Plot.barX(idle, {x1: "start", x2: "end", y: "gpu", fill: ppPalette["Idle"]}),
+      Plot.barX(rows, {x1: "start", x2: "end", y: "gpu", fill: "kind", inset: 1}),
+      Plot.text(dark, {x: (d) => (d.start + d.end) / 2, y: "gpu", text: "label", fill: "white", fontWeight: 700, fontSize: 9}),
+      Plot.text(light, {x: (d) => (d.start + d.end) / 2, y: "gpu", text: "label", fill: "#1f2933", fontWeight: 700, fontSize: 9})
+    ]
+  });
+}
+
+ppInterleavedQueues = (p, m, v) => d3.range(p).map((i) => {
+  const total = m * v;
+  const mbOf = (k) => Math.floor(k / (p * v)) * p + k % p;
+  const fwd = (k) => ({kind: "F", mb: mbOf(k), chunk: Math.floor(k / p) % v});
+  const bwd = (k) => ({kind: "B", mb: mbOf(k), chunk: v - 1 - Math.floor(k / p) % v});
+  const warmup = v === 1 ? Math.min(m, p - i - 1) : Math.min((p - i - 1) * 2 + (v - 1) * p, total);
+  const q = d3.range(warmup).map((k) => fwd(k));
+  for (let j = 0; j < total - warmup; j++) q.push(fwd(warmup + j), bwd(j));
+  for (let j = total - warmup; j < total; j++) q.push(bwd(j));
+  return q;
+})
+
+ppInterleavedDep = (p, v) => (i, o) => {
+  const s = o.chunk * p + i;
+  if (o.kind === "F") return s === 0 ? null : `${(s - 1) % p}:F:${o.mb}:${Math.floor((s - 1) / p)}`;
+  return s === p * v - 1 ? `${i}:F:${o.mb}:${o.chunk}` : `${(s + 1) % p}:B:${o.mb}:${Math.floor((s + 1) / p)}`;
+}
+```
+
+### 1F1B와 Interleaved 1F1B (PP=4, Microbatch=8)
+
+```{ojs}
+viewof il_v = Inputs.radio(new Map([["1F1B (VPP=1)", 1], ["Interleaved 1F1B (VPP=2)", 2]]), {value: 2, label: "Schedule"})
+```
+
+```{ojs}
+{
+  const p = 4, m = 8, v = il_v;
+  const r = ppRunOps(p, ppInterleavedQueues(p, m, v), ppInterleavedDep(p, v), () => 1 / v);
+  const kindOf = (o) => `${o.kind === "F" ? "Forward" : "Backward"} (Chunk ${o.chunk})`;
+  const domain = v === 1 ? ["Forward (Chunk 0)", "Backward (Chunk 0)"] : ["Forward (Chunk 0)", "Forward (Chunk 1)", "Backward (Chunk 0)", "Backward (Chunk 1)"];
+  const range = v === 1 ? [ppPalette["Forward"], ppPalette["Backward"]] : [ppPalette["Forward"], "#9ECAE9", ppPalette["Backward"], "#FFBF79"];
+  const peaks = ppPeakActivation(r, "B", 1 / v);
+  return html`${ppOpPlot(r, kindOf, domain, range, ["Forward (Chunk 1)", "Backward (Chunk 1)"])}${simCards([
+    ["총 실행 슬롯", `${r.makespan}`],
+    ["GPU당 Bubble 슬롯", `${r.makespan - 2 * m}`],
+    ["식 (p-1)(t_f+t_b)/v", `${(p - 1) * 2 / v}`]
+  ])}
+    <p style="margin: 0.6rem 0 0;">GPU별 최대 Activation (Microbatch 1개의 Stage 전체 Activation = 1)</p>
+    ${simCards(peaks.map((n, i) => [`GPU ${i}`, `${n}`]))}`;
+}
+```
+
+$t_f=t_b=1$ Slot, 통신 시간 0 가정. 블록 안의 숫자는 Microbatch 번호이고, VPP=2에서는 블록 하나가 Chunk 하나($1/2$ Slot)다. 진한 색은 Chunk 0(Stage 0\~3), 연한 색은 Chunk 1(Stage 4\~7)이다.
+
+같은 Microbatch 8개를 처리하는 데 1F1B는 22 Slot, Interleaved 1F1B는 19 Slot이 걸린다. GPU당 연산 시간은 둘 다 16 Slot이므로 Bubble은 6 Slot에서 3 Slot으로 절반이 된다.
+
+Bubble이 $1/v$로 줄어드는 이유는 Warmup 구간에서 보인다. 1F1B에서 GPU $p-1$은 Microbatch 1이 앞의 Stage $p-1$개를 모두 통과할 때까지 $(p-1)t_f$ 동안 기다린다. Interleaved 1F1B에서 GPU $p-1$이 처음 받는 일은 Microbatch 1의 Chunk 0이고, 그 앞에는 크기가 $t_f/v$인 Chunk $p-1$개만 있다. 따라서 기다리는 시간은 $(p-1)t_f/v$다.
+
+Microbatch를 $p$개씩 묶는 이유도 여기서 나온다. GPU 0이 Microbatch 1\~4의 Chunk 0을 마치는 시각은 $p\cdot t_f/v$이고, 이 시각은 Microbatch 1의 Chunk 0이 GPU 3까지 통과한 시각과 같다. 그래서 GPU 0은 기다리지 않고 바로 Microbatch 1의 Chunk 1을 시작한다. 묶음 크기가 $p$보다 작으면 GPU 0이 Chunk 1을 시작할 입력이 아직 도착하지 않아 중간에 빈칸이 생긴다.
+
+Cooldown은 방향만 반대다. GPU $p-1$이 마지막 Chunk Backward를 끝낸 뒤, 그 Gradient가 Chunk $p-1$개를 거슬러 GPU 0에 도달하기까지 $(p-1)t_b/v$가 걸린다. 위 타임라인에서 GPU 3은 일을 시작한 뒤 한 번도 쉬지 않으므로 Step 시간은
+
+$$ T_{\text{step}}=\frac{p-1}{v}t_f+m(t_f+t_b)+\frac{p-1}{v}t_b $$
+
+이고, 연산 시간 $m(t_f+t_b)$를 뺀 Bubble 시간은
 
 $$ T_{\text{bubble}} \approx\frac{p-1}{v}(t_f+t_b) $$
 
@@ -547,6 +675,12 @@ $$ T_{\text{bubble}} \approx\frac{p-1}{v}(t_f+t_b) $$
 $$ \boxed{ \eta_{\text{interleaved}} =\frac{m}{m+(p-1)/v} } $$
 
 이 식은 $m\ge p$일 때 성립한다. Megatron-LM의 원래 구현은 $m$이 $p$의 배수이기를 요구한다. $m<p$이면 Pipeline을 채울 Microbatch가 부족해 Chunk를 나눠도 Bubble이 줄지 않는다. 극단적으로 $m=1$이면 Microbatch 하나가 모든 Layer를 순서대로 지나가야 하므로 $v$와 관계없이 효율은 $1/p$다.
+
+Bubble을 줄인 대가로 Activation Memory는 늘어난다. Warmup Forward가 $w_0=2(p-1)+(v-1)p$개로 늘었으므로 GPU 0은 Chunk Activation을 최대 $w_0+1$개 저장한다. Chunk 하나의 Activation은 Stage Activation $A_0$의 $1/v$이므로
+
+$$ M_{\text{interleaved},0}\approx\frac{2(p-1)+(v-1)p+1}{v}A_0=p\left(1+\frac{p-1}{pv}\right)A_0 $$
+
+이다. 1F1B의 $pA_0$보다 $\left(1+\frac{p-1}{pv}\right)$배 크다. PP=4, VPP=2이면 $5.5A_0$로, 위 타임라인의 GPU 0 값과 같다.
 
 ### PP=8, Microbatch=16에서의 효율
 
@@ -631,6 +765,8 @@ $$ \boxed{G_W=X^TG_Y} $$
 
 Linear Layer의 Backward가 Forward보다 약 두 배의 연산량을 갖는 이유이기도 하다.
 
+Transformer Layer 전체로 보면 두 Backward의 크기가 같지 않다. Attention의 $\text{softmax}(QK^T)V$ 부분은 Weight가 없으므로 Weight Backward가 없고, 이 부분의 Backward는 모두 Input Backward에 들어간다. 그래서 실제 Layer에서는 Input Backward 시간 $T_I$가 Weight Backward 시간 $T_W$보다 길다.
+
 ### 7.2 Critical Path를 줄이는 방법
 
 이전 Stage가 Backward를 수행하기 위해 필요한 것은 Input Gradient인 $G_X$다.
@@ -710,13 +846,85 @@ $$ \min \max_o(s_o+t_o) $$
 
 단, 동일 GPU에서의 연산 충돌, 메모리 제한, 통신 의존성, Optimizer Step 이전 Gradient 완료 등의 제약도 만족해야 한다.
 
-### 7.4 ZB1P, ZB2P, ZB-V
+### 7.4 ZB-H1, ZB-H2, ZB-1p, ZB-2p, ZB-V
 
-| 방식   | 핵심 특징                                 |
-| ---- | ------------------------------------- |
-| ZB1P | Activation Memory 증가를 제한하면서 Bubble 감소 |
-| ZB2P | 더 많은 Activation을 보관하면서 Bubble을 추가로 감소 |
-| ZB-V | GPU마다 두 개의 Stage를 V자 형태로 배치           |
+Zero Bubble 논문은 먼저 손으로 설계한 두 스케줄 ZB-H1과 ZB-H2를 제시한다.
+
+ZB-H1은 1F1B의 Warmup Forward 개수 $\min(m,p-i-1)$를 그대로 두고 $W$의 실행 시점만 바꾼다. Stage $i$는 Steady State에서 $W$를 $i$개만큼 미루고 $F$와 $I$를 먼저 실행한다. 뒤쪽 Stage일수록 $W$를 많이 미루므로 $G_X$가 앞 Stage로 빨리 전달되고, 미룬 $W$는 Cooldown의 빈칸을 채운다.
+
+```{ojs}
+//| output: false
+ppZBQueues = (p, m, zb) => d3.range(p).map((i) => {
+  const warmup = Math.min(m, p - i - 1);
+  const delay = zb ? i : 0;
+  const q = d3.range(warmup).map((j) => ({kind: "F", mb: j, chunk: 0}));
+  let f = warmup, w = 0;
+  for (let j = 0; j < m; j++) {
+    if (f < m) q.push({kind: "F", mb: f++, chunk: 0});
+    q.push({kind: "B", mb: j, chunk: 0});
+    if (j + 1 - w > delay) q.push({kind: "W", mb: w++, chunk: 0});
+  }
+  while (w < m) q.push({kind: "W", mb: w++, chunk: 0});
+  return q;
+})
+
+ppZBDep = (p, zb) => (i, o) => {
+  if (o.kind === "F") return i > 0 ? `${i - 1}:F:${o.mb}:0` : null;
+  if (o.kind === "B") return i < p - 1 ? `${i + 1}:${zb ? "B" : "W"}:${o.mb}:0` : `${i}:F:${o.mb}:0`;
+  return `${i}:B:${o.mb}:0`;
+}
+```
+
+### 1F1B와 ZB-H1 (PP=4, Microbatch=8)
+
+```{ojs}
+viewof zb_schedule = Inputs.radio(["1F1B", "ZB-H1"], {value: "ZB-H1", label: "Schedule"})
+```
+
+```{ojs}
+{
+  const p = 4, m = 8, zb = zb_schedule === "ZB-H1";
+  const r = ppRunOps(p, ppZBQueues(p, m, zb), ppZBDep(p, zb), () => 1);
+  const names = {F: "Forward", B: "Input Backward", W: "Weight Backward"};
+  const kinds = ["Forward", "Input Backward", "Weight Backward"];
+  const peaks = ppPeakActivation(r, "W", 1);
+  return html`${ppOpPlot(r, (o) => names[o.kind], kinds, kinds.map((k) => ppPalette[k]))}${simCards([
+    ["총 실행 슬롯", `${r.makespan}`],
+    ["GPU당 Bubble 슬롯", `${r.makespan - 3 * m}`],
+    ["Pipeline Efficiency", `${(100 * 3 * m / r.makespan).toFixed(1)}%`]
+  ])}
+    <p style="margin: 0.6rem 0 0;">GPU별 최대 동시 저장 Microbatch 수</p>
+    ${simCards(peaks.map((n, i) => [`GPU ${i}`, `${n}`]))}`;
+}
+```
+
+$T_F=T_I=T_W=1$ Slot, 통신 시간 0 가정. 1F1B도 Backward를 $I$와 $W$로 나눠 그렸지만, 1F1B는 둘을 한 연산으로 실행하므로 $W$까지 끝난 뒤에 이전 Stage로 Gradient를 보낸다. 저장 Microbatch 수는 $W$가 끝나야 Microbatch 하나의 Activation이 모두 해제된다고 단순화해 센 값이다.
+
+같은 Microbatch 8개를 처리하는 데 1F1B는 33 Slot, ZB-H1은 27 Slot이 걸린다. GPU당 연산 시간은 24 Slot이므로 Bubble은 9 Slot에서 3 Slot으로 줄어든다. 1F1B에서는 Gradient가 Stage 하나를 거슬러 올라가는 데 $T_I+T_W$가 걸리지만 ZB-H1에서는 $T_I$만 걸린다. GPU 0의 Cooldown을 보면 1F1B에서 비어 있던 구간이 ZB-H1에서는 Gradient를 기다리지 않고 연속으로 실행되는 $I$와 $W$로 채워진다.
+
+Zero Bubble 논문([Qi et al., 2024](https://arxiv.org/abs/2401.10241))이 제시하는 Bubble 시간은 다음과 같다. 논문은 Input Backward 시간을 $T_B$로 쓰지만, 이 챕터의 표기에 맞춰 $T_I$로 적었다.
+
+$$ T_{\text{bubble}}^{\text{1F1B}}=(p-1)(T_F+T_I+T_W) $$
+
+$$ T_{\text{bubble}}^{\text{ZB-H1}}=(p-1)(T_F+T_I-T_W) $$
+
+$$ T_{\text{bubble}}^{\text{ZB-H2}}=(p-1)(T_F+T_I-2T_W) $$
+
+$T_F=T_I=T_W$이면 ZB-H1의 Bubble은 1F1B의 1/3이고, ZB-H2의 Bubble은 0이다. 위 시뮬레이터의 9 Slot과 3 Slot은 $p=4$를 대입한 $3\times3$과 $3\times1$이다.
+
+두 스케줄의 차이는 Activation Memory에서 나온다. Stage 하나가 Microbatch 하나에 대해 저장하는 Activation을 $M_B$라고 하면 다음과 같다.
+
+| 스케줄   | Warmup 변경                         | 최대 Activation | Bubble ($T_F=T_I=T_W$) |
+| ----- | --------------------------------- | ------------- | ---------------------- |
+| 1F1B  | 기준                                | $pM_B$        | $3(p-1)T_F$            |
+| ZB-H1 | Warmup Forward 수 유지, $W$만 지연       | $pM_B$        | $(p-1)T_F$             |
+| ZB-H2 | 첫 $I$ 이전 빈칸까지 Forward를 더 채우고 뒤쪽 $W$를 재배치 | $(2p-1)M_B$   | 0                      |
+
+ZB-H1은 모든 Stage가 $pM_B$까지 저장하지만, 그 최댓값은 1F1B의 Stage 0과 같다. 위 시뮬레이터에서 1F1B는 GPU별로 4, 3, 2, 1개를, ZB-H1은 모든 GPU가 4개를 저장한다. ZB-H2는 약 2배의 메모리를 쓰는 대신 이상적인 조건에서 Bubble을 없앤다.
+
+실제로는 $T_F$, $T_I$, $T_W$가 같지 않고 통신 시간도 있으므로, 논문은 7.3절의 최적화 문제를 메모리 상한 아래에서 자동으로 풀어 스케줄을 찾는다. 메모리 상한을 1F1B와 같은 $pM_B$로 둔 결과가 ZB-1p, $2pM_B$로 둔 결과가 ZB-2p다. 논문은 비슷한 메모리에서 1F1B보다 Throughput이 최대 23% 높고, 메모리 제약을 완화하면 최대 31% 높다고 보고한다.
+
+ZB-V는 GPU마다 두 개의 Stage를 V자 형태로 배치한 스케줄이다.
 
 ### ZB-V의 V자형 Stage 배치
 
@@ -743,6 +951,8 @@ $$ \min \max_o(s_o+t_o) $$
 Stage 0→1→2→3→4→5→6→7. Stage 3과 4는 같은 GPU에 위치한다.
 
 두 Chunk 모두 Forward를 수행하는 Model Chunk이며, 색은 Forward와 Backward가 아니라 Chunk를 구분한다. 첫 Stage와 마지막 Stage가 모두 GPU 0에 있으므로, 마지막 Stage에서 Loss를 계산한 직후 같은 GPU에서 통신 없이 Backward를 시작할 수 있다.
+
+논문은 $T_F=T_I=T_W$일 때 ZB-V의 최대 Activation이 1F1B와 같은 $pM_B$이고, Bubble은 ZB-H2와 비슷한 수준이라고 보고한다. ZB-H2와 비슷한 Bubble을 절반의 메모리로 얻는 셈이다.
 
 ZB-V가 이상적으로 Bubble을 제거하려면 Forward, Input Backward, Weight Backward 시간이 동일한 조건 등이 필요하다.
 
@@ -783,6 +993,12 @@ $$ \boxed{ M_{\text{persistent}}\approx\frac{16P}{dpt} } $$
 
 이는 특정 Mixed Precision 구성에 대한 근사식이다. 실제 Optimizer 및 Gradient Dtype에 따라 달라진다.
 
+이 식은 Parameter와 Gradient를 Step 내내 분할된 상태로 둘 수 있다고 가정한 하한이다. PP와 결합하면 Microbatch마다 Forward와 Backward가 반복되므로 이 가정을 지키기 어렵다(11.3절). 실제 PP 구성에서 많이 쓰는 방식은 FP32 Master Weight와 Adam State만 DP Group에 분할하는 ZeRO-1 계열이며, 이때는
+
+$$ M_{\text{persistent}}\approx\frac{P}{pt}\left(2+2+\frac{12}{d}\right) $$
+
+이다. ZeRO 단계별 메모리 식은 Chapter 6의 ZeRO 절에서 유도한다. 70B 모델을 TP=4, PP=4, DP=4로 나누면 GPU당 Model State는 DDP 65.2 GiB, ZeRO-1 28.5 GiB, FSDP Full Shard 16.3 GiB다.
+
 ### 8.2 Transformer Activation
 
 Transformer Block에서 저장할 수 있는 Tensor는 다음과 같다.
@@ -805,9 +1021,15 @@ $$ A_i\approx cB_\mu SHbL_i $$
 
 로 표현할 수 있다.
 
-- $c$: 저장되는 Activation의 유효 크기 계수
+- $c$: Layer 하나가 $[B_\mu,S,H]$ 크기 Tensor 몇 개 분량을 저장하는지 나타내는 계수
 - $b$: Dtype당 Bytes
 - $L_i$: 해당 Stage의 레이어 수
+
+$c$의 값은 Chapter 6의 Layer당 전체 Activation Memory 절에서 유도하는 식(Korthikanti et al., 2022)으로 정한다. GPT 구조(MLP 중간 차원 $4H$, Dropout 포함)와 16-bit Activation 기준으로, Layer 하나가 Microbatch 하나에 대해 저장하는 Activation은
+
+$$ A_{\text{layer}}\approx SB_\mu H\left(34+\frac{5aS}{H}\right)\ \text{bytes} $$
+
+이다. $a$는 Attention Head 수다. 두 번째 항은 Attention Score와 Softmax 관련 Tensor이고, FlashAttention이나 Selective Recomputation을 쓰면 저장하지 않는다. 그러면 $A_{\text{layer}}\approx34SB_\mu H$ bytes이므로 $cb\approx34$, $b=2$이면 $c\approx17$이다. TP와 SP를 함께 적용하면 이 값이 $1/t$로 줄어든다(Chapter 7). SwiGLU처럼 MLP 구조가 다르면 34도 달라진다.
 
 GPipe와 1F1B에 각각 적용하면,
 
@@ -816,6 +1038,28 @@ $$ M_{\text{GPipe},i}\approx mcB_\mu SHbL_i $$
 $$ M_{\text{1F1B},i} \approx\min(m,p-i)cB_\mu SHbL_i $$
 
 이다.
+
+**1F1B의 첫 Stage는 모델 전체 Layer의 Activation을 저장한다.** Stage를 균등하게 나눠 $L_i=L/p$이고 $m\ge p$라면 Stage 0의 Activation Memory는
+
+$$ \boxed{ M_{\text{1F1B},0}\approx p\cdot cB_\mu SHb\frac{L}{p}=cB_\mu SHbL } $$
+
+이다. Stage 0은 Microbatch $p$개의 Activation을 동시에 저장하고, Microbatch 하나당 저장하는 양은 Layer $L/p$개 분량이다. 둘을 곱하면 Microbatch 하나가 모델 전체 Layer를 통과할 때 생기는 Activation과 같아지고, 식에서 $p$가 사라진다. PP Degree를 늘리면 Stage당 Layer 수는 줄지만 Stage 0이 동시에 저장하는 Microbatch 수가 같은 비율로 늘어나므로, Stage 0의 Activation Memory는 줄지 않는다. 반면 마지막 Stage는 Microbatch 1개분만 저장하므로 $cB_\mu SHbL/p$로 $p$에 반비례한다.
+
+그래서 PP를 늘려도 첫 Stage의 Activation Memory 한도는 그대로 남는다. 첫 Stage의 Activation을 줄이려면 $B_\mu$를 줄이거나, TP와 SP로 $1/t$로 나누거나, Activation Checkpointing을 적용해야 한다. 6.2절의 Interleaved 1F1B를 쓰면 Stage 0의 값은 $\left(1+\frac{p-1}{pv}\right)cB_\mu SHbL$로 더 커진다.
+
+숫자로 확인해 보자. $H=8192$, $S=4096$, $B_\mu=1$, Layer 80개, PP=8, TP=8(SP 사용), FlashAttention 사용을 가정하면 Layer당 Activation은
+
+$$ A_{\text{layer}}\approx\frac{34\times4096\times8192}{8}\ \text{bytes}=136\text{ MiB} $$
+
+이다. Stage당 Layer는 10개다.
+
+| Stage                   | 저장 Microbatch 수 | Activation Memory                 |
+| ----------------------- | --------------- | --------------------------------- |
+| Stage 0 (1F1B)          | 8               | $8\times10\times136$ MiB ≈ 10.6 GiB |
+| Stage 7 (1F1B)          | 1               | $1\times10\times136$ MiB ≈ 1.33 GiB |
+| Stage 0 (Interleaved, VPP=2) | -          | $10.6\times(1+7/16)$ ≈ 15.3 GiB     |
+
+Stage 0의 10.6 GiB는 Layer 80개 × 136 MiB와 같은 값이다. PP를 16으로 늘려도 Stage 0은 Microbatch 16개 × Layer 5개를 저장하므로 여전히 10.6 GiB다.
 
 ### 8.3 Activation Checkpointing
 
@@ -1119,7 +1363,24 @@ Microbatch 1 Backward
 
 동일한 Parameter를 Microbatch마다 반복해서 All-Gather하는 것이다.
 
-해결 방향은 Unsharded Parameter를 여러 Microbatch에서 재사용하거나 Prefetch, Reshard 정책을 조정하는 것이다.
+DP 방식별로 PP와 결합했을 때 Step 하나에서 일어나는 DP Group 통신을 비교하면 다음과 같다. $m$은 Step당 Microbatch 수다.
+
+| DP 방식       | Parameter All-Gather          | Gradient 통신                      | PP와 결합할 때      |
+| ----------- | ----------------------------- | -------------------------------- | -------------- |
+| DDP         | 없음                            | All-Reduce 1회                     | 추가 통신 없음       |
+| ZeRO-1      | Optimizer Step 뒤 1회            | Reduce-Scatter 1회                 | 추가 통신 없음       |
+| ZeRO-2      | Optimizer Step 뒤 1회            | Microbatch마다 Reduce-Scatter, $m$회 | Gradient 통신 $m$배 |
+| ZeRO-3/FSDP | Microbatch마다 Forward·Backward, $2m$회 | Microbatch마다 Reduce-Scatter, $m$회 | 두 통신 모두 $m$배    |
+
+ZeRO-2는 Gradient를 분할해 저장하므로 Microbatch의 Backward가 끝날 때마다 Gradient를 Reduce-Scatter해야 한다. ZeRO-1은 전체 Gradient를 로컬에 누적한 뒤 Step 끝에 한 번만 통신한다. PP는 구조상 Step마다 Microbatch $m$개를 처리하므로 ZeRO-2와 ZeRO-3의 통신이 $m$배로 늘어난다.
+
+그래서 실제 프레임워크는 다음과 같이 대응한다.
+
+- DeepSpeed의 `PipelineEngine`은 ZeRO Stage 2 이상을 PP와 함께 쓸 수 없게 막는다. 초기화 코드에 "ZeRO-2 and ZeRO-3 are incompatible with pipeline parallelism"이라는 assert가 있다.
+- Megatron-LM에서 PP와 함께 쓰는 DP 방식은 보통 Distributed Optimizer(`--use-distributed-optimizer`)다. FP32 Master Weight와 Optimizer State만 DP Group에 분할하는 ZeRO-1 계열이다.
+- TorchTitan은 FSDP2와 PP를 함께 쓰면 기본값으로 `reshard_after_forward=False`를 적용한다. 코드는 Microbatch마다 반복되는 All-Gather가 비싸고 연산과 중첩되지 않는다는 이유를 든다. PyTorch `torch.distributed.pipelining`의 `PipelineStage`도 Microbatch Backward마다 FSDP의 Gradient 동기화와 Backward 뒤 Reshard를 끄고, Step 마지막에 Gradient를 한 번만 Reduce-Scatter한다.
+
+Unsharded Parameter를 Step 내내 유지하면 GPU당 $2P/(pt)$ bytes(BF16 Weight)가 추가로 필요하고, Gradient도 Step이 끝날 때까지 분할하지 않은 상태로 누적한다. 그러면 Step 동안의 Model State Memory는 ZeRO-1과 비슷해지고, Step 내내 분할된 상태로 남는 것은 Master Weight와 Optimizer State뿐이다. 70B, TP=4, PP=4 예시에서 $2P/(pt)$는 8.1 GiB다.
 
 Looped BFS와 같은 Breadth-first Pipeline Schedule도 같은 Stage의 준비된 Microbatch를 연속적으로 실행하여 Parameter 재사용 기회를 제공한다.
 
@@ -1132,7 +1393,7 @@ viewof mc_model = Inputs.radio(["7B", "13B", "32B", "70B", "405B"], {value: "70B
 viewof mc_tp = Inputs.range([1, 8], {value: 4, step: 1, label: "TP"})
 viewof mc_pp = Inputs.range([1, 16], {value: 4, step: 1, label: "PP"})
 viewof mc_dp = Inputs.range([1, 64], {value: 4, step: 1, label: "DP"})
-viewof mc_shard = Inputs.radio(["DDP", "FSDP Full Shard"], {value: "FSDP Full Shard", label: "Data Parallel 방식"})
+viewof mc_shard = Inputs.radio(["DDP", "ZeRO-1", "FSDP Full Shard"], {value: "ZeRO-1", label: "Data Parallel 방식"})
 viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 GiB", 80], ["141 GiB", 141]]), {value: 80, label: "GPU당 Memory Budget"})
 ```
 
@@ -1140,9 +1401,10 @@ viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 Gi
 {
   const P = parseFloat(mc_model) * 1e9;
   const gpus = mc_tp * mc_pp * mc_dp;
-  const shards = mc_tp * mc_pp * (mc_shard === "DDP" ? 1 : mc_dp);
-  const parts = [["Weight", 2], ["Gradient", 2], ["Master Weight", 4], ["Adam M", 4], ["Adam V", 4]]
-    .map(([name, bytes]) => ({gpu: "GPU당", name, gib: P * bytes / shards / 2 ** 30}));
+  const stateShards = mc_tp * mc_pp * (mc_shard === "DDP" ? 1 : mc_dp);
+  const paramShards = mc_tp * mc_pp * (mc_shard === "FSDP Full Shard" ? mc_dp : 1);
+  const parts = [["Weight", 2, paramShards], ["Gradient", 2, paramShards], ["Master Weight", 4, stateShards], ["Adam M", 4, stateShards], ["Adam V", 4, stateShards]]
+    .map(([name, bytes, shards]) => ({gpu: "GPU당", name, gib: P * bytes / shards / 2 ** 30}));
   const persistent = d3.sum(parts, (d) => d.gib);
   const remain = mc_budget - persistent;
   const names = parts.map((d) => d.name);
@@ -1169,7 +1431,7 @@ viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 Gi
 }
 ```
 
-16 Bytes/Parameter, 균등 Full Sharding 가정. Activation과 일시적인 All-Gather Memory는 제외했다.
+16 Bytes/Parameter, 균등 분할 가정. ZeRO-1은 Master Weight와 Adam State만 DP Group에 분할한다. FSDP Full Shard 값은 PP와 결합할 때 Step 동안 유지하는 Unsharded Parameter와 Gradient(11.3절)를 넣지 않은 하한이다. Activation과 일시적인 All-Gather Memory는 제외했다.
 
 실제 Peak Memory는 다음과 같이 계산해야 한다.
 
@@ -1614,7 +1876,7 @@ torchrun --standalone --nproc_per_node=4 \
 | `Schedule1F1B`                  | 1F1B          |
 | `ScheduleInterleaved1F1B`       | Interleaved   |
 | `ScheduleLoopedBFS`             | Breadth-first |
-| `ScheduleInterleavedZeroBubble` | ZB1P 계열       |
+| `ScheduleInterleavedZeroBubble` | ZB-1p 계열      |
 | `ScheduleZBVZeroBubble`         | ZB-V          |
 
 Virtual Stage를 사용하는 Schedule은 GPU마다 여러 `PipelineStage` 객체를 생성해 전달하는 구조다.
@@ -1979,6 +2241,132 @@ $A$는 Microbatch 하나의 Activation, $m$은 Microbatch 개수다. Naive PP는
 
 :::
 
+### Q2. Global Batch Size=1024, DP=16, Microbatch Size=2, PP=8일 때 Microbatch 개수와 이상적인 Bubble 비율은?
+
+- A. $m=32$, 약 17.9%
+- B. $m=64$, 약 9.9%
+- C. $m=32$, 약 21.9%
+- D. $m=16$, 약 30.4%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: A. $m=32$, 약 17.9%
+
+해설(2.2절, 3절): $m=B_{\text{global}}/(dB_\mu)=1024/(16\times2)=32$다. TP와 PP Degree는 Global Batch 계산에 곱하지 않는다. Bubble 비율은 $7/(32+7)\approx17.9\%$다. C의 21.9%는 분모를 $m$으로 둔 $7/32$이다.
+
+:::
+
+### Q3. PP=8, Microbatch=32인 1F1B에서 Stage 0과 Stage 7이 동시에 저장하는 최대 Microbatch 수는?
+
+- A. Stage 0: 32, Stage 7: 32
+- B. Stage 0: 8, Stage 7: 1
+- C. Stage 0: 1, Stage 7: 8
+- D. Stage 0: 8, Stage 7: 8
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. Stage 0: 8, Stage 7: 1
+
+해설(5.2절): Stage $i$의 최대 Outstanding Microbatch 수는 $\min(m,p-i)$다. Stage 0은 $\min(32,8)=8$, Stage 7은 $\min(32,1)=1$이다. A는 모든 Forward를 먼저 실행하는 GPipe의 값이다.
+
+:::
+
+### Q4. 일반적인 1F1B가 GPipe보다 개선하는 것은?
+
+- A. 이상적인 Bubble 비율
+- B. Stage별 최대 Activation Memory
+- C. Stage 경계 통신량
+- D. Microbatch당 FLOPs
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. Stage별 최대 Activation Memory
+
+해설(5.1절, 5.3절): 1F1B는 Backward를 일찍 실행해 Activation을 빨리 해제하므로 최대 Activation이 $O(mA)$에서 $O(\min(m,p)A)$로 줄어든다. 이상적인 Bubble 비율은 GPipe와 같은 $(p-1)/(m+p-1)$이다.
+
+:::
+
+### Q5. Interleaved 1F1B에서 Bubble 시간이 $(p-1)(t_f+t_b)/v$로 줄어드는 이유로 옳은 것은?
+
+- A. Microbatch 개수가 $v$배로 늘어나기 때문
+- B. 마지막 GPU가 첫 일을 받기까지 기다리는 구간이 크기 $t_f/v$인 Chunk $p-1$개로 줄어들기 때문
+- C. Stage 경계 통신량이 $1/v$로 줄어들기 때문
+- D. Backward를 Input Backward와 Weight Backward로 나누기 때문
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B
+
+해설(6.2절): 1F1B에서 GPU $p-1$은 $(p-1)t_f$를 기다리지만, Interleaved 1F1B에서는 앞에 있는 Chunk $p-1$개만 기다리므로 $(p-1)t_f/v$를 기다린다. Cooldown도 같은 이유로 $(p-1)t_b/v$가 된다. 통신량은 오히려 늘어나고(6.3절), D는 Zero Bubble의 방법이다.
+
+:::
+
+### Q6. PP=4, VPP=4인 Round-robin Interleaved PP의 Stage 경계 통신량은 VPP=1의 몇 배인가?
+
+- A. 4배
+- B. 5배
+- C. 2.33배
+- D. 16배
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. 5배
+
+해설(6.3절): 경계 수가 $p-1=3$개에서 $pv-1=15$개로 늘어나므로 통신량 배율은 $15/3=5$배다.
+
+:::
+
+### Q7. Zero Bubble에서 Stage $i$가 Backward를 계산한 뒤 이전 Stage $i-1$로 바로 보내야 하는 것은?
+
+- A. Weight Gradient $G_W=X^TG_Y$
+- B. Input Gradient $G_X=G_YW^T$
+- C. 두 Gradient 모두
+- D. 아무것도 보내지 않는다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. Input Gradient $G_X=G_YW^T$
+
+해설(7.2절): 이전 Stage의 Backward는 $G_X$에만 의존한다. $G_W$는 다른 Stage의 Backward와 의존성이 없으므로 나중에 GPU가 비어 있는 구간에서 계산할 수 있다.
+
+:::
+
+### Q8. $T_F=T_I=T_W$이고 PP=4일 때 ZB-H1의 Bubble 시간은 1F1B의 몇 배인가?
+
+- A. 1배
+- B. 1/2배
+- C. 1/3배
+- D. 0배
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: C. 1/3배
+
+해설(7.4절): 1F1B의 Bubble은 $(p-1)(T_F+T_I+T_W)=9T_F$, ZB-H1은 $(p-1)(T_F+T_I-T_W)=3T_F$다. ZB-H1은 최대 Activation이 1F1B와 같은 $pM_B$다. Bubble을 0으로 만드는 ZB-H2는 최대 Activation이 $(2p-1)M_B$로 약 2배다.
+
+:::
+
+### Q9. Layer 수 $L$이 고정된 모델을 1F1B로 학습한다. $m\ge p$이고 Stage를 균등하게 나눌 때, PP Degree를 8에서 16으로 늘리면 Stage 0의 Activation Memory는?
+
+- A. 절반이 된다
+- B. 거의 변하지 않는다
+- C. 2배가 된다
+- D. 1/16이 된다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. 거의 변하지 않는다
+
+해설(8.2절): Stage 0은 Microbatch $p$개를 저장하고 Microbatch 하나당 Layer $L/p$개 분량을 저장하므로 $M_{\text{1F1B},0}\approx p\cdot cB_\mu SHb(L/p)=cB_\mu SHbL$이다. $p$가 사라지므로 PP Degree를 늘려도 줄지 않는다. 절반으로 줄어드는 것은 Microbatch 1개분만 저장하는 마지막 Stage다.
+
+:::
+
+### Q10. DeepSpeed가 PP와 ZeRO-2·ZeRO-3의 결합을 막고, Megatron-LM이 PP와 함께 ZeRO-1 계열의 Distributed Optimizer를 주로 쓰는 이유는?
+
+- A. ZeRO-2·ZeRO-3는 P2P 통신과 같은 NCCL Communicator를 쓸 수 없기 때문
+- B. PP는 Step마다 Microbatch $m$개를 처리하므로 Gradient Reduce-Scatter나 Parameter All-Gather가 Microbatch마다 반복되기 때문
+- C. ZeRO-1이 ZeRO-3보다 GPU당 Model State Memory가 작기 때문
+- D. PP를 쓰면 Optimizer State가 이미 DP Group에 분할되기 때문
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B
+
+해설(11.3절): ZeRO-2는 Microbatch마다 Gradient를 Reduce-Scatter하고, ZeRO-3는 Microbatch마다 Forward와 Backward에서 Parameter를 All-Gather한다. ZeRO-1은 Gradient를 로컬에 누적한 뒤 Step 끝에 한 번만 통신한다. C는 반대이며, ZeRO-3의 Persistent Memory가 더 작다.
+
+:::
+
 ## 24. 실습 프로젝트 — Mini Pipeline Engine
 
 이번 챕터에서는 작은 분산 학습 Runtime을 직접 구현하는 것을 추천한다.
@@ -2129,9 +2517,13 @@ $$ G_X=G_YW^T,\quad G_W=X^TG_Y $$
 
 $$ N_{\text{GPU}}=dpt $$
 
-Persistent Model State Memory
+Persistent Model State Memory (FSDP Full Shard 하한, PP와 함께 많이 쓰는 ZeRO-1)
 
-$$ M\approx\frac{16P}{dpt} $$
+$$ M_{\text{FSDP}}\approx\frac{16P}{dpt},\quad M_{\text{ZeRO-1}}\approx\frac{P}{pt}\left(4+\frac{12}{d}\right) $$
+
+1F1B 첫 Stage의 Activation Memory ($m\ge p$, 균등 분할)
+
+$$ M_{\text{1F1B},0}\approx cB_\mu SHbL $$
 
 지금까지 배운 Parallelism을 하나의 관점으로 정리하면 다음과 같다.
 

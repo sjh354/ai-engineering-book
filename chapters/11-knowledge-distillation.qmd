@@ -1013,6 +1013,10 @@ $$ \nabla_\theta J = \mathbb E_{y\sim q_\theta} \left[ \left( \log\frac{q_\theta
 
 $$ \mathbb E_{q_\theta} [\nabla_\theta\log q_\theta(y|x)] =0 $$
 
+이 항등식은 확률의 합이 항상 1이라는 사실에서 나온다. 이를 Score function 항등식이라고 부른다.
+
+$$ \sum_y q_\theta(y|x)\nabla_\theta\log q_\theta(y|x) =\sum_y\nabla_\theta q_\theta(y|x) =\nabla_\theta\sum_y q_\theta(y|x) =\nabla_\theta1=0 $$
+
 그러므로:
 
 $$ \boxed{ \nabla_\theta J = \mathbb E_{y\sim q_\theta} \left[ \log\frac{q_\theta(y|x)}{p_T(y|x)} \nabla_\theta\log q_\theta(y|x) \right] } $$
@@ -1024,6 +1028,8 @@ $$ \boxed{ \nabla_\theta J = \mathbb E_{y\sim q_\theta} \left[ \log\frac{q_\thet
 Teacher 기반 Token reward를 다음과 같이 정의할 수 있다.
 
 $$ r_t= \log p_T(y_t|s_t) -\log q_\theta(y_t|s_t) $$
+
+일반적인 RL의 Reward는 환경이 주는 값이라 Policy 파라미터와 무관하다. 반면 $r_t$에는 $\log q_\theta$가 들어 있으므로 Reward 자체가 학습 대상 파라미터 $\theta$에 의존한다. 8.4절 Gradient에 처음 나타난 $+1$ 항이 바로 이 의존성을 미분한 결과이고, Score function 항등식 때문에 기댓값에서 사라진다.
 
 전체 Reward:
 
@@ -1068,6 +1074,50 @@ Teacher는 각 Token 또는 Prefix에서 학습 신호를 제공할 수 있다. 
 Teacher의 Token-level feedback은 마지막 정답에만 Reward를 부여하는 방식보다 조밀한 학습 신호를 제공할 수 있다.
 
 그러나 Teacher가 항상 정확한 Reward를 제공하는 것은 아니며, Teacher와 Student의 능력 및 생성 스타일 차이가 크면 학습이 불안정해질 수 있다.
+
+### 8.6 Sequence-level Gradient의 Token 분해
+
+8.4절의 Gradient를 Token 단위로 풀어 쓰면 Token-level On-policy KD가 무엇을 버리는지 정확히 보인다.
+
+8.5절의 정의를 쓰면 $\log\frac{q_\theta(y|x)}{p_T(y|x)}=-\sum_t r_t$이고, $\nabla_\theta\log q_\theta(y|x)=\sum_t\nabla_\theta\log q_\theta(y_t|s_t)$이다. 이를 8.4절 결과에 대입하면:
+
+$$ \nabla_\theta J =-\mathbb E_{y\sim q_\theta} \left[ \sum_t\nabla_\theta\log q_\theta(y_t|s_t) \sum_{t'}r_{t'} \right] $$
+
+$t'<t$인 항은 기댓값이 0이다. $r_{t'}$는 $y_{\le t'}$에만 의존하고 이 Token들은 모두 Prefix $s_t$ 안에 있으므로, $s_t$를 고정하고 $y_t$에 대한 기댓값을 먼저 취하면 8.4절의 Score function 항등식에 의해 $\mathbb E_{y_t\sim q_\theta(\cdot|s_t)}[\nabla_\theta\log q_\theta(y_t|s_t)]=0$이 곱해진다. 따라서 위치 $t$의 Gradient에는 그 위치 이후의 Reward 합만 남는다.
+
+$$ \nabla_\theta J =-\mathbb E_{y\sim q_\theta} \left[ \sum_t\nabla_\theta\log q_\theta(y_t|s_t)\,G_t \right], \qquad G_t=\sum_{t'\ge t}r_{t'} $$
+
+$G_t$는 RL에서 Reward-to-go라고 부르는 값이다. 이를 현재 Token 항 $r_t$와 미래 항 $G_{t+1}$로 나눈다.
+
+현재 Token 항은 $s_t$를 고정하고 $y_t$에 대해 기댓값을 취하면 다음과 같다.
+
+$$ -\mathbb E_{y_t\sim q_\theta(\cdot|s_t)} \left[ r_t\nabla_\theta\log q_\theta(y_t|s_t) \right] =\sum_v q_\theta(v|s_t)\log\frac{q_\theta(v|s_t)}{p_T(v|s_t)}\nabla_\theta\log q_\theta(v|s_t) $$
+
+한편 Prefix $s_t$를 고정한 Token-level Reverse KL을 직접 미분하면:
+
+$$ \nabla_\theta D_{KL}(q_\theta(\cdot|s_t)\|p_T(\cdot|s_t)) =\sum_v\nabla_\theta q_\theta(v|s_t)\log\frac{q_\theta(v|s_t)}{p_T(v|s_t)} +\sum_v q_\theta(v|s_t)\nabla_\theta\log q_\theta(v|s_t) $$
+
+두 번째 합은 Score function 항등식에 의해 0이고, 첫 번째 합은 $\nabla q=q\nabla\log q$를 쓰면 위 식과 같다. 따라서 현재 Token 항은 Prefix를 고정한 Token-level Reverse KL의 Gradient이고, 전체 Gradient는 다음 두 항으로 나뉜다.
+
+$$ \boxed{ \nabla_\theta J =\underbrace{\mathbb E_{y\sim q_\theta}\left[\sum_t\nabla_\theta D_{KL}\big(q_\theta(\cdot|s_t)\|p_T(\cdot|s_t)\big)\Big|_{s_t\text{ 고정}}\right]}_{\text{Token-level On-policy KD}} \;\underbrace{-\;\mathbb E_{y\sim q_\theta}\left[\sum_t\nabla_\theta\log q_\theta(y_t|s_t)\,G_{t+1}\right]}_{\text{미래 Token의 Reward-to-go 항}} } $$
+
+GKD의 Online 항(8.3절)과 12.6절 코드는 Student가 생성한 Prefix를 상수로 두고 첫 번째 항만 계산한다. 두 번째 항은 "지금 이 Token을 고르면 이후 Token들에서 Teacher와 얼마나 멀어지는가"를 반영하는데, Token-level 방법은 이 항을 버린다. RL 용어로는 Discount factor $\gamma=0$으로 두고 바로 다음 Token만 최적화하는 것과 같다.
+
+**작은 예시.** 두 Token으로 이루어진 Sequence를 생각한다. 첫 Token은 A 또는 B이고 Teacher는 둘에 각각 0.5를 준다. A 다음에는 Teacher의 두 번째 Token 분포가 $(0.9, 0.1)$이고 B 다음에는 $(0.5, 0.5)$이다. Student는 첫 Token 확률 $q(A)$만 조절할 수 있고, 두 번째 Token에서는 항상 $(0.5, 0.5)$만 낼 수 있다고 가정한다.
+
+- A 다음의 두 번째 Token KL은 $0.5\log\frac{0.5}{0.9}+0.5\log\frac{0.5}{0.1}=\log\frac53\approx0.511$이고, B 다음은 0이다.
+- Token-level KD는 첫 위치의 $D_{KL}(q_1\|p_1)$만 보므로 $q(A)=0.5$에서 Gradient가 0이고 그 자리에 머문다.
+- Sequence-level Reverse KL은 $J=D_{KL}(q_1\|p_1)+q(A)\log\frac53$이고, 최솟값은 $q(A)\propto0.5e^{-\log(5/3)}$, 즉 $q(A)=0.6/1.6=0.375$에서 나온다. 이때 $J\approx0.223$이고, $q(A)=0.5$에서는 $J\approx0.255$다.
+
+Sequence-level 목적 함수는 Student가 뒤에서 따라갈 수 없는 Prefix(A)를 처음부터 덜 고르도록 만든다. Token-level KD에는 이 신호가 없다. 위 값은 PyTorch Autograd로 $J$를 직접 최소화해 확인한 것이다.
+
+그런데도 실무에서는 Token-level 방법을 많이 쓴다. 미래 항은 단일 Rollout으로 추정하므로 분산이 크고, 첫 번째 항은 각 위치에서 Vocabulary 전체에 대해 정확히 계산할 수 있기 때문이다. Thinking Machines의 [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/)(2025) 글도 Token별 Reverse KL에 Discount factor 0을 쓰고, 0보다 큰 Discount factor가 실제 성능을 개선하지 않았다고 보고했다.
+
+[MiniLLM](https://arxiv.org/abs/2306.08543)은 미래 항을 유지하면서 분산을 줄이려고 세 가지 장치를 쓴다.
+
+- Single-step decomposition: 위 식처럼 Gradient를 현재 Token 항과 미래 항으로 나누고, 현재 Token 항은 Sampling 대신 Vocabulary 전체에 대한 합으로 정확히 계산한다.
+- Teacher-mixed sampling: Rollout을 $\alpha p_T+(1-\alpha)q_\theta$에서 Sampling하고(논문 실험값 $\alpha=0.2$) Importance weight로 보정한다. 품질이 낮은 Rollout과 Reward hacking을 줄인다.
+- Length normalization: 미래 항 $G_{t+1}$을 남은 Token 수로 나눈다. 정규화하지 않으면 $r_t$가 대체로 음수여서 긴 응답의 $G_{t+1}$이 작아지고, Student가 짧은 응답 쪽으로 치우친다.
 
 ## Part 9. Reasoning Distillation
 
@@ -1163,6 +1213,8 @@ Reasoning Distillation에서 Verifier의 품질이 매우 중요한 이유다.
 $$ \text{Distillation}\neq\text{Weight Pruning} $$
 
 Architecture 자체가 서로 달라도 Sequence-level Distillation은 가능하다.
+
+다만 둘은 다른 기법일 뿐 함께 쓰지 못하는 것은 아니다. 큰 모델을 Pruning해 Student의 초기 Weight를 만들고 Distillation으로 성능을 회복하는 조합도 흔하며, Part 16에서 Llama 3.2와 Minitron 사례로 다룬다.
 
 ## Part 10. Self-Distillation
 
@@ -1475,7 +1527,7 @@ $$ \mathcal L_{\text{consistency}} =d\left( f_\theta(x_t,t), f_{\bar\theta}(\hat
 
 여기서 $\hat x_s$는 Teacher solver 등으로 계산한 인접 Trajectory point이며, $\bar\theta$는 Target network를 나타낸다.
 
-### 11.6 Distribution Matching Distillation
+### 11.6 Distribution Matching과 Adversarial Distillation
 
 다른 접근 방식은 Teacher와 Student가 동일한 Trajectory를 따르는지보다 최종 생성 이미지의 분포가 일치하는지를 중점적으로 학습한다.
 
@@ -1483,13 +1535,64 @@ $$ p_{\text{student}}(x) \approx p_{\text{teacher}}(x) $$
 
 이러한 계열의 대표적인 연구가 [DMD(One-step Diffusion with Distribution Matching Distillation)](https://arxiv.org/abs/2311.18828)다.
 
-| 방법                       | 주요 학습 대상           |
-| ------------------------ | ------------------ |
-| Progressive Distillation | 여러 Solver step의 결과 |
-| Consistency Distillation | Trajectory 사이의 일관성 |
-| Distribution Matching    | 최종 생성 분포           |
-| Guidance Distillation    | Guided prediction  |
-| Adversarial Distillation | 생성 이미지 품질 및 분포     |
+**DMD의 목적 함수.** Noise $z$를 한 번에 이미지 $x=G_\theta(z)$로 바꾸는 Generator $G_\theta$를 Student로 둔다. Generator는 Teacher Denoiser의 Weight로 초기화한다. Generator가 만드는 분포를 $p_{\text{fake}}$, Teacher가 표현하는 분포를 $p_{\text{real}}$이라고 하면 DMD는 다음을 최소화한다.
+
+$$ D_{KL}(p_{\text{fake}}\|p_{\text{real}}) =\mathbb E_{z} \left[ \log p_{\text{fake}}(G_\theta(z))-\log p_{\text{real}}(G_\theta(z)) \right] $$
+
+Student 분포가 앞에 오므로 Part 4의 Reverse KL이다. $\theta$로 미분하면 $p_{\text{fake}}$ 자체가 $\theta$에 의존하는 항은 8.4절과 같은 Score function 항등식으로 기댓값이 0이 되고, $x=G_\theta(z)$를 통한 항만 남는다.
+
+$$ \nabla_\theta D_{KL} =\mathbb E_z \left[ \big(s_{\text{fake}}(x)-s_{\text{real}}(x)\big) \frac{\partial G_\theta(z)}{\partial\theta} \right], \qquad s(x)=\nabla_x\log p(x) $$
+
+$s(x)$는 Score, 즉 Log density의 $x$에 대한 Gradient다. Gradient descent는 생성 이미지 $x$를 $s_{\text{real}}-s_{\text{fake}}$ 방향, 즉 Teacher 분포의 밀도는 높아지고 현재 Student 분포의 밀도는 낮아지는 방향으로 움직인다.
+
+Score는 Noise가 없는 이미지 분포에서는 직접 구하기 어렵다. DMD는 11.2절처럼 $x_t=\alpha_tx+\sigma_t\epsilon$으로 Noise를 더한 뒤 여러 $t$에서 Score를 계산하고, Denoiser가 예측한 깨끗한 이미지 $\mu(x_t,t)$로부터 Score를 얻는다.
+
+$$ s(x_t,t)=-\frac{x_t-\alpha_t\mu(x_t,t)}{\sigma_t^2} $$
+
+- Real score: 고정한 Teacher Denoiser $\mu_{\text{real}}$로 계산한다.
+- Fake score: Teacher로 초기화한 별도의 Diffusion 모델 $\mu_{\text{fake}}$를 Generator 출력에 대해 일반 Denoising loss로 계속 학습시켜 계산한다. Generator가 바뀌면 $p_{\text{fake}}$도 바뀌므로 Fake score 모델도 함께 따라가야 한다.
+
+두 식을 빼면 $s_{\text{fake}}-s_{\text{real}}=\frac{\alpha_t}{\sigma_t^2}(\mu_{\text{fake}}-\mu_{\text{real}})$이다. 따라서 Generator 업데이트는 "Teacher가 Denoise한 결과"와 "Student 분포를 학습한 모델이 Denoise한 결과"의 차이로 계산된다.
+
+$$ \boxed{ \nabla_\theta D_{KL} \approx\mathbb E_{z,t,x_t} \left[ w_t\alpha_t \big(s_{\text{fake}}(x_t,t)-s_{\text{real}}(x_t,t)\big) \frac{\partial G_\theta(z)}{\partial\theta} \right] } $$
+
+$w_t$는 Noise level마다 Gradient 크기를 맞추는 가중치다. 두 Score 모델로는 Backpropagation하지 않고 차이 값을 상수로 취급해 $\partial G/\partial\theta$에만 곱한다.
+
+Reverse KL만 쓰면 4.2절의 Mode seeking 때문에 Generator가 일부 Mode로 몰릴 수 있다. DMD는 이를 막으려고 Regression loss를 더한다. Teacher의 ODE Solver로 Noise $z$와 이미지 $y$의 쌍을 미리 만들어 두고, $G_\theta(z)$가 $y$와 가깝도록 LPIPS로 학습한다(기본 가중치 0.25). 논문은 ImageNet 64×64에서 한 번의 Forward로 FID 2.62를 보고했고, 이는 512번의 Forward를 쓰는 EDM Teacher의 2.32에 근접한 값이다.
+
+[DMD2](https://arxiv.org/abs/2405.14867)는 다음을 바꿨다.
+
+- Regression loss와 그 데이터셋 생성 비용을 없앴다.
+- 그 대신 생긴 불안정성은 Fake score 모델이 Generator 분포를 제대로 따라가지 못해서라고 보고, Generator 1회 업데이트마다 Fake score 모델을 5회 업데이트한다(Two time-scale update rule).
+- Fake score 모델의 Bottleneck에 분류 Branch를 붙여 실제 이미지와 생성 이미지를 구분하는 GAN loss를 더했다. 실제 데이터로부터 학습 신호를 받으므로 Teacher Score의 오차를 일부 보정할 수 있고, ImageNet 64×64 One-step FID 1.28로 Teacher보다 좋은 값을 보고했다.
+- 학습 중에도 Generator 자신이 몇 Step을 실행해 만든 중간 이미지를 입력으로 쓰는 Backward simulation으로 Multi-step Sampling을 지원한다. SDXL에서는 4-step Generator를 만들었다.
+
+**Adversarial Distillation.** 1\~4 Step에서는 Teacher 출력과의 L2 회귀만으로 학습하면 여러 가능한 결과의 평균에 가까운 흐린 이미지가 나오기 쉽다. Adversarial Distillation은 Discriminator가 "실제 이미지처럼 보이는가"를 판정하게 해서 이 문제를 줄인다.
+
+[ADD(Adversarial Diffusion Distillation)](https://arxiv.org/abs/2311.17042)는 Stability AI의 SDXL Turbo에 쓰인 방법이다.
+
+- Student는 Teacher(SDXL)의 Weight로 초기화하고, Noise를 더한 실제 이미지를 4개의 정해진 Timestep 중 하나에서 받아 한 번에 깨끗한 이미지를 예측한다.
+- Adversarial loss: 고정한 DINOv2 ViT의 Feature 위에 작은 학습 가능 Discriminator head를 여러 Layer에 붙이고 Hinge loss로 학습한다. Text embedding과 Image embedding으로 Discriminator를 조건화한다. Pixel 공간에서 판정하므로 Latent를 VAE로 Decode해야 한다.
+- Distillation loss: Student 출력에 다시 Noise를 더해 고정한 Teacher가 Denoise하게 하고, 그 결과를 Target으로 L2 거리를 줄인다. Target에는 Gradient를 흘리지 않는다.
+- 전체 Loss는 $\mathcal L_{\text{adv}}+\lambda\mathcal L_{\text{distill}}$이고 논문 설정은 $\lambda=2.5$다. 논문의 사용자 평가에서 1-step 결과가 4-step LCM-XL보다, 4-step 결과가 50-step SDXL보다 선호되었다.
+
+[LADD(Latent Adversarial Diffusion Distillation)](https://arxiv.org/abs/2403.12015)는 ADD를 Latent 공간으로 옮겼다.
+
+- Discriminator의 Feature를 DINOv2 대신 Teacher Diffusion 모델 자신에서 얻는다. Noise를 더한 Latent를 Teacher에 넣고 각 Attention block 뒤의 Token sequence에 독립적인 Discriminator head를 붙인다. Pixel로 Decode할 필요가 없어 고해상도 학습이 쉬워진다.
+- 실제 이미지 대신 Teacher가 고정 CFG 값으로 생성한 Synthetic data로 학습하며, 이 경우 Distillation loss 없이 Adversarial loss만으로 충분하다고 보고했다.
+- 8B MMDiT인 SD3를 4-step의 SD3-Turbo로 Distill했다. Black Forest Labs의 [FLUX.1 \[schnell\]](https://huggingface.co/black-forest-labs/FLUX.1-schnell)도 공식 모델 카드에서 LADD로 학습했고 1\~4 Step으로 생성한다고 밝혔다.
+
+DMD 계열과 Adversarial 계열 모두 Student가 Teacher의 Trajectory를 한 점씩 따라가게 하지 않고 최종 생성 분포를 맞춘다. DMD는 두 Score의 차이로 Reverse KL Gradient를 직접 계산하고, Adversarial 방법은 Discriminator로 분포 차이를 간접적으로 추정한다. DMD2는 두 방식을 함께 쓴다.
+
+11.3\~11.7절의 방법을 학습 대상으로 비교하면 다음과 같다.
+
+| 방법                       | 주요 학습 대상           | 대표 사례 |
+| ------------------------ | ------------------ | ------ |
+| Progressive Distillation | 여러 Solver step의 결과 | Progressive Distillation |
+| Consistency Distillation | Trajectory 사이의 일관성 | Consistency Models, LCM(18.3절) |
+| Distribution Matching    | 최종 생성 분포 (Reverse KL) | DMD, DMD2 |
+| Guidance Distillation    | Guided prediction  | Guided Diffusion Distillation |
+| Adversarial Distillation | Discriminator가 판정하는 생성 분포 | SDXL Turbo(ADD), SD3-Turbo·FLUX.1 \[schnell\] (LADD) |
 
 이 방법들은 서로 배타적이지 않으며 실제 학습 레시피에서는 여러 목적 함수를 결합할 수 있다.
 
@@ -1869,7 +1972,18 @@ def on_policy_step(
 
 이 구현은 Student가 생성한 Sequence에서 Token-level Reverse KL을 계산한다.
 
-Sampling 과정을 미분하지 않기 때문에 Part 8에서 유도한 정확한 Sequence-level Reverse KL Policy Gradient와는 다르다.
+Sampling 과정을 미분하지 않기 때문에 Part 8에서 유도한 정확한 Sequence-level Reverse KL Policy Gradient와는 다르다. 8.6절의 분해에서 첫 번째 항(Token-level 항)만 계산하고 미래 Token의 Reward-to-go 항은 버린다. 또한 `.mean()`은 위치별 KL을 Token 수로 나누므로 8.6절의 합 $\sum_t$와는 상수배만큼 차이가 난다.
+
+위치별 Reverse KL을 추정하는 방법은 두 가지다. 위 코드는 각 위치에서 Vocabulary 전체에 대한 합 $\sum_v q_\theta(v|s_t)\log\frac{q_\theta(v|s_t)}{p_T(v|s_t)}$를 계산한다. 다른 방법은 Student가 실제로 Sampling한 Token $y_t$ 하나의 Log ratio $\log q_\theta(y_t|s_t)-\log p_T(y_t|s_t)=-r_t$만 쓰는 것이다. $y_t\sim q_\theta(\cdot|s_t)$이므로 $\mathbb E[-r_t]$가 곧 전체 Vocabulary KL이고, 전자는 후자의 위치별 기댓값을 정확히 계산한 것이다. 후자는 $-r_t$를 Reward로 두고 REINFORCE 형태로 학습한다.
+
+| 항목 | 전체 Vocabulary KL | 샘플 Token Log ratio |
+| --- | --- | --- |
+| Teacher가 보내야 하는 값 | 위치마다 $V$개 Logit | 위치마다 $\log p_T(y_t\mid s_t)$ 1개 |
+| Gradient 계산 | KL을 직접 미분 | $-r_t$를 Reward로 쓰는 Policy Gradient |
+| 분산 | 위치 안에서는 Sampling 분산 없음 | 위치마다 Token 1개로 추정하므로 큼 |
+| 10,000 tok/s 전송량 | BF16, $V=128{,}256$에서 약 20.52 Gbps | FP32 값 1개에서 약 0.32 Mbps |
+
+전송량은 14.6절의 식 $BW=R_{\text{tokens}}Vb$에서 $V$ 자리에 1을 넣은 값이며 프로토콜 오버헤드는 제외했다. 샘플 Token 방식은 Teacher Pool이 Logit 대신 Token당 숫자 하나만 돌려주면 되므로 14.6절의 Pool 간 대역폭 문제가 사실상 사라진다. 대신 같은 학습 신호를 얻으려면 더 많은 Rollout이 필요하다. Thinking Machines의 On-Policy Distillation 글(8.6절)은 이 샘플 Token 방식을 썼다.
 
 Production에서는 Batch rollout, EOS 및 Padding masking, Rollout engine의 Weight synchronization 등을 추가해야 한다.
 
@@ -2510,7 +2624,7 @@ Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가�
 | Speculative Decoding   | Target 동일      | 독립적              | Target 호출 감소 가능  | 선택적 |
 | Kernel Fusion          | 동일             | 동일               | Kernel launch 감소 | 불필요 |
 
-### 모델 추론 비용을 줄이는 서로 다른 축
+### 16.1 모델 추론 비용을 줄이는 서로 다른 축
 
 ```{ojs}
 {
@@ -2554,6 +2668,55 @@ Serving optimization
 서로 다른 병목을 해결하므로 여러 기법을 결합할 수 있다.
 
 다만 각 단계에서 발생하는 품질 저하와 성능 개선이 독립적이지는 않다.
+
+### 16.2 Pruning과 Distillation의 결합
+
+9.5절의 DeepSeek-R1 Distilled 모델은 별도의 작은 모델에서 출발했다. 이와 달리 Teacher를 Pruning해 Student의 초기 Weight를 만들고, 잘려 나가며 떨어진 성능을 Distillation으로 회복하는 방법이 있다. Student가 무작위 초기화가 아니라 Teacher의 표현 일부를 이미 가진 상태에서 출발하므로 처음부터 학습할 때보다 훨씬 적은 Token으로 비슷한 품질에 도달할 수 있다.
+
+NVIDIA의 [Minitron](https://arxiv.org/abs/2407.14679)(2024)은 이 레시피를 체계적으로 정리했다.
+
+- 사전학습된 Nemotron-4 15B에서 Depth(Layer 수), Width(Attention head, MLP 차원 등)를 Pruning해 8B와 4B 모델을 만든다.
+- 잘라낸 모델을 원래 15B 모델의 Logit으로 Distillation하며 재학습한다. Minitron 8B의 재학습에는 94B Token을 썼고, 이는 원래 학습 데이터의 3% 미만이다.
+- 논문은 모델 하나당 처음부터 학습할 때보다 최대 40배 적은 학습 Token이 필요하고, 15B·8B·4B 모델 Family 전체의 학습 연산 비용이 1.8배 줄었다고 보고했다.
+
+후속 작업인 [Llama-3.1-Minitron 4B](https://arxiv.org/abs/2408.11796)는 같은 방식으로 Llama 3.1 8B를 4B로 줄였고, 재학습 Loss로 Teacher와 Student Logit 사이의 Forward KL만 썼다.
+
+Meta의 [Llama 3.2](https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/) 1B·3B도 같은 계열이다. Llama 3.1 8B에서 한 번에(Single-shot) Structured Pruning을 하고, Pretraining 단계에서 Llama 3.1 8B와 70B의 Logit을 Token-level target으로 넣어 성능을 회복했다.
+
+### 16.3 Pretraining 규모의 Logit Distillation
+
+2024년 이후 공개된 작은 LLM 중 상당수는 Logit Distillation을 Fine-tuning이 아니라 Pretraining 전체에 쓴다. One-hot Next-token 대신 Teacher의 분포(1.3절의 Dark Knowledge)를 Token마다 받으면 같은 Token 수에서 더 많은 정보를 얻는다는 것이 공통된 동기다.
+
+| 모델 | Student 초기화 | Teacher 신호 | 학습 Token |
+| --- | --- | --- | --- |
+| [Gemma 2](https://arxiv.org/abs/2408.00118) 2B·9B | 새로 학습 | 더 큰 LLM의 Next-token 분포. Next-token prediction 대신 KD로 학습 | 2B: 2T, 9B: 8T |
+| [Gemma 3](https://arxiv.org/abs/2503.19786) 1B·4B·12B·27B | 새로 학습 | Teacher 확률로 가중해 Token당 256개 Logit을 Sampling하고, 그 안에서 재정규화한 분포 | 1B: 2T, 4B: 4T, 12B: 12T, 27B: 14T |
+| Llama 3.2 1B·3B | Llama 3.1 8B를 Pruning | Llama 3.1 8B·70B의 Logit | 최대 9T |
+| Minitron 8B·4B | Nemotron-4 15B를 Pruning | Nemotron-4 15B의 Logit | 8B: 94B |
+
+수치는 각 기술 보고서와 공식 모델 카드에 공개된 값이다. Gemma 2 보고서는 Teacher를 "더 큰 언어 모델"이라고만 쓰고 이름을 밝히지 않았으며, 27B는 Distillation 없이 13T Token으로 처음부터 학습했다. 같은 보고서는 2B·9B를 Compute-optimal Token 수의 50배가 넘는 양으로 학습했고, Distillation을 학습 시간 단축보다 "사용 가능한 Token 수를 넘어서 학습하는 효과를 흉내 내기" 위해 썼다고 설명한다.
+
+Gemma 3의 방식은 14.3절의 Top-K 저장과 비교할 만하다. 상위 K개를 고정으로 자르지 않고 Teacher 확률에 비례해 256개를 Sampling하므로 Tail의 Token도 확률에 비례해 학습 신호에 들어온다. 저장·전송량은 Top-K와 같은 수준으로 유지된다. Sampling되지 않은 Token은 Target 확률을 0으로 두고 나머지를 재정규화한다.
+
+Post-training 단계에서도 같은 흐름이 있다. [Qwen3](https://arxiv.org/abs/2505.09388)는 0.6B\~14B Dense 모델과 30B-A3B MoE 모델을 Strong-to-Weak Distillation으로 학습했다. 먼저 Teacher 응답으로 Off-policy Distillation을 하고, 이어서 Student가 생성한 응답에 대해 Qwen3-32B 또는 Qwen3-235B-A22B의 Logit과 KL을 줄이는 On-policy Distillation(Part 8)을 한다. 보고서에 따르면 같은 Off-policy Checkpoint에서 출발한 Qwen3-8B에서 On-policy Distillation은 1,800 GPU-hour를 써서 AIME'24 Pass@1 74.4를 얻었고, RL은 17,920 GPU-hour를 써서 67.6을 얻었다. 약 1/10의 비용으로 더 높은 점수를 낸 것이다.
+
+### 16.4 Teacher는 클수록 좋은가: Capacity Gap과 Distillation Scaling Law
+
+직관적으로는 Teacher가 강할수록 Student도 좋아질 것 같다. 그러나 여러 연구가 반대 현상을 보고했다.
+
+- [Cho & Hariharan (2019)](https://arxiv.org/abs/1910.01348)은 더 크고 정확한 Teacher가 반드시 더 좋은 Teacher는 아니라는 결과를 보였다. 작은 Student가 큰 Teacher의 분포를 따라갈 용량이 부족하기 때문이며, Teacher 학습을 일찍 멈춘(Early-stopped) Checkpoint를 쓰면 이 문제가 줄었다.
+- [Mirzadeh et al. (2020)](https://arxiv.org/abs/1902.03393)은 같은 Student를 더 큰 Teacher로 Distill하면 성능이 오히려 떨어지는 경우를 보이고, Teacher와 Student 사이에 중간 크기의 Teacher Assistant를 두어 두 단계로 Distill하는 TAKD를 제안했다.
+
+이 현상을 Capacity gap이라고 부른다. 4.2절의 그림처럼 Student의 표현 능력이 Teacher 분포를 담기에 부족하면 KL을 최소화한 해도 Teacher와 멀리 떨어진 타협점에 머문다. 이 경우 Student가 따라갈 수 있는 더 약한 Teacher의 분포가 오히려 더 좋은 학습 신호가 될 수 있다.
+
+Apple의 [Distillation Scaling Laws](https://arxiv.org/abs/2502.08606)(Busbridge et al., 2025)는 이 관계를 LLM Pretraining 규모에서 Scaling law로 정리했다.
+
+- Student의 Cross-entropy는 Student 크기, Distillation Token 수, Teacher로 예측할 수 있다. Teacher의 크기와 학습 Token 수는 Teacher의 Cross-entropy를 통해서만 Student에 영향을 준다.
+- Teacher Cross-entropy의 영향은 Broken power law를 따른다. Teacher가 좋아질수록 Student도 좋아지다가 어느 지점부터는 오히려 나빠지며, 논문은 이것을 Capacity gap으로 설명한다. 이 Gap은 단순한 크기 비율이 아니라 학습 능력의 차이에서 생긴다.
+- Distillation이 Supervised 학습보다 나은 것은 Student의 연산량이나 Token 수가 Student 크기에 따라 정해지는 임계값보다 작을 때다. 충분한 데이터와 연산이 있으면 Distillation이 Supervised 학습보다 낮은 Cross-entropy에 도달하지 못한다.
+- 그 영역에서도 Teacher가 이미 있거나 Teacher를 여러 Student에 재사용할 때 Distillation이 유리하다. Student 하나를 위해 Teacher까지 새로 학습해야 한다면 대체로 Supervised 학습이 낫다.
+
+13.1절의 연산량 식을 함께 쓰면 Teacher 선택 기준을 세울 수 있다. Teacher Forward 비용 $2P_TN$은 Teacher를 이미 가지고 있어도 Student 학습 Token마다 든다(14.1절의 Offline cache를 쓰면 저장 비용으로 바뀐다). 따라서 Teacher는 "가장 큰 모델"이 아니라 Student가 따라갈 수 있는 범위 안에서 Cross-entropy가 충분히 낮은 모델을 고르고, 크기 차이가 크면 중간 크기 모델이나 Pruning으로 만든 초기 Weight(16.2절)를 함께 검토한다.
 
 ## Part 17. 실무 Distillation 전략 선택
 
@@ -2681,6 +2844,8 @@ Furlanello et al. · 2018
 | [GKD (2023)](https://arxiv.org/abs/2306.13649)                     | On-policy KD, Divergence 선택           |
 | [DistiLLM (2024)](https://arxiv.org/abs/2402.03898)                | Skew KL 및 효율적인 KD                     |
 | [DeepSeek-R1 (2025)](https://arxiv.org/abs/2501.12948)             | Reasoning 데이터 기반 Distillation         |
+| [Minitron (2024)](https://arxiv.org/abs/2407.14679)                | Pruning 후 Distillation으로 재학습           |
+| [Distillation Scaling Laws (2025)](https://arxiv.org/abs/2502.08606) | Teacher·Student 연산 배분과 Capacity gap      |
 
 특히 MiniLLM과 GKD는 이번 장에서 공부한 Reverse KL과 Student-generated rollout을 실제 LLM 학습에 어떻게 적용하는지 이해하는 데 중요하다.
 
@@ -2695,6 +2860,8 @@ Furlanello et al. · 2018
 | [Rectified Flow (2022)](https://arxiv.org/abs/2209.03003)                | Flow trajectory와 빠른 Sampling |
 | [DMD (2023)](https://arxiv.org/abs/2311.18828)                           | Distribution matching        |
 | [DMD2 (2024)](https://arxiv.org/abs/2405.14867)                          | Distribution matching 학습 개선  |
+| [ADD (2023)](https://arxiv.org/abs/2311.17042)                           | Adversarial loss와 Score distillation 결합, SDXL Turbo |
+| [LADD (2024)](https://arxiv.org/abs/2403.12015)                          | Teacher Feature 기반 Latent Discriminator, SD3-Turbo |
 
 ### 18.4 소스코드 분석용 Repository
 
@@ -2709,7 +2876,7 @@ Furlanello et al. · 2018
 
 **Chapter 11 Quiz**
 
-### Q1. Dark Knowledge는 무엇인가?
+**Q1. Dark Knowledge는 무엇인가?**
 
 - Teacher의 숨겨진 Weight
 - 정답 이외 클래스의 확률에 담긴 정보
@@ -2720,6 +2887,132 @@ Furlanello et al. · 2018
 정답: 정답 이외 클래스의 확률에 담긴 정보
 
 해설(1.2절): Soft label에서 정답이 아닌 클래스의 확률에도 클래스 사이의 관계 같은 정보가 담겨 있고, 이를 Dark Knowledge라고 부른다.
+
+:::
+
+**Q2. Temperature $\tau=4$로 Logit Distillation을 할 때 KD Loss에 $\tau^2$를 곱하지 않으면, 높은 Temperature 근사에서 KD 항의 Gradient 크기는 대략 어떻게 되는가?**
+
+- 변하지 않는다
+- 약 1/4로 작아진다
+- 약 1/16로 작아진다
+- 약 16배 커진다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 1/16로 작아진다
+
+해설(5.4절): 높은 Temperature에서 $\partial\mathcal L/\partial z_i\approx[(z_i-\bar z)-(u_i-\bar u)]/(V\tau^2)$이므로 Gradient가 $1/\tau^2=1/16$배로 줄어든다. Loss에 $\tau^2$를 곱해 이 감소를 보정한다.
+
+:::
+
+**Q3. PyTorch에서 `F.kl_div(log_q, p)`(첫 인자는 Student Log probability, 두 번째 인자는 Teacher probability)가 계산하는 값은?**
+
+- $D_{KL}(q\|p)$, Reverse KL
+- $D_{KL}(p\|q)$, Forward KL
+- $D_{JS}(p,q)$
+- Cross entropy $H(q,p)$
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: $D_{KL}(p\|q)$, Forward KL
+
+해설(12.1절): `F.kl_div`는 인자 순서와 달리 두 번째 인자(Target) 분포를 기준으로 한 $D_{KL}(p\|q)$를 계산한다. Reverse KL이 필요하면 12.2절처럼 직접 구현한다.
+
+:::
+
+**Q4. Teacher가 1%를 주는 Token에 Student가 30%를 준다. 이 Token 하나의 항만 보면 어느 KL이 더 크게 벌점을 주는가?**
+
+- Forward KL $D_{KL}(p\|q_\theta)$
+- Reverse KL $D_{KL}(q_\theta\|p)$
+- 두 방향이 같다
+- 둘 다 벌점을 주지 않는다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Reverse KL $D_{KL}(q_\theta\|p)$
+
+해설(4.1절): Reverse KL은 Student가 Teacher의 확률이 낮은 영역에 확률을 부여하는 것에 민감하다. 해당 항은 Reverse KL에서 $0.30\log(0.30/0.01)\approx1.02$, Forward KL에서 $0.01\log(0.01/0.30)\approx-0.034$다.
+
+:::
+
+**Q5. 12.6절의 On-policy KD 코드는 Sequence-level Reverse KL의 정확한 Gradient와 무엇이 다른가?**
+
+- Teacher Logit을 쓰지 않는다
+- Forward KL을 최소화한다
+- 위치 $t$ 이후 Token들의 Reward-to-go 항 $G_{t+1}$을 버리고 현재 위치의 KL만 미분한다
+- Student가 생성한 Prefix 대신 Teacher가 생성한 Prefix를 쓴다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 위치 $t$ 이후 Token들의 Reward-to-go 항 $G_{t+1}$을 버리고 현재 위치의 KL만 미분한다
+
+해설(8.6절): Sequence-level Gradient를 Token 단위로 분해하면 Prefix를 고정한 Token-level KL Gradient와 미래 Token의 Reward-to-go 항의 합이 된다. Token-level On-policy KD는 첫 번째 항만 계산하므로 Discount factor $\gamma=0$인 경우에 해당한다.
+
+:::
+
+**Q6. On-policy Distillation에서 위치별 Reverse KL을 전체 Vocabulary 합 대신 Student가 Sampling한 Token 하나의 Log ratio로 추정할 때의 장점은?**
+
+- Gradient의 분산이 작아진다
+- Teacher가 Token당 Log probability 하나만 보내면 되어 Pool 간 전송량이 크게 줄어든다
+- Tokenizer가 달라도 그대로 쓸 수 있다
+- Rollout이 필요 없어진다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Teacher가 Token당 Log probability 하나만 보내면 되어 Pool 간 전송량이 크게 줄어든다
+
+해설(12.6절): 10,000 tok/s 기준으로 BF16 전체 Logit($V=128{,}256$)은 약 20.52 Gbps, FP32 값 하나는 약 0.32 Mbps다. 대신 위치마다 Token 하나로 추정하므로 분산은 전체 Vocabulary 방식보다 크다.
+
+:::
+
+**Q7. Teacher 70B, Student 7B로 Offline Logit Distillation을 할 때, Student만 SFT하는 경우 대비 모델 FLOPs는 대략 몇 배인가? (Dense 모델의 2P/6P 근사)**
+
+- 약 1.1배
+- 약 2배
+- 약 4.33배
+- 약 10배
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 4.33배
+
+해설(13.1절): $F_{\text{KD}}/F_{\text{SFT}}\approx1+P_T/(3P_S)=1+10/3\approx4.33$이다. Teacher는 Forward만 하지만 Student보다 10배 크기 때문이다.
+
+:::
+
+**Q8. Teacher NFE 28을 Student NFE 4로 줄였는데 전체 추론 시간은 7배보다 덜 빨라졌다. 주된 이유는?**
+
+- Student의 1회 실행 시간이 더 길기 때문
+- Text encoder, VAE 등 NFE와 무관한 고정 비용이 남기 때문
+- Step Distillation이 Weight를 늘리기 때문
+- CFG가 항상 꺼지기 때문
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Text encoder, VAE 등 NFE와 무관한 고정 비용이 남기 때문
+
+해설(11.8절): Amdahl's Law와 같은 원리다. 모델 1회 150 ms, 고정 비용 600 ms라면 Teacher 4.8 s, Student 1.2 s로 전체 Speedup은 4.0배다.
+
+:::
+
+**Q9. DMD에서 Generator를 업데이트하는 Gradient는 무엇으로 계산하는가?**
+
+- Teacher Trajectory 위 인접 두 점의 출력 차이
+- Teacher Score와, Generator 출력으로 계속 학습하는 Fake score 모델의 Score 차이
+- Discriminator의 Hinge loss만
+- Teacher의 두 Euler step으로 만든 Target velocity와의 MSE
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Teacher Score와, Generator 출력으로 계속 학습하는 Fake score 모델의 Score 차이
+
+해설(11.6절): DMD는 $D_{KL}(p_{\text{fake}}\|p_{\text{real}})$, 즉 Reverse KL을 최소화하고, 그 Gradient는 $\mathbb E[w_t\alpha_t(s_{\text{fake}}-s_{\text{real}})\,\partial G_\theta/\partial\theta]$로 계산된다.
+
+:::
+
+**Q10. Distillation Scaling Laws(Busbridge et al., 2025)와 Capacity gap 연구에 따르면 맞는 설명은?**
+
+- Teacher가 클수록 Student는 항상 좋아진다
+- Teacher가 일정 수준 이상 강해지면 Student 성능이 오히려 나빠질 수 있다
+- Student 하나를 위해 Teacher까지 새로 학습할 때 Distillation이 항상 유리하다
+- Teacher 크기는 Teacher Cross-entropy와 무관하게 Student에 영향을 준다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Teacher가 일정 수준 이상 강해지면 Student 성능이 오히려 나빠질 수 있다
+
+해설(16.4절): Teacher Cross-entropy의 영향은 Broken power law를 따르며, 어느 지점부터 더 강한 Teacher가 더 나쁜 Student를 만든다. Student 하나를 위해 Teacher까지 학습해야 하면 대체로 Supervised 학습이 낫다.
 
 :::
 

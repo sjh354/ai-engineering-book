@@ -464,6 +464,49 @@ WORLD_SIZE = 8 · LOCAL_WORLD_SIZE = 4
 
 NCCL은 이러한 Process 사이의 GPU Tensor 통신을 담당한다.
 
+#### 5.2 Rank별 데이터 분할: DistributedSampler
+
+Data Parallelism이 성립하려면 각 Rank의 DataLoader가 서로 겹치지 않는 Sample을 읽어야 한다. 모든 Rank가 같은 Sample을 읽으면 Gradient 평균은 한 GPU의 Gradient와 같아지고, GPU를 늘려도 Step당 학습하는 데이터는 늘지 않는다.
+
+PyTorch에서는 `DistributedSampler`가 Dataset의 Index를 Rank별로 나눈다.
+
+```python
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+
+sampler = DistributedSampler(
+    dataset,
+    num_replicas=world_size,
+    rank=rank,
+    shuffle=True,
+    seed=0,
+    drop_last=False,
+)
+loader = DataLoader(dataset, batch_size=micro_batch, sampler=sampler)
+
+for epoch in range(num_epochs):
+    sampler.set_epoch(epoch)
+    for batch in loader:
+        ...
+```
+
+동작은 다음과 같다.
+
+- 모든 Rank가 `seed + epoch`로 같은 무작위 순열을 만든다. Rank끼리 통신하지 않아도 같은 순열을 얻는다.
+- Rank $r$는 순열에서 $r, r+N, r+2N, \ldots$번째 Index를 가져간다. 따라서 한 Epoch 안에서 Rank 사이에 Sample이 겹치지 않는다.
+- `set_epoch(epoch)`를 호출하지 않으면 `epoch`가 0으로 남아 매 Epoch 같은 순서가 반복된다.
+
+Dataset 크기가 $N$으로 나누어떨어지지 않을 때는 `drop_last`가 Rank별 Sample 수를 맞춘다. Sample 10개를 Rank 4개에 나누는 경우를 예로 들면 다음과 같다.
+
+| `drop_last` | Rank당 Sample 수 | 처리 방식 |
+| --- | --- | --- |
+| `False` (기본값) | 3 | 순열 앞부분의 Sample 2개를 반복해 12개로 채운다 |
+| `True` | 2 | 순열 끝의 Sample 2개를 버려 8개로 맞춘다 |
+
+Rank마다 Sample 수를 맞추는 이유는 Collective 때문이다. 한 Rank만 Batch가 하나 더 남으면 그 Rank는 Backward에서 All-Reduce를 호출하고, 나머지 Rank는 호출하지 않으므로 학습이 멈춘다(Hang). `DistributedSampler`의 `drop_last`는 Rank 사이의 Sample 수를 맞추는 옵션이고, `DataLoader`의 `drop_last`는 각 Rank 안에서 마지막 불완전한 Batch를 버리는 옵션이므로 둘은 별개다.
+
+LLM 사전학습처럼 미리 Token화한 큰 Token Stream을 읽는 경우에는 Sample 단위 순열 대신 Rank별로 Index 범위나 Offset을 나누어 읽는 Sampler를 쓰기도 한다. 어느 방식이든 "같은 Step에서 Rank마다 다른 데이터, Rank마다 같은 Step 수"라는 조건은 같다.
+
 ### 6. DDP 내부 구현 구조
 
 DDP가 실제로 하는 일을 순서대로 추적해 보자.
@@ -596,6 +639,82 @@ $$ T\approx\max(T_{\text{compute}},T_{\text{comm}}) $$
 $$ T=T_{\text{compute}}+ T_{\text{comm}}-T_{\text{overlap}} $$
 
 여기서 최적화해야 하는 것은 단순한 총 통신 시간이 아니라 **실제로 학습을 지연시키는 Exposed Communication Time**이다.
+
+#### 7.1 통신이 숨겨지는 조건: GPU당 Token 수의 하한
+
+1.3절의 연산량과 19절의 통신량을 연결하면 "GPU당 Batch가 얼마 이상이어야 Gradient 통신이 숨겨지는가"를 계산할 수 있다.
+
+기호를 다음과 같이 둔다.
+
+- $P$: Parameter 수
+- $b_{\text{tok}}$: GPU 하나가 한 번의 Gradient 동기화 동안 처리하는 Token 수(Microbatch Size × Sequence Length)
+- $F$: GPU당 BF16 Dense Peak FLOPS
+- $u$: 실제로 달성하는 연산 효율(33절의 MFU와 같은 비율)
+- $W$: GPU당 한 방향 통신 Bandwidth(Bytes/s)
+
+DDP의 All-Reduce는 Backward와만 겹칠 수 있다. Forward 동안에는 아직 Gradient가 없고, Optimizer Step은 All-Reduce가 끝나야 시작할 수 있기 때문이다. 따라서 비교 대상은 Backward 시간이다.
+
+$$ T_{\text{bwd}}\approx\frac{4P\,b_{\text{tok}}}{uF} $$
+
+BF16 Gradient는 $2P$ Bytes이고, Ring All-Reduce의 GPU당 송신량은 $2\frac{N-1}{N}\cdot2P\approx4P$ Bytes다($N$이 클 때).
+
+$$ T_{\text{comm}}\approx\frac{4P}{W} $$
+
+$T_{\text{comm}}\le T_{\text{bwd}}$를 풀면,
+
+$$ \frac{4P}{W}\le\frac{4P\,b_{\text{tok}}}{uF} \quad\Longrightarrow\quad \boxed{b_{\text{tok}}\ge\frac{uF}{W}} $$
+
+$P$가 양변에서 소거된다. 모델이 커지면 Gradient 통신량과 Backward 연산량이 같은 비율로 늘어나기 때문이다. 통신이 숨겨지는지는 모델 크기가 아니라 **GPU의 연산 속도와 연결 Bandwidth의 비율**, 그리고 GPU당 Token 수로 정해진다.
+
+H100 SXM(BF16 Dense 989 TFLOPS), $u=0.4$를 가정하면 $uF\approx395.6$ TFLOPS다.
+
+| 연결 | $W$ (GPU당, 한 방향) | 필요한 $b_{\text{tok}}$ |
+| --- | --- | --- |
+| Node 간 InfiniBand 400Gb/s | 50 GB/s | 약 7,900 Token |
+| Node 내부 NVLink 4세대 | 450 GB/s | 약 880 Token |
+
+Sequence Length가 4,096이라면 Node 간 DDP에서는 GPU당 Microbatch가 최소 2개 정도 필요하다는 뜻이다. 이 값은 필요조건이다. Backward의 마지막 Bucket(입력에 가까운 Layer)은 Backward가 끝난 뒤에야 준비되므로 그 Bucket의 통신은 겹칠 연산이 없다. 그리고 NCCL Kernel이 SM과 메모리 Bandwidth를 나누어 쓰므로 실제로는 이보다 더 큰 $b_{\text{tok}}$가 필요하다.
+
+**FSDP에서도 같은 조건이 나온다.** Forward에서는 Parameter All-Gather($\approx2P$ Bytes)가 Forward 연산($2P\,b_{\text{tok}}$ FLOPs)과 겹치고, Backward에서는 All-Gather와 Reduce-Scatter($\approx4P$ Bytes)가 Backward 연산($4P\,b_{\text{tok}}$ FLOPs)과 겹친다. 두 구간 모두 통신량과 연산량의 비율이 $1/b_{\text{tok}}$이므로 조건은 $b_{\text{tok}}\ge uF/W$로 같다. FSDP의 통신량은 DDP의 1.5배지만, 늘어난 통신을 Forward 연산 동안 수행하기 때문이다.
+
+**Gradient Accumulation과 `no_sync()`를 쓰면** 통신은 마지막 Microbatch의 Backward와만 겹친다. 따라서 위 조건의 $b_{\text{tok}}$은 Step 전체가 아니라 마지막 Microbatch의 Token 수다. 대신 숨겨지지 않은 통신 시간은 $K$개 Microbatch의 연산 시간 전체에 나누어 부담된다.
+
+$$ \text{노출 통신 비율}\approx\frac{\max(0,\;T_{\text{comm}}-T_{\text{bwd,micro}})}{K\,T_{\text{micro}}+\max(0,\;T_{\text{comm}}-T_{\text{bwd,micro}})} $$
+
+#### DDP 통신 Overlap 조건 계산기
+
+```{ojs}
+viewof hide_p = Inputs.range([1, 400], {value: 7, step: 1, label: "Parameter 수 (Billions)"})
+viewof hide_peak = Inputs.radio([312, 989, 2250], {value: 989, label: "GPU당 BF16 Dense Peak TFLOPS"})
+viewof hide_u = Inputs.range([0.1, 0.7], {value: 0.4, step: 0.05, label: "연산 효율 u (MFU)"})
+viewof hide_bw = Inputs.radio([25, 50, 100, 450, 900], {value: 50, label: "GPU당 한 방향 Bandwidth (GB/s)"})
+viewof hide_tok = Inputs.range([512, 65536], {value: 8192, step: 512, label: "GPU당 Token 수 (마지막 Microbatch)"})
+viewof hide_k = Inputs.range([1, 16], {value: 1, step: 1, label: "Gradient Accumulation Steps K"})
+```
+
+```{ojs}
+{
+  const p = hide_p * 1e9;
+  const eff = hide_peak * 1e12 * hide_u;
+  const micro = 6 * p * hide_tok / eff;
+  const bwd = 4 * p * hide_tok / eff;
+  const comm = 4 * p / (hide_bw * 1e9);
+  const exposed = Math.max(0, comm - bwd);
+  const step = hide_k * micro + exposed;
+  const need = eff / (hide_bw * 1e9);
+  const ms = (x) => `${(x * 1000).toFixed(1)} ms`;
+  return simCards([
+    ["통신이 숨겨지는 최소 Token 수", `${Math.ceil(need).toLocaleString("en-US")} Token`],
+    ["Microbatch 1회 Forward+Backward", ms(micro)],
+    ["마지막 Backward", ms(bwd)],
+    ["All-Reduce 시간", ms(comm)],
+    ["노출 통신 시간", ms(exposed)],
+    ["Step 중 노출 통신 비율", `${(100 * exposed / step).toFixed(1)}%`]
+  ]);
+}
+```
+
+BF16 Gradient, Ring All-Reduce의 $4P/W$ 근사, 완전한 Overlap 가정. 마지막 Bucket의 노출, $\alpha$ 항, 통신 Kernel과 연산 Kernel의 자원 경합은 제외했다. 2,250 TFLOPS는 B200의 BF16 Dense 근사값이다.
 
 ### 8. Gradient Accumulation
 
@@ -852,6 +971,64 @@ DDP의 112GB에서 38.5GB로 줄어든다.
 
 Optimizer State가 전체 Model State의 상당 부분을 차지하기 때문에 이것만 분할해도 효과가 크다.
 
+식의 각 항은 다음과 같다. 첫 $2P$는 Forward와 Backward에 쓰는 BF16 Parameter 사본이고 모든 GPU가 전체를 가진다. 둘째 $2P$는 BF16 Gradient Buffer다. FP32 Master Weight($4P$)와 Adam $m$, $v$($8P$)는 $12P/N$ 안에서 함께 분할된다.
+
+#### 11.2 ZeRO-1의 Gradient 동기화와 자료형 흐름
+
+ZeRO-1의 한 Step은 다음 순서로 진행된다.
+
+1. **Backward**: 각 GPU가 전체 BF16 Gradient Buffer($2P$)를 채운다.
+2. **Gradient 동기화**: 각 GPU가 자기 Partition의 평균 Gradient를 얻는다. All-Reduce로 전체 평균을 받은 뒤 자기 Partition만 읽어도 되고, Reduce-Scatter로 자기 Partition만 받아도 된다.
+3. **Optimizer Step**: 각 GPU가 자기 Partition의 FP32 Master Weight를 $m$, $v$와 함께 갱신한다.
+4. **Parameter All-Gather**: 갱신한 FP32 Master Shard를 BF16으로 Cast하고, BF16 Shard를 All-Gather해 전체 BF16 Parameter 사본을 다시 만든다.
+
+$$ \text{FP32 Master Shard 갱신}\;\rightarrow\;\text{BF16 Cast}\;\rightarrow\;\text{BF16 Parameter All-Gather} $$
+
+2단계에서 Reduce-Scatter를 쓰더라도 Gradient 메모리는 줄지 않는다. ZeRO-1은 Backward가 끝날 때까지 전체 Gradient Buffer를 유지하기 때문이다. Gradient 메모리를 줄이려면 Backward 도중에, Bucket의 Gradient가 준비되는 즉시 Reduce-Scatter하고 자기 Partition이 아닌 부분을 바로 해제해야 한다. ZeRO 논문은 이것을 Gradient Partitioning($P_g$)으로 설명한다. 이것이 12절의 ZeRO-2이고, **ZeRO-1과 ZeRO-2의 차이는 Gradient를 어떤 Collective로 줄이느냐보다 담당하지 않는 Gradient를 언제 해제하느냐에 있다.**
+
+```{ojs}
+{
+  const n = 4;
+  const buckets = 8;
+  const full = 2;
+  const per = full / buckets;
+  const pts = (mode) => {
+    const out = [{t: 0, gb: 0}];
+    let mem = 0;
+    for (let k = 1; k <= buckets; k++) {
+      mem += per;
+      out.push({t: k - 0.5, gb: mem});
+      if (mode === "ZeRO-2") mem -= per * (n - 1) / n;
+      out.push({t: k, gb: mem});
+    }
+    out.push({t: buckets + 2, gb: mem});
+    out.push({t: buckets + 2, gb: 0});
+    out.push({t: buckets + 3, gb: 0});
+    return out.map((d) => ({...d, mode}));
+  };
+  const rows = [...pts("ZeRO-1"), ...pts("ZeRO-2")];
+  return Plot.plot({
+    height: 240,
+    marginLeft: 50,
+    x: {label: "시간 (Backward Bucket 1~8 → Gradient 동기화 → Optimizer Step → All-Gather)", domain: [0, buckets + 3], ticks: []},
+    y: {label: "Gradient 메모리 (× P Bytes)", domain: [0, 2.1], grid: true},
+    color: {legend: true, domain: ["ZeRO-1", "ZeRO-2"], range: ["#f58518", "#4c78a8"]},
+    marks: [
+      Plot.ruleX([buckets, buckets + 1, buckets + 2], {stroke: "#bbb", strokeDasharray: "3,3"}),
+      Plot.line(rows, {x: "t", y: "gb", stroke: "mode", strokeWidth: 2}),
+      Plot.text([
+        {t: buckets / 2, label: "Backward"},
+        {t: buckets + 0.5, label: "동기화"},
+        {t: buckets + 1.5, label: "Step"},
+        {t: buckets + 2.5, label: "AG"}
+      ], {x: "t", y: () => 2.05, text: "label", fill: "#555"})
+    ]
+  });
+}
+```
+
+GPU 4개, Gradient를 8개 Bucket으로 나눈 단순화된 그림. ZeRO-1은 Backward 동안 BF16 Gradient $2P$를 모두 쌓고, 동기화와 Optimizer Step이 끝날 때까지 전체 Buffer를 유지한다. ZeRO-2는 Bucket마다 Reduce-Scatter 직후 나머지 $(N-1)/N$을 해제하므로 Gradient 메모리가 $2P/N$에 Bucket 하나 정도만 더한 수준을 넘지 않는다. 통신 Bucket Buffer와 Optimizer Step 이후의 Gradient 해제 시점은 구현마다 다르다.
+
 ### 12. ZeRO Stage 2
 
 ZeRO-2는 Optimizer State뿐 아니라 Gradient까지 분할한다.
@@ -922,6 +1099,8 @@ NCCL의 SUM Reduce-Scatter를 사용한다면 평균을 얻기 위한 $N$으로�
 GPU 0이 Parameter 0\~1의 Optimizer State만 담당한다면 나머지 Parameter의 Gradient는 Optimizer Step에서 사용할 일이 없다.
 
 따라서 전체 Gradient를 동기화하고 복제할 필요 없이, 자신이 업데이트할 Partition의 Gradient만 전달받으면 된다.
+
+이 사실은 ZeRO-1에서도 같다(11.2절). ZeRO-2가 다른 점은 이 사실을 Backward 도중에 활용한다는 것이다. Bucket의 Gradient가 준비되면 바로 Reduce-Scatter하고, 담당하지 않는 Partition의 Gradient는 그 자리에서 해제한다. 따라서 전체 Gradient Buffer $2P$가 한 시점에 모두 존재하지 않는다.
 
 이후 각 GPU는 자신의 Parameter Partition을 업데이트하고 All-Gather로 전체 Parameter를 복원한다.
 
@@ -1342,7 +1521,7 @@ Parameter와 Gradient의 자료형이 같다면,
 
 $$ V_{\text{ZeRO1/2}}\approx V_{\text{DDP}} $$
 
-구체적인 ZeRO-1 구현이 Gradient All-Reduce를 사용한다면 추가 통신이 발생할 수 있다. 위 식은 효율적으로 분할된 Collective를 사용하는 모델이다.
+구체적인 ZeRO-1 구현이 Gradient All-Reduce를 사용한다면 Gradient 통신이 $2\frac{N-1}{N}M_g$가 되고, Parameter All-Gather까지 더하면 자료형이 같을 때 DDP의 1.5배가 된다. 위 식은 효율적으로 분할된 Collective를 사용하는 모델이다. 통신량은 ZeRO-1과 ZeRO-2가 같지만, Gradient 메모리는 11.2절처럼 ZeRO-1이 $2P$, ZeRO-2가 약 $2P/N$이다.
 
 #### 19.3 ZeRO-3 / FSDP
 
@@ -1498,6 +1677,58 @@ $$ M_{\text{attention}}=BAS^2\times b $$
 
 따라서 Sequence Length를 2배 늘리면 Naive Attention Score Memory는 4배 증가한다.
 
+#### 22.2 Layer당 전체 Activation Memory
+
+개별 Tensor가 아니라 Backward를 위해 Layer 하나가 저장하는 Tensor를 모두 더하면 Layer당 Activation Memory를 얻는다. Korthikanti et al.([Reducing Activation Recomputation in Large Transformer Models](https://arxiv.org/abs/2205.05198), 2022)은 GPT 형태의 Transformer Layer를 기준으로 이 값을 세었다.
+
+전제는 다음과 같다.
+
+- 22.1절의 기호를 쓴다: $B$ Microbatch Size, $S$ Sequence Length, $H$ Hidden Dimension, $A$ Attention Head 수
+- Activation은 16bit(2 Bytes), Dropout Mask는 원소당 1 Byte
+- MLP Intermediate Dimension은 $4H$, 활성화 함수는 GELU, LayerNorm 2개, Dropout 3개(Attention Score, Attention 출력, MLP 출력)
+- Naive Attention(Score 행렬을 저장), Tensor Parallelism 없음, 재계산 없음
+
+| 위치 | Backward를 위해 저장하는 Tensor | Bytes |
+| --- | --- | --- |
+| Attention | QKV Projection 입력 | $2SBH$ |
+| | Q, K ($QK^T$의 Backward용) | $4SBH$ |
+| | Softmax 출력 | $2AS^2B$ |
+| | Softmax 뒤 Dropout Mask | $AS^2B$ |
+| | Dropout 출력, V (Score × V의 Backward용) | $2AS^2B+2SBH$ |
+| | Output Projection 입력 | $2SBH$ |
+| | Output Dropout Mask | $SBH$ |
+| MLP | 첫 Linear 입력 | $2SBH$ |
+| | GELU 입력 ($4H$ 차원) | $8SBH$ |
+| | 둘째 Linear 입력 ($4H$ 차원) | $8SBH$ |
+| | Dropout Mask | $SBH$ |
+| LayerNorm | LayerNorm 2개의 입력 | $4SBH$ |
+
+Attention 부분은 $11SBH+5AS^2B$, MLP는 $19SBH$, LayerNorm은 $4SBH$다. 모두 더하면,
+
+$$ \boxed{M_{\text{layer}}=SBH\left(34+\frac{5AS}{H}\right)\ \text{Bytes}} $$
+
+논문 표기($s$, $b$, $h$, $a$)로는 $sbh\,(34+5as/h)$다. $L$개 Layer의 Activation은 대략 $L\cdot M_{\text{layer}}$이고, Embedding과 마지막 Logits은 별도로 더한다.
+
+두 항은 성격이 다르다.
+
+- $34SBH$ 항은 Sequence Length에 선형으로 늘어난다.
+- $5AS^2B$ 항은 Attention Score에서 오며 Sequence Length의 제곱으로 늘어난다.
+
+**FlashAttention을 쓰면 $5AS/H$ 항이 사라진다.** FlashAttention은 $S\times S$ Score를 저장하지 않고 Backward에서 Tile 단위로 다시 계산한다. 저장하는 것은 Q, K, V, 출력과 Row별 Softmax 통계($BAS$개 원소)뿐이므로, Layer당 Activation은 약 $34SBH$ Bytes가 된다.
+
+수치로 확인해 보자. $B=1$, $S=4096$, $H=4096$, $A=32$, Layer 32개라면 $SBH=16{,}777{,}216$이다.
+
+| Attention 구현 | Layer당 Activation | 32 Layer 합계 |
+| --- | --- | --- |
+| Naive Attention | $34SBH+5AS^2B\approx570\text{MB}+2.68\text{GB}\approx3.25$GB | 약 104GB |
+| FlashAttention | $34SBH\approx570$MB | 약 18.3GB |
+
+Hidden 4096, 32 Layer는 약 7B 규모의 모델이다. 이 모델의 Model State 112GB(3.3절)와 비교해도, FlashAttention을 쓴 Activation 18GB는 Sequence 하나짜리 Microbatch에서 이미 무시할 수 없는 크기다. 그리고 이 값은 Data Parallelism의 GPU 수와 무관하다.
+
+계수 34는 위의 구조를 전제로 한 값이다. Llama 계열처럼 Dropout이 없고 SwiGLU MLP와 RMSNorm을 쓰는 모델에서는 계수가 달라진다. 예를 들어 Dropout이 없으면 Mask 항($2SBH$와 $AS^2B$)과 Dropout 출력($2AS^2B$)이 빠지고, SwiGLU는 Intermediate Tensor 2개(Gate와 Up Projection 출력)를 저장하므로 MLP 항이 바뀐다. 다른 구조에서는 위 표처럼 "Backward가 다시 읽는 Tensor"를 하나씩 세어 같은 방식으로 계산한다.
+
+Chapter 7은 Tensor Parallelism과 Sequence Parallelism이 이 식의 각 항을 어떻게 나누는지 다루고, Chapter 8은 이 식으로 Pipeline 첫 Stage가 보관하는 Activation을 계산한다.
+
 #### Transformer Activation 크기 계산기
 
 ```{ojs}
@@ -1518,12 +1749,16 @@ viewof act_l = Inputs.range([1, 128], {value: 32, step: 1, label: "Layer 수"})
     ["Hidden Tensor 1개", fmt(hidden)],
     ["Layer당 Naive Attention Score", fmt(score)],
     ["모든 Layer의 Hidden 1개씩", fmt(hidden * act_l)],
-    ["모든 Layer의 Score 1개씩", fmt(score * act_l)]
+    ["모든 Layer의 Score 1개씩", fmt(score * act_l)],
+    ["Layer당 전체 Activation (Naive)", fmt(hidden / bytes * (34 + 5 * heads * act_s / act_h))],
+    ["Layer당 전체 Activation (FlashAttention)", fmt(hidden / bytes * 34)],
+    ["전체 Layer 합계 (Naive)", fmt(hidden / bytes * (34 + 5 * heads * act_s / act_h) * act_l)],
+    ["전체 Layer 합계 (FlashAttention)", fmt(hidden / bytes * 34 * act_l)]
   ]);
 }
 ```
 
-BF16, Head Dimension 128 기준. 개별 Tensor의 크기를 계산한 것으로 실제 전체 Activation Memory 예측값은 아니다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않는다.
+BF16, Head Dimension 128 기준. 위 4개 카드는 개별 Tensor의 크기이고, 아래 4개 카드는 22.2절의 $SBH(34+5AS/H)$ 공식(재계산 없음, Tensor Parallelism 없음)으로 계산한 Layer당 전체 Activation이다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않으므로 $5AS/H$ 항을 뺐다.
 
 ### 23. Activation Checkpointing
 
@@ -1559,40 +1794,54 @@ Activation Checkpointing은 중간 결과를 저장하지 않고 Backward에서 
 
 #### 23.1 수학적 Memory-Compute Trade-off
 
-각 Layer의 Activation 크기가 $A$이고 Layer가 $L$개라면,
+Checkpointing의 메모리를 계산하려면 크기를 두 가지로 구분해야 한다.
 
-$$ M_{\text{activation}}\approx LA $$
+- $c$: 구간 경계에서 저장하는 Tensor의 크기. Transformer Block 단위라면 Block 입력 Hidden State 하나이므로 BF16 기준 $c=2SBH$ Bytes다.
+- $M_a$: Layer 하나가 Backward를 위해 저장하는 Activation 전체. 22.2절의 $M_{\text{layer}}=SBH(34+5AS/H)$다.
 
-$k$개의 Layer마다 Checkpoint를 저장하고 구간별로 재계산하는 단순한 모델에서는,
+Checkpointing이 없으면 $L$개 Layer의 Activation을 모두 저장한다.
 
-$$ M_{\text{checkpoint}}\approx A\left(\frac{L}{k}+k\right) $$
+$$ M_{\text{activation}}\approx L\,M_a $$
+
+$k$개의 Layer를 한 구간으로 묶어 구간 경계에서만 입력을 저장하면, Forward 동안에는 경계 Tensor $L/k$개만 남는다. Backward에서는 구간 하나를 다시 Forward하면서 그 구간의 $k$개 Layer Activation을 잠시 만든다.
+
+$$ M_{\text{checkpoint}}(k)\approx\frac{L}{k}\,c+k\,M_a $$
 
 이를 최소화하는 $k$는,
 
-$$ -\frac{L}{k^2}+1=0 $$
+$$ -\frac{Lc}{k^2}+M_a=0 \quad\Longrightarrow\quad k^*=\sqrt{\frac{Lc}{M_a}} $$
 
-$$ k=\sqrt L $$
+**경계 Tensor와 내부 Activation의 크기가 비슷한 경우**, 즉 $c\approx M_a$일 때는 $k^*=\sqrt L$이고 $M_{\text{checkpoint}}\approx2\sqrt L\,M_a=O(\sqrt L)$이다. Chen et al.(2016)의 $\sqrt L$ 결과는 이처럼 각 연산의 출력 하나가 다음 연산에 필요한 전부인 연산 사슬을 전제로 한다.
 
-따라서 이상적인 구간 Checkpointing에서는,
+**Transformer Block은 경계 Tensor가 내부 Activation보다 훨씬 작다.** FlashAttention을 쓰면 $c/M_a=2SBH/34SBH\approx1/17$이다. 22.2절의 예($B=1$, $S=H=4096$, $L=32$)에 대입하면 $c\approx33.5$MB, $M_a\approx570$MB이고 $k^*=\sqrt{32/17}\approx1.4$다.
 
-$$ M_{\text{checkpoint}}=O(\sqrt L) $$
+| 구간 길이 $k$ | $M_{\text{checkpoint}}$ (FlashAttention) |
+| --- | --- |
+| Checkpointing 없음 | 약 18.3GB |
+| 1 (모든 Block) | $32\times33.5\text{MB}+570\text{MB}\approx1.64$GB |
+| 2 | $16\times33.5\text{MB}+2\times570\text{MB}\approx1.68$GB |
+| 4 | 약 2.55GB |
+| 8 | 약 4.70GB |
 
-까지 줄일 수 있다.
+그래서 실제 구현은 대부분 모든 Transformer Block마다 Checkpoint를 둔다($k=1$). 이 경우 메모리는 $L\,c+M_a$로, $L$에 대해서는 경계 Tensor 크기만큼만 늘어난다. Naive Attention이면 $M_a\approx3.25$GB로 더 커지므로 $k^*$는 1보다 작아지고, 역시 $k=1$이 최적이다($32\times33.5\text{MB}+3.25\text{GB}\approx4.3$GB, Checkpointing 없이는 약 104GB).
 
 #### Activation Checkpointing 최적 구간
 
-64 Layers · Layer당 Activation 100MB의 단순화된 모델
+64 Layers · Layer당 내부 Activation $M_a$=100MB의 단순화된 모델
 
 ```{ojs}
 viewof ck_k = Inputs.range([1, 64], {value: 8, step: 1, label: "Checkpoint 구간 길이 k"})
+viewof ck_ratio = Inputs.radio(["c = M_a (단순 연산 사슬)", "c = M_a / 17 (Transformer Block 입력)"], {value: "c = M_a (단순 연산 사슬)", label: "경계 Tensor 크기 c"})
 ```
 
 ```{ojs}
 {
   const layers = 64;
   const a = 0.1;
-  const mem = (k) => a * (layers / k + k);
+  const c = ck_ratio.startsWith("c = M_a /") ? a / 17 : a;
+  const mem = (k) => layers / k * c + k * a;
   const curve = d3.range(1, layers + 1).map((k) => ({k, gb: mem(k)}));
+  const best = d3.least(curve, (d) => d.gb);
   const chart = Plot.plot({
     height: 240,
     marginLeft: 50,
@@ -1602,18 +1851,26 @@ viewof ck_k = Inputs.range([1, 64], {value: 8, step: 1, label: "Checkpoint 구�
       Plot.ruleY([layers * a], {stroke: "#999", strokeDasharray: "4,3"}),
       Plot.text([layers * a], {y: (d) => d, x: 1.2, text: () => "일반 Activation Memory", textAnchor: "start", dy: -8, fill: "#555"}),
       Plot.line(curve, {x: "k", y: "gb", stroke: "#4c78a8"}),
+      Plot.dot([best], {x: "k", y: "gb", stroke: "#54a24b", r: 6}),
       Plot.dot([{k: ck_k, gb: mem(ck_k)}], {x: "k", y: "gb", fill: "#e45756", r: 5})
     ]
   });
   return html`${simCards([
     ["Checkpoint 구간 길이 k", ck_k],
     ["일반 Activation Memory", `${(layers * a).toFixed(2)} GB`],
-    ["Checkpointing 추정치", `${mem(ck_k).toFixed(2)} GB`]
+    ["Checkpointing 추정치", `${mem(ck_k).toFixed(2)} GB`],
+    ["최적 k (초록 원)", `${best.k} (${best.gb.toFixed(2)} GB)`]
   ])}${chart}`;
 }
 ```
 
-이론적 최적점은 k=8이다. 실제 PyTorch 구현은 저장 Tensor 종류와 재계산 정책에 따라 달라진다.
+$c=M_a$이면 최적점은 $k=\sqrt{64}=8$이고, $c=M_a/17$이면 최적점은 $k=2$(0.39GB)이며 $k=1$(0.48GB)도 거의 같다. 실제 PyTorch 구현은 저장 Tensor 종류와 재계산 정책에 따라 달라진다.
+
+#### Selective Activation Recomputation
+
+Block 전체를 재계산하지 않고 일부 Tensor만 골라 재계산할 수도 있다. Korthikanti et al.(2022)은 22.2절 공식에서 $5AS^2B$ 항, 즉 Softmax 출력, Dropout Mask, Dropout 출력만 버리고 Backward에서 다시 계산하는 Selective Activation Recomputation을 제안했다. 이 Tensor들은 메모리는 크지만 다시 만드는 데 드는 연산은 Linear Layer보다 비교적 작으므로, Layer당 Activation을 $34SBH$로 줄이면서 추가 연산은 Block 전체 재계산보다 훨씬 작다.
+
+FlashAttention은 Backward에서 Score를 Tile 단위로 다시 계산하므로 같은 재계산을 Kernel 안에서 이미 수행한다. FlashAttention을 쓰는 모델에서 Selective Recomputation으로 더 줄일 항목은 남은 $34SBH$ 중 어떤 Tensor를 버릴지의 선택이 된다. PyTorch는 `torch.utils.checkpoint.create_selective_checkpoint_contexts`로 연산별 저장·재계산 정책을 지정하는 API를 제공한다.
 
 #### 23.2 연산량은 얼마나 증가하는가?
 
@@ -1649,6 +1906,8 @@ class Transformer(nn.Module):
             )
         return x
 ```
+
+이 코드는 모든 Block마다 Checkpoint를 두는 $k=1$ 설정이다. 23.1절의 계산처럼 Block 입력($2SBH$)이 Block 내부 Activation($34SBH$ 이상)보다 훨씬 작기 때문에 이 설정이 효과적이다.
 
 `use_reentrant=False`를 우선 사용하는 것이 일반적으로 권장된다.
 
@@ -2046,6 +2305,8 @@ if __name__ == "__main__":
 
 이 코드는 최근 PyTorch의 FSDP2 API를 기준으로 작성한 학습용 예제다. FSDP2의 Gradient Synchronization 제어는 `set_requires_gradient_sync()`를 이용할 수 있다.
 
+Seed는 두 용도로 나누어 쓴다. `torch.manual_seed(0)`은 모든 Rank에서 같으므로 Model 초기화가 같아진다(DDP는 생성 시 Rank 0의 Parameter를 Broadcast하지만, FSDP2의 `fully_shard`는 각 Rank가 만든 Parameter에서 자기 Shard를 그대로 가져가므로 초기화가 같아야 한다). Synthetic Token은 Rank마다 다른 Seed(`1 + rank`)를 쓰는 `data_gen`으로 만들어 Rank마다 다른 Batch를 처리한다. 실제 Dataset으로 바꿀 때는 이 부분을 5.2절의 `DistributedSampler`와 DataLoader로 대체한다.
+
 실제 Multi-GPU 환경에서 실행 검증하지는 않았으며, 설치된 PyTorch 버전과 Offloading·Checkpointing 조합에 따라 조정이 필요할 수 있다.
 
 #### 27.3 실행 명령어
@@ -2428,9 +2689,94 @@ GPU당 연산량이 유지되므로 이상적으로 전체 Throughput이 GPU 수
 
 실측 결과가 아닌 Scaling 특성을 설명하기 위한 가상 데이터.
 
-Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다.
+Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다. 그 지점은 7.1절의 조건으로 계산할 수 있다. Global Batch를 $B_{\text{tok}}$ Token으로 고정하면 GPU당 Token 수는 $B_{\text{tok}}/N$이므로, $N>B_{\text{tok}}W/(uF)$가 되는 순간부터 통신이 Backward 밖으로 드러난다.
 
-Weak Scaling에서는 Global Batch Size가 증가하기 때문에 모델의 수렴 특성까지 함께 평가해야 한다.
+Weak Scaling에서는 Global Batch Size가 증가하기 때문에 모델의 수렴 특성까지 함께 평가해야 한다. 그 한계를 다음 절에서 정량적으로 다룬다.
+
+#### Critical Batch Size와 DP 확장의 한계
+
+Weak Scaling 그래프의 Throughput(Tokens/s)이 GPU 수에 비례해 늘어도, 학습이 그만큼 빨리 끝나지는 않는다. Global Batch가 커지면 Step당 Gradient가 더 정확해지지만, 그 정확도가 Loss 감소로 이어지는 정도에는 한계가 있기 때문이다.
+
+McCandlish et al.([An Empirical Model of Large-Batch Training](https://arxiv.org/abs/1812.06162), 2018)은 이 한계를 Gradient Noise Scale로 설명한다. Sample 하나의 Gradient 공분산을 $\Sigma$, 참 Gradient를 $G$라고 하면, Batch $B$로 추정한 Gradient의 분산은 $\Sigma/B$다. 논문은 Noise의 크기와 Gradient 크기의 비율을 다음 값으로 정의한다.
+
+$$ B_{\text{simple}}=\frac{\operatorname{tr}(\Sigma)}{|G|^2} $$
+
+$B\ll B_{\text{simple}}$이면 Gradient 추정이 Noise에 지배되므로 Batch를 키우는 만큼 Step 하나의 진전이 커진다. $B\gg B_{\text{simple}}$이면 Gradient 추정이 이미 정확하므로 Batch를 더 키워도 Step 하나의 진전이 거의 늘지 않는다.
+
+논문은 목표 Loss에 도달하는 데 필요한 Step 수 $S$와 처리한 Sample 수 $E=BS$ 사이에 다음 관계가 성립함을 단순한 이론 모델에서 유도하고 여러 과제에서 실험으로 확인했다.
+
+$$ \left(\frac{S}{S_{\min}}-1\right)\left(\frac{E}{E_{\min}}-1\right)=1 $$
+
+- $S_{\min}$: Batch를 아무리 키워도 줄일 수 없는 최소 Step 수
+- $E_{\min}$: Batch를 아무리 줄여도 줄일 수 없는 최소 Sample 수
+- $B_{\text{crit}}=E_{\min}/S_{\min}$: Critical Batch Size
+
+$E=BS$를 대입해 풀면 두 식으로 나뉜다.
+
+$$ \boxed{S=S_{\min}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right)} $$
+
+| Global Batch | Step 수 $S$ | 처리 Sample 수 $E$ | 해석 |
+| --- | --- | --- | --- |
+| $B\ll B_{\text{crit}}$ | $\approx S_{\min}B_{\text{crit}}/B$ | $\approx E_{\min}$ | Batch 2배 → Step 절반. 데이터 낭비 없음 |
+| $B=B_{\text{crit}}$ | $2S_{\min}$ | $2E_{\min}$ | 시간과 데이터 효율의 균형점 |
+| $B\gg B_{\text{crit}}$ | $\approx S_{\min}$ | $\approx E_{\min}B/B_{\text{crit}}$ | Batch를 키워도 Step이 줄지 않고 데이터와 연산만 늘어남 |
+
+논문은 $B_{\text{crit}}$가 $B_{\text{simple}}$로 대략 예측된다고 보고한다. 그리고 학습이 진행되어 Loss가 낮아질수록 Noise Scale이 커진다는 점도 관찰했다. 학습 초반에는 작은 Batch로 시작해 점차 키우는 Batch Size Ramp-up이 이 관찰과 맞는다.
+
+**DP 확장과의 관계.** Weak Scaling에서 GPU당 Token 수 $b_{\text{tok}}$을 고정하고 DP 차수 $N_{\text{DP}}$를 늘리면 Global Batch는 $B=N_{\text{DP}}\,b_{\text{tok}}$로 커진다. 한 Step의 시간이 일정하다면 학습 시간은 Step 수 $S$에 비례하므로,
+
+$$ \frac{T_{\text{train}}(N_{\text{DP}})}{T_{\text{train}}(1)}=\frac{1+B_{\text{crit}}/(N_{\text{DP}}b_{\text{tok}})}{1+B_{\text{crit}}/b_{\text{tok}}} $$
+
+$N_{\text{DP}}b_{\text{tok}}$이 $B_{\text{crit}}$를 넘어서면 GPU를 더 넣어도 학습 시간은 $S_{\min}$ 근처에서 거의 줄지 않고, 처리하는 Token 수(연산 비용)만 늘어난다.
+
+7.1절의 조건과 합치면 DP 확장의 상한이 드러난다. Node 간 DP에서는 통신을 숨기기 위해 $b_{\text{tok}}\gtrsim7{,}900$이 필요했으므로, DP 차수 1,024에서는 Global Batch가 최소 $1024\times7912\approx8.1$M Token이 된다. 이 값이 해당 학습의 $B_{\text{crit}}$보다 크면 GPU를 1,024개로 늘린 이득 대부분이 데이터 낭비로 사라진다. GPU당 Token 수를 줄이면 Batch는 작아지지만 통신이 드러난다.
+
+Tensor Parallelism과 Pipeline Parallelism은 Sample 하나의 연산을 여러 GPU에 나누므로, 전체 GPU 수를 늘리면서도 DP 차수 $N_{\text{DP}}=N/(\text{TP}\times\text{PP})$와 Global Batch를 작게 유지할 수 있다. 메모리 외에 이것이 DP만으로 GPU 수천 개를 쓰지 않는 두 번째 이유다.
+
+Batch를 키울 때는 Learning Rate도 함께 조정해야 한다. Goyal et al.([Accurate, Large Minibatch SGD](https://arxiv.org/abs/1706.02677), 2017)은 SGD에서 Batch에 비례해 Learning Rate를 키우고 초반에 Warmup을 두는 방법으로 ImageNet을 Batch 8,192까지 학습했다. 이런 조정 규칙은 Step당 진전을 Batch에 맞추는 방법이며, $B\gg B_{\text{crit}}$에서 Step 수가 $S_{\min}$ 아래로 줄지 않는다는 한계는 그대로다.
+
+#### Critical Batch Size 시뮬레이터
+
+```{ojs}
+viewof cbs_crit = Inputs.range([0.5, 32], {value: 4, step: 0.5, label: "가정한 B_crit (M Tokens)"})
+viewof cbs_tok = Inputs.range([1024, 65536], {value: 8192, step: 1024, label: "GPU당 Token 수 b_tok"})
+viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024, label: "DP 차수 N_DP"})
+```
+
+```{ojs}
+{
+  const crit = cbs_crit * 1e6;
+  const batch = cbs_n * cbs_tok;
+  const s = (B) => 1 + crit / B;
+  const e = (B) => 1 + B / crit;
+  const curve = d3.range(-2, 2.01, 0.05).map((x) => Math.pow(10, x) * crit).flatMap((B) => [
+    {ratio: B / crit, v: s(B), series: "S / S_min (Step 수)"},
+    {ratio: B / crit, v: e(B), series: "E / E_min (처리 Token 수)"}
+  ]);
+  const now = batch / crit;
+  const chart = Plot.plot({
+    height: 260,
+    marginLeft: 50,
+    x: {label: "B / B_crit", type: "log", domain: [0.01, 100]},
+    y: {label: "최소값 대비 배수", type: "log", domain: [1, 101], grid: true},
+    color: {legend: true, domain: ["S / S_min (Step 수)", "E / E_min (처리 Token 수)"], range: ["#4c78a8", "#f58518"]},
+    marks: [
+      Plot.line(curve, {x: "ratio", y: "v", stroke: "series"}),
+      Plot.ruleX([1], {stroke: "#999", strokeDasharray: "4,3"}),
+      Plot.ruleX([now], {stroke: "#e45756"}),
+      Plot.dot([{ratio: now, v: s(batch)}, {ratio: now, v: e(batch)}], {x: "ratio", y: "v", fill: "#e45756", r: 4})
+    ]
+  });
+  return html`${simCards([
+    ["Global Batch", `${(batch / 1e6).toFixed(2)} M Tokens`],
+    ["B / B_crit", now.toFixed(2)],
+    ["Step 수 (S_min 대비)", `${s(batch).toFixed(2)}×`],
+    ["처리 Token 수 (E_min 대비)", `${e(batch).toFixed(2)}×`]
+  ])}${chart}`;
+}
+```
+
+$B_{\text{crit}}$는 모델, 데이터, 목표 Loss에 따라 달라지는 값이며 슬라이더의 값은 가정이다. 곡선은 McCandlish et al.의 $S$-$E$ 관계식을 그대로 그린 것이다.
 
 ### 33. Model FLOPs Utilization (MFU)
 
@@ -2800,6 +3146,8 @@ GPU당 남는 메모리는 명목상 10GB 정도다.
 | Tensor Parallelism       | 개별 Layer 연산과 Tensor 크기         |
 | Pipeline Parallelism     | GPU당 Layer 수                   |
 
+메모리만이 이유는 아니다. GPU 수를 DP 차수로만 늘리면 Global Batch가 커지는데, 7.1절의 조건 때문에 GPU당 Token 수를 줄이는 데에도 한계가 있고, 32절의 Critical Batch Size를 넘은 Batch는 Step 수를 줄이지 못한다. TP와 PP는 Sample 하나의 연산을 나누므로 DP 차수와 Global Batch를 키우지 않고 GPU 수를 늘릴 수 있다.
+
 이제 왜 대규모 학습에서는 FSDP 하나만 사용하는 것이 아니라 DP, TP, PP를 함께 조합하는지 이해할 수 있다.
 
 ## Part 12. 실습 프로젝트
@@ -3039,6 +3387,18 @@ CPU Offloading과 CPU-GPU 연산 및 메모리 배치.
 
 CPU 및 NVMe까지 확장한 계층적 메모리 관리.
 
+**7. [Reducing Activation Recomputation in Large Transformer Models](https://arxiv.org/abs/2205.05198) (2022)**
+
+Layer당 Activation Memory 공식과 Selective Activation Recomputation.
+
+**8. [An Empirical Model of Large-Batch Training](https://arxiv.org/abs/1812.06162) (2018)**
+
+Gradient Noise Scale과 Critical Batch Size. DP로 Global Batch를 키울 때의 통계적 한계.
+
+**9. [Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour](https://arxiv.org/abs/1706.02677) (2017)**
+
+Batch에 비례한 Learning Rate 조정과 Warmup.
+
 ### 43. 공식 문서와 소스 코드
 
 | 자료                                                                                                                                      | 중점적으로 볼 부분                        |
@@ -3095,6 +3455,20 @@ $$ V_{\text{DDP}}=2\frac{N-1}{N}M $$
 $$ V_{\text{FSDP}}=3\frac{N-1}{N}M $$
 
 동일한 Parameter/Gradient 통신 Dtype, Forward/Backward 재복원 기준.
+
+**Layer당 Activation Memory** (Korthikanti et al. 2022, 재계산·TP 없음, 16bit)
+
+$$ M_{\text{layer}}=SBH\left(34+\frac{5AS}{H}\right) $$
+
+FlashAttention을 쓰면 $5AS/H$ 항이 빠진다.
+
+**통신이 숨겨지는 GPU당 Token 수**
+
+$$ b_{\text{tok}}\ge\frac{uF}{W} $$
+
+**Critical Batch Size** (McCandlish et al. 2018)
+
+$$ S=S_{\min}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right) $$
 
 **Model FLOPs Utilization**
 

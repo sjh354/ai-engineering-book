@@ -71,7 +71,7 @@ flowchart LR
 
 한 모델에 DP, TP, PP, CP, EP를 동시에 적용할 수 있다. 이것이 다차원 Parallelism의 출발점이다.
 
-### 1.2 병렬화가 해결하는 세 가지 문제
+### 1.2 병렬화가 해결하는 네 가지 문제
 
 병렬화의 목적을 구분해야 올바른 전략을 선택할 수 있다.
 
@@ -80,10 +80,25 @@ flowchart LR
 | Memory capacity        | 모델이 GPU에 들어가지 않음       | FSDP, TP, PP, EP      |
 | Compute scalability    | 학습 시간이 너무 오래 걸림        | DP, TP, PP, EP        |
 | Activation scalability | Context가 너무 길어서 OOM 발생 | SP, CP, Checkpointing |
+| Batch size 상한          | GPU를 늘릴수록 Global batch가 수렴에 유리한 크기를 넘음 | TP, CP (DP 대신)      |
 
 예를 들어 70B 모델이 단일 GPU에 들어가지 않는 문제와, 7B 모델을 더 빠르게 학습시키고 싶은 문제는 완전히 다르다.
 
-전자는 모델 상태를 분할해야 하고, 후자는 DP만으로도 해결할 수 있는 경우가 많다.
+전자는 모델 상태를 분할해야 하고, 후자는 GPU 수가 크지 않다면 DP만으로도 해결할 수 있는 경우가 많다.
+
+네 번째 문제는 모델이 FSDP로 충분히 들어가더라도 생긴다. DP rank는 각자 최소 한 개의 Sequence를 처리해야 하므로 DP degree가 곧 Global batch의 하한이 된다. 그런데 Global batch를 Critical Batch Size보다 키우면 Batch를 두 배로 늘려도 필요한 Step 수가 절반으로 줄지 않아, 같은 Loss에 도달하는 데 필요한 총 Token 수가 늘어난다. Critical Batch Size와 Gradient Noise Scale은 Chapter 6의 Critical Batch Size와 DP 확장의 한계 절에서 유도한다.
+
+Microbatch 크기를 $B_\mu$, Pipeline 한 번에 흘려보내는 Microbatch 수를 $m$이라고 하면 Token 단위 Global batch는 다음과 같다.
+
+$$ B_{\text{global}}S=D\,m\,B_\mu S $$
+
+1F1B Pipeline은 모든 Stage를 채우려면 $m\ge P$가 필요하고, Bubble 비율 $(P-1)/(m+P-1)$을 줄이려면 $m$이 그보다 커야 한다(Chapter 8). $m\ge P$와 $N=DTPC$에서 $D\cdot m\ge D\cdot P=N/(TC)$이므로:
+
+$$ \boxed{ B_{\text{global}}S\ \ge\ \frac{N}{TC}B_\mu S } $$
+
+이 하한을 낮추는 것은 TP와 CP뿐이다. PP는 DP를 줄여 주지만 그만큼 Microbatch를 더 요구하므로 Batch 하한을 낮추지 못한다.
+
+16,384개 GPU에서 8,192 Token Sequence를 DP만으로 학습하면 Global batch가 최소 $16384\times8192\approx134\text{M}$ Token이다. Llama 3 405B는 같은 GPU 수에서 $TP=8,\ PP=16,\ DP=128$을 쓰고 DP rank당 16개 Sequence($m=P=16,\ B_\mu=1$)를 처리해 Global batch를 $128\times16\times8192\approx16\text{M}$ Token으로 유지했다. 위 식의 하한 $16384\times8192/8\approx16\text{M}$과 정확히 같다. 128K Context 단계에서는 $CP=16$을 추가하고 DP를 8로 줄여 같은 16M Token batch를 유지했다([Llama 3 논문](https://arxiv.org/abs/2407.21783) Table 4).
 
 ## Part 2. 3D Parallelism
 
@@ -453,7 +468,7 @@ $$ O_i=\operatorname{softmax} \left(\frac{Q_iK_{\text{global}}^T}{\sqrt{d_h}}\ri
 
 ### 6.1 기본 알고리즘
 
-모든 GPU의 KV를 All-Gather하면 구현은 간단하지만 메모리 사용량이 증가한다.
+모든 GPU의 KV를 All-Gather하면 구현은 간단하지만 Layer마다 전체 KV를 잠시 보관해야 한다. 이 방식도 KV가 작은 GQA 모델에서는 실제로 쓰인다(6.6절).
 
 Ring Attention은 KV block을 GPU 사이에서 순환시키면서 Attention을 점진적으로 계산한다.
 
@@ -724,6 +739,31 @@ def ring_attention(q, k, v, group):
 
 위 코드는 알고리즘 이해를 위한 Forward 구현이지, 학습에 바로 사용할 수 있는 고성능 Ring Attention kernel은 아니다.
 
+### 6.6 Ring 외의 CP 구현 방식
+
+Ring Attention은 CP의 여러 구현 중 하나다. Megatron-LM은 `--cp-comm-type` 옵션으로 `p2p`, `allgather`, `a2a`, `a2a+p2p` 네 가지를 고르게 하고, Layer마다 다른 방식을 지정할 수도 있다. 이름은 Megatron-LM이 정한 옵션 값이다.
+
+**All-Gather KV**: Attention 직전에 CP group 전체의 K, V를 All-Gather한 뒤, 로컬 Query로 전체 KV에 대한 Attention을 한 번에 계산한다. 받는 양은 Ring과 같은 $\frac{C-1}{C}A_{KV}$이지만, 통신이 끝나야 Attention을 시작할 수 있어 Ring처럼 Block 단위로 겹치기 어렵고, Layer마다 전체 KV $A_{KV}$를 잠시 보관해야 한다. 대신 Document mask처럼 복잡한 Mask를 처리하기 쉽다. Llama 3는 이 두 가지 이유로 All-Gather 방식을 택했다. GQA 덕분에 K, V가 Q보다 훨씬 작아서 노출되는 All-Gather 지연이 작고, Mask를 유연하게 다룰 수 있다는 것이다. Causal 불균형은 Sequence를 $2C$개 Chunk로 나누고 $i$번째 Rank에 $i$번째와 $(2C-1-i)$번째 Chunk를 주는 방식(6.4절의 Zigzag와 같은 원리)으로 맞췄다.
+
+**Ulysses (All-to-All)**: DeepSpeed-Ulysses는 Attention 직전에 All-to-All로 Q, K, V를 "Sequence 분할, 전체 Head"에서 "전체 Sequence, Head 분할"로 바꾼다. 그러면 각 GPU가 $H_q/C$개 Head에 대해 전체 Sequence의 Attention을 로컬에서 계산할 수 있고, 끝나면 출력 O를 다시 All-to-All로 Sequence 분할 상태로 돌린다. GPU당 송신량은 로컬 Q, K, V, O 크기의 $\frac{C-1}{C}$배다.
+
+$$ V_{\text{Ulysses}}\approx\frac{C-1}{C}\cdot\frac{S}{C}B(2H_q+2H_{kv})d_hb $$
+
+Ring의 송신량이 $C$와 거의 무관하게 $A_{KV}$에 가까운 반면, Ulysses는 $1/C$로 줄어든다. 각 GPU가 전체 Sequence를 보므로 Causal 불균형도 생기지 않는다. 그러나 KV head를 GPU에 나눠야 하므로 KV head를 복제하지 않는 한 $C\le H_{kv}$이고, TP가 이미 Head를 나눴다면 $C\le H_{kv}/T$다. All-to-All은 Attention 계산 전후의 Critical path에 있어서 Ring보다 Overlap이 어렵다.
+
+**Hybrid (`a2a+p2p`)**: NVLink 도메인 안에서는 Ulysses로 Head를 나누고, 도메인 사이에서는 Ring으로 KV를 순환시킨다. Megatron-LM에서는 `--hierarchical-context-parallel-sizes`로 두 단계의 크기를 정하며, 두 크기의 곱이 CP degree가 되어야 한다. Ulysses의 $C\le H_{kv}$ 제약과 Ring의 노드 간 대역폭 부담을 나눠 갖는 구성이다.
+
+5.2절의 70B 모델($H_q=64,\ H_{kv}=8,\ d_h=128$)로 $S=131072,\ C=8,\ B=1$, BF16, TP=1, Layer 하나의 Forward를 계산하면 다음과 같다. 비교를 위해 KV head가 64개인 MHA 모델도 함께 적었다.
+
+| 방식 | 통신 primitive | GPU당 송신·수신량 (GQA, $H_{kv}=8$) | GPU당 송신·수신량 (MHA, $H_{kv}=64$) | Overlap | 주요 제약 |
+| ---- | ---- | ---- | ---- | ---- | ---- |
+| Ring (`p2p`) | P2P | 448 MiB | 3,584 MiB | KV block 단위로 연산과 겹침 | Causal에는 Zigzag 필요 |
+| All-Gather KV (`allgather`) | All-Gather | 448 MiB (+ 전체 KV 512 MiB 보관) | 3,584 MiB (+ 4,096 MiB 보관) | 어려움 | KV가 크면 메모리 부담 |
+| Ulysses (`a2a`) | All-to-All | 504 MiB | 896 MiB | 어려움 | $C\le H_{kv}/T$ |
+| Hybrid (`a2a+p2p`) | All-to-All + P2P | 두 단계 크기에 따라 다름 | 두 단계 크기에 따라 다름 | Ring 단계는 겹침 | 두 단계 크기의 곱 = $C$ |
+
+GQA 모델에서는 KV가 Q의 1/8이므로 Ring과 All-Gather의 통신량이 이미 작고, Ulysses는 큰 Q와 O까지 옮기므로 오히려 조금 많다. MHA 모델에서는 KV가 Q만큼 커서 Ulysses의 통신량이 Ring의 1/4 수준이다. 그래서 KV head가 적은 LLM 학습에서는 Ring이나 All-Gather가, Head 수가 많고 KV를 나누기 쉬운 모델에서는 Ulysses가 유리하다. CP를 크게 키워야 하면 Hybrid로 Ulysses를 NVLink 안에 두고 남은 차원을 Ring으로 처리한다.
+
 ## Part 7. DeviceMesh와 Process Group
 
 ### 7.1 DeviceMesh가 필요한 이유
@@ -878,9 +918,10 @@ Local shape:  [4096, 8192]
     {name: "PCIe 4.0 ×16", bw: 31.5},
     {name: "PCIe 5.0 ×16", bw: 63},
     {name: "400 Gbps InfiniBand 포트", bw: 50},
+    {name: "800 Gbps NIC 포트", bw: 100},
     {name: "A100 SXM NVLink", bw: 300},
     {name: "H100 SXM NVLink", bw: 450},
-    {name: "B200 NVLink", bw: 900}
+    {name: "B200·GB200 NVLink", bw: 900}
   ];
   return Plot.plot({
     width: 640, height: 260, marginLeft: 180, marginRight: 70,
@@ -895,7 +936,7 @@ Local shape:  [4096, 8192]
 }
 ```
 
-이론적인 비교다. NVLink는 GPU당 집계 대역폭이고 InfiniBand는 단일 포트 기준이다. 실제 Collective 대역폭은 NIC 수, PCIe 경로, Switch, 프로토콜 및 네트워크 혼잡에 따라 달라진다.
+이론적인 비교다. NVLink는 GPU당 집계 대역폭이고 InfiniBand와 NIC는 단일 포트 기준이다. GPU마다 NIC가 하나씩 붙는 구성에서는 포트 대역폭이 곧 GPU당 Scale-out 대역폭이다. B200(HGX, 8 GPU)과 GB200 NVL72(72 GPU)는 GPU당 NVLink 대역폭이 같고, 그 대역폭으로 묶이는 GPU 수가 다르다(8.4절). 실제 Collective 대역폭은 NIC 수, PCIe 경로, Switch, 프로토콜 및 네트워크 혼잡에 따라 달라진다.
 
 ### 8.2 Parallelism별 통신 특성
 
@@ -969,6 +1010,25 @@ NCCL_DEBUG_SUBSYS=INIT,GRAPH \
 torchrun --nproc_per_node=8 train.py
 ```
 
+### 8.4 NVLink 도메인이 72 GPU일 때의 Mapping
+
+지금까지는 NVLink 도메인이 8 GPU 노드 하나라고 가정했다. GB200·GB300 NVL72는 한 랙의 GPU 72개를 NVLink Switch로 묶어 하나의 NVLink 도메인으로 만든다. 구조는 Chapter 7의 NVLink 도메인의 확장: 서버에서 랙으로 절에서 다룬다. Topology 관점에서 달라지는 것은 두 가지다.
+
+- GPU당 NVLink 대역폭(단방향 900 GB/s)으로 통신할 수 있는 GPU 수가 8에서 72로 늘어난다.
+- 랙 밖으로 나가는 Scale-out은 GB300 NVL72 기준 GPU당 800 Gb/s(약 100 GB/s) NIC 하나다([NVIDIA GB300 NVL72](https://www.nvidia.com/en-us/data-center/gb300-nvl72/)). NVLink와의 차이는 약 9배다.
+
+Rank mapping 원칙도 "TP는 노드 안"에서 "통신이 잦은 차원의 곱을 NVLink 도메인 크기 $D_{\text{NVL}}$ 안에 넣는다"로 일반화된다.
+
+$$ T\cdot C\cdot E_P\ \le\ D_{\text{NVL}} $$
+
+8 GPU 노드에서는 $T=8$만으로 도메인이 가득 차므로 EP의 All-to-All과 CP의 KV 교환이 노드 사이 네트워크로 나간다. $D_{\text{NVL}}=72$이면 $T=4,\ E_P=16$이나 $T=8,\ C=8$처럼 64개 GPU를 쓰는 그룹도 도메인 안에 들어가고, DP와 PP만 Scale-out으로 보낼 수 있다. 가장 크게 달라지는 것은 MoE의 EP다. 8 GPU 노드에서는 Token dispatch가 GPU당 50\~100 GB/s의 Scale-out을 지나야 했지만, EP group 전체가 NVL72 안에 있으면 900 GB/s NVLink로 처리된다. TP를 72까지 키우는 것은 아니다. TP 통신은 Layer마다 일어나고 TP가 커질수록 GPU당 GEMM이 작아지므로, 늘어난 도메인은 주로 EP와 CP에 쓴다.
+
+72는 $2^3\times3^2$이어서 2의 거듭제곱 크기의 그룹은 도메인 안에 최대 64개까지만 들어간다. 그룹 크기가 64인데 Rank를 앞에서부터 연속으로 채우면 두 번째 그룹부터 랙 경계를 넘으므로, 그룹이 랙 경계에서 시작하도록 Rank 순서를 정하고 남는 GPU의 용도를 따로 정해야 한다.
+
+Scale-out 쪽에서는 Rail-optimized 구조가 Mapping에 영향을 준다. GPU와 NIC를 1:1로 붙이고, 각 노드에서 같은 번호의 GPU에 붙은 NIC들을 같은 Leaf switch(Rail)에 연결하는 구조다. 이 구조에서는 노드마다 같은 Local rank를 가진 GPU끼리 통신할 때 Switch 하나만 거친다. 그래서 DP와 PP group은 노드마다 같은 Local rank의 GPU로 구성하는 것이 유리하다. 14.3절의 배치에서 PP stage가 노드 사이를 같은 위치의 GPU끼리 연결하는 것도 이 구조와 맞는다.
+
+Dense 모델에서는 효과가 상대적으로 작다. 12.4절 코드에서 `GPUS_PER_NODE = 72`로 바꿔 실행하면 64 GPU 전체가 하나의 도메인에 들어가 DP Gradient 동기화가 NVLink로 처리되지만, 가장 빠른 구성의 Step time은 54.9초($DP=1,\ TP=2,\ PP=8,\ CP=4$)에서 54.6초($DP=2,\ TP=2,\ PP=4,\ CP=4$)로 약 0.5% 줄어든다. 이 예시에서 자주 일어나는 TP·CP 통신은 이미 8 GPU 노드 안에 있었고, DP 통신은 Step마다 한 번뿐이기 때문이다. 코드는 PP 통신을 항상 Scale-out 대역폭으로 계산하므로 PP가 도메인 안에 들어가는 효과는 반영하지 않는다.
+
 ## Part 9. Memory Budget 설계
 
 ### 9.1 모델의 전체 메모리 구성
@@ -1028,7 +1088,59 @@ $$ M_{\text{Z3}}\approx \frac{16P_m}{TPD_s} $$
 
 FSDP는 Forward 및 Backward 시점에 Parameter All-Gather를 수행하므로 실제 Peak memory는 마지막 공식보다 크다.
 
-### 9.3 대화형 Memory Budget Planner
+### 9.3 Activation memory 공식
+
+Model State와 달리 Activation $M_A$는 Sequence length와 Microbatch 크기에 비례한다. Korthikanti et al. (2022)은 BF16 Activation과 1 Byte Dropout mask를 가정하고 Layer 하나가 Backward를 위해 저장하는 Activation을 다음과 같이 계산했다. Tensor별 유도는 Chapter 6의 Layer당 전체 Activation Memory 절에서 한다.
+
+$$ M_{A,\text{layer}}=SB_\mu H\left(34+\frac{5H_qS}{H}\right)\ \text{Byte} $$
+
+$34SB_\mu H$는 Linear·Norm 입력과 GeLU 입력·출력(폭 $4H$)처럼 Token 수에 비례하는 Tensor들의 합이고, $5H_qS^2B_\mu$는 Softmax 출력과 Attention Dropout의 mask·출력처럼 Token 수의 제곱에 비례하는 Tensor들이다. 상수 34는 GeLU MLP와 Dropout을 쓰는 GPT 구조 기준이므로, SwiGLU를 쓰거나 Dropout을 끄면 값이 조금 달라진다.
+
+이 식을 각 병렬화 차원에 적용하면 다음과 같다.
+
+- FlashAttention은 Score를 저장하지 않으므로 $5H_qS/H$ 항이 사라진다. 70B 모델($H_q=64,\ H=8192$)에서 $S=8192$이면 이 항이 320으로 34의 9배가 넘으므로, Long-context 학습에서는 FlashAttention이나 Attention 부분 Recompute가 사실상 필수다.
+- TP와 SP를 함께 쓰면 두 항이 모두 TP group에 나뉘어 $1/T$가 된다. TP만 쓰고 SP를 쓰지 않으면 Norm·Dropout 구간이 복제되어 $1/T$로 줄지 않는다(Chapter 7).
+- CP는 각 GPU의 Token 수를 $S/C$로 줄인다.
+
+FlashAttention과 TP+SP, CP를 쓸 때 GPU 하나가 Layer당 저장하는 Activation은:
+
+$$ M_{A,\text{layer}}\approx\frac{34\,SB_\mu H}{TC} $$
+
+PP는 이 값을 줄이지 않는다. 1F1B에서 첫 Stage는 첫 Backward가 시작되기 전까지 $\min(m,P)$개 Microbatch의 Activation을 들고 있다(Chapter 8의 1F1B Activation Memory 분석). 첫 Stage가 맡은 Layer는 $L/P$개이므로, $m\ge P$일 때:
+
+$$ \boxed{ M_A^{\text{stage 0}}\approx\frac{L}{P}\cdot P\cdot\frac{34\,SB_\mu H}{TC}=\frac{34\,LSB_\mu H}{TC} } $$
+
+$P$가 약분되어 사라진다. PP를 4로 나누면 Stage당 Layer는 1/4이 되지만 동시에 보관하는 Microbatch가 4개가 되기 때문이다. 모델과 Sequence length가 정해져 있으면 Activation을 줄이는 주된 수단은 $T$, $C$, $B_\mu$, Recompute다.
+
+14.1절의 70B 모델($L=80,\ H=8192$)을 $S=8192,\ B_\mu=1,\ T=4$로 학습하면 $34\times80\times8192\times8192/4\approx45.6$ GB이고, $C=2$를 추가하면 22.8 GB가 된다. 12.4절 코드의 `34 * tokens * HIDDEN / s.tp`가 SP를 가정한 Layer당 값이고, `(LAYERS / s.pp) * s.pp`가 첫 Stage의 $L/P$개 Layer와 $P$개 Microbatch를 곱한 값이다. 코드의 `is_valid`가 $m\ge P$를 확인하므로 이 곱은 항상 $L$이 된다.
+
+#### 첫 Stage Activation 계산기
+
+```{ojs}
+viewof stgact_mb = Inputs.range([1, 8], {value: 1, step: 1, label: "Microbatch size"})
+viewof stgact_s = Inputs.select(new Map([["4K", 4096], ["8K", 8192], ["32K", 32768], ["128K", 131072]]), {value: 8192, label: "Sequence length"})
+viewof stgact_t = Inputs.radio([1, 2, 4, 8], {value: 4, label: "TP degree (SP 사용)"})
+viewof stgact_p = Inputs.select([1, 2, 4, 8, 16], {value: 4, label: "PP degree"})
+viewof stgact_c = Inputs.select([1, 2, 4, 8, 16], {value: 1, label: "CP degree"})
+```
+
+```{ojs}
+{
+  const L = 80, H = 8192;
+  const perLayer = 34 * stgact_mb * (stgact_s / stgact_c) * H / stgact_t;
+  const layers = L / stgact_p;
+  const total = perLayer * layers * stgact_p;
+  return simCards([
+    ["Layer당 Activation", `${(perLayer / 1e9).toFixed(2)} GB`],
+    ["첫 Stage Layer 수 × 보관 Microbatch 수", `${layers} × ${stgact_p}`],
+    ["첫 Stage Activation", `${(total / 1e9).toFixed(1)} GB`]
+  ]);
+}
+```
+
+70B 모델($L=80,\ H=8192$), FlashAttention, TP+SP, 1F1B와 $m\ge P$를 가정한 decimal GB다. PP degree를 바꿔도 첫 Stage Activation이 변하지 않는 것을 확인할 수 있다. 이 값을 9.4절 Planner의 Activation 입력에 넣으면 된다.
+
+### 9.4 대화형 Memory Budget Planner
 
 #### GPU Cluster Memory Budget Planner
 
@@ -1081,7 +1193,7 @@ viewof mb_tmp = Inputs.range([0, 32], {value: 8, step: 1, label: "Temporary buff
 
 Dense 모델, 균등한 파라미터 분할, decimal GB 기준이다. 실제 FSDP unshard peak, Embedding 불균형, Allocator fragmentation 등은 별도 측정해야 한다.
 
-### 9.4 Activation Checkpointing과의 관계
+### 9.5 Activation Checkpointing과의 관계
 
 Activation을 저장하지 않고 Backward에서 다시 계산하면 메모리를 절약할 수 있다.
 
@@ -1315,6 +1427,8 @@ GPU를 두 배 늘리면서 Global batch도 두 배 증가시키는 경우다.
 
 이상적이라면 Step time은 동일하고 Throughput은 두 배가 된다.
 
+그러나 Weak scaling은 Global batch가 Critical Batch Size에 닿으면 멈춘다. 그 뒤로 Global batch를 더 키우면 초당 처리 Token 수는 늘어도 목표 Loss까지 필요한 총 Token 수가 함께 늘어서 학습 완료 시간이 GPU 수만큼 줄지 않는다. 1.2절의 하한 $B_{\text{global}}S\ge NB_\mu S/(TC)$ 때문에, Global batch를 고정한 채 GPU를 더 늘리려면 $T$나 $C$를 키워야 한다. 이 시점부터는 GPU당 연산량이 줄어드는 Strong scaling이 되고, Layer마다 일어나는 TP·CP 통신이 연산에 비해 커진다. 도입부의 질문처럼 GPU를 두 배 늘렸는데 학습 속도가 1.3배만 빨라지는 원인 중 하나가 이 전환이다.
+
 #### Strong Scaling
 
 8 GPU를 기준으로 한 가상의 성능 측정 결과
@@ -1421,6 +1535,10 @@ $$ N=DTPC $$
 $$ M_{\text{peak}}(\theta) \leq M_{\text{GPU}} $$
 
 $$ B_{\text{global}} =D B_\mu M_{\text{microbatches}} $$
+
+$$ M_{\text{microbatches}}\ge P,\qquad B_{\text{global}}S\le B_{\text{crit}} $$
+
+마지막 식은 Token 단위 Global batch가 Critical Batch Size $B_{\text{crit}}$를 넘지 않아야 한다는 조건이다. 두 식을 합치면 $N B_\mu S/(TC)\le B_{\text{crit}}$이 되어, GPU 수 $N$이 커질수록 허용되는 $TC$의 최솟값이 올라간다(1.2절).
 
 추가로 Attention head divisibility, Expert divisibility, Layer partition, 물리적 Topology 등의 제약이 존재한다.
 
@@ -1801,7 +1919,7 @@ $$ \boxed{TP=4,\ PP=4,\ CP=2,\ DP=2} $$
 
 NVIDIA의 Megatron 공식 가이드에도 64 GPU에서 70B급 모델을 위한 동일한 차원 구성이 예시로 제시되어 있다.
 
-8K Sequence에서 CP를 쓰는 이유는 Long-context가 아니라 Activation 메모리다. 12.4절 코드로 계산하면 CP 없이 $TP=4,\ PP=4,\ DP=4$로 구성할 때 GPU당 메모리가 84.3 GB로 80 GB를 넘는다. 1F1B에서 첫 Stage는 Microbatch $p$개분의 Activation을 저장해야 하기 때문이다. CP=2로 Sequence를 나누면 GPU당 Activation이 절반이 되어 61.4 GB로 줄어든다. 반면 Model State는 14.2절에서 본 것처럼 DP×CP 그룹으로 sharding되므로 DP를 CP로 바꿔도 늘어나지 않는다.
+8K Sequence에서 CP를 쓰는 이유는 Long-context가 아니라 Activation 메모리다. 12.4절 코드로 계산하면 CP 없이 $TP=4,\ PP=4,\ DP=4$로 구성할 때 GPU당 메모리가 84.3 GB로 80 GB를 넘는다. 1F1B에서 첫 Stage는 Microbatch $p$개분의 Activation을 저장해야 하기 때문이다(9.3절). CP=2로 Sequence를 나누면 GPU당 Activation이 절반이 되어 61.4 GB로 줄어든다. 반면 Model State는 14.2절에서 본 것처럼 DP×CP 그룹으로 sharding되므로 DP를 CP로 바꿔도 늘어나지 않는다.
 
 #### 64 GPU의 물리적 배치 예시
 
@@ -2347,7 +2465,9 @@ RTX 3090 한 장처럼 단일 GPU만 확보할 수 있다면, CPU Gloo backend�
 | Dense 4D Parallelism   | $N=DTPC$                                    |
 | Expert DP 분해 예시        | $D_{\text{dense}}=E_PD_{\text{expert}}$   |
 | Global batch           | $B_g=DB_\mu M$                             |
+| Batch 하한               | $B_gS\ge NB_\mu S/(TC)$                     |
 | SP Activation          | $BSHb/T$                                    |
+| 1F1B 첫 Stage Activation | $34LSB_\mu H/(TC)$                          |
 | CP KV 통신량              | $(C-1)A_{KV}/C$                            |
 | Full Shard Model State | $16P_m/(TPD_s)$                             |
 | 통신 비용                  | $\alpha+\beta V$                            |

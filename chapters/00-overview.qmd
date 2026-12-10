@@ -7,26 +7,36 @@ execute:
 
 ## 1. 전체 학습 지도
 
+이 책은 GPU 하드웨어에서 출발해 위 계층으로 쌓아 올리는 순서로 구성되어 있다. 아래 지도에서 위쪽이 기반 계층이고, 각 계층의 오른쪽 끝에 그 계층을 다루는 장을 적었다.
+
 ::::: {.bands .axis-down}
 ::: {.band}
-[**Foundation Model**]{.band-name} [[Transformer]{.chip} [Attention]{.chip} [MoE]{.chip} [사전학습]{.chip}]{.band-items}
+[**GPU 하드웨어·커널**]{.band-name} [[GPU 아키텍처]{.chip} [메모리 계층]{.chip} [Roofline Model]{.chip} [CUDA]{.chip} [Triton]{.chip}]{.band-items} [Chapter 1\~2]{.band-ch}
 :::
 
 ::: {.band}
-[**모델 학습 및 특화**]{.band-name} [[Fine-tuning]{.chip} [Knowledge Distillation]{.chip} [Continual Learning]{.chip} [Catastrophic Forgetting]{.chip}]{.band-items}
+[**Transformer 연산**]{.band-name} [[Attention]{.chip} [GQA·MLA]{.chip} [RoPE]{.chip} [KV Cache]{.chip} [Prefill·Decode]{.chip}]{.band-items} [Chapter 3]{.band-ch}
 :::
 
 ::: {.band}
-[**분산 컴퓨팅**]{.band-name} [[Data Parallelism]{.chip} [Tensor Parallelism]{.chip} [Pipeline Parallelism]{.chip} [Expert Parallelism]{.chip}]{.band-items}
+[**Model Serving**]{.band-name} [[Quantization]{.chip} [PagedAttention]{.chip} [Batching]{.chip}\
+[vLLM]{.chip} [SGLang]{.chip} [TensorRT-LLM]{.chip}]{.band-items} [Chapter 4]{.band-ch}
 :::
 
 ::: {.band}
-[**Model Serving**]{.band-name} [[Quantization]{.chip} [KV Cache]{.chip} [Batching]{.chip}\
-[vLLM]{.chip} [SGLang]{.chip} [TensorRT-LLM]{.chip}]{.band-items}
+[**GPU 간 통신**]{.band-name} [[NVLink]{.chip} [InfiniBand]{.chip} [Collective Communication]{.chip} [NCCL]{.chip}]{.band-items} [Chapter 5]{.band-ch}
 :::
 
 ::: {.band}
-[**AI Swarm / Agent System**]{.band-name} [[Multi-Agent]{.chip} [Orchestration]{.chip} [Routing]{.chip}]{.band-items}
+[**분산 컴퓨팅**]{.band-name} [[Data Parallelism]{.chip} [Tensor Parallelism]{.chip} [Pipeline Parallelism]{.chip} [MoE·Expert Parallelism]{.chip} [3D Parallelism]{.chip}]{.band-items} [Chapter 6\~10]{.band-ch}
+:::
+
+::: {.band}
+[**모델 경량화 및 특화**]{.band-name} [[Knowledge Distillation]{.chip} [Fine-tuning]{.chip} [Continual Learning]{.chip} [Catastrophic Forgetting]{.chip}]{.band-items} [Chapter 11\~12]{.band-ch}
+:::
+
+::: {.band}
+[**AI Swarm / Agent System**]{.band-name} [[Multi-Agent]{.chip} [Orchestration]{.chip} [Routing]{.chip}]{.band-items} [Chapter 13]{.band-ch}
 :::
 
 ::: {.band}
@@ -34,17 +44,51 @@ execute:
 :::
 :::::
 
-| 분야                   | 해결하려는 문제                     |
-| -------------------- | ---------------------------- |
-| Distillation         | 작은 모델로 큰 모델의 성능을 재현하려면?      |
-| Model Specialization | 기존 능력을 유지하면서 특정 분야에 특화하려면?   |
-| Model Serving        | 모델을 빠르고 저렴하게 서비스하려면?         |
-| Data Parallelism     | 더 많은 데이터를 동시에 학습하려면?         |
-| Tensor Parallelism   | 거대한 레이어를 여러 GPU에서 계산하려면?     |
-| Pipeline Parallelism | 모델의 레이어들을 여러 GPU에 분산하려면?     |
-| Expert Parallelism   | MoE의 Expert들을 여러 GPU에 분산하려면? |
-| 3D Parallelism       | 여러 병렬화 전략을 동시에 적용하려면?        |
-| AI Swarm             | 여러 AI가 협력해서 복잡한 문제를 해결하려면?   |
+맨 아래의 Production AI Service는 특정 장이 아니라 위 계층을 모두 합친 결과이고, 8절에서 하나의 서비스 예시로 연결한다. Foundation Model을 처음부터 만드는 사전학습(데이터 구성, Scaling Law)과 DPO·RLHF·GRPO 같은 Preference·RL 기반 Post-training은 이 책의 장에서 다루지 않는다.
+
+| 분야                       | 해결하려는 문제                                | 해당 장                                                       |
+| ------------------------ | --------------------------------------- | ---------------------------------------------------------- |
+| GPU·Roofline             | 이 연산은 왜 느린가? 연산 성능과 메모리 대역폭 중 무엇이 병목인가? | [Chapter 1](01-gpu-roofline.qmd)                           |
+| CUDA·Triton              | 병목이 되는 연산을 직접 빠르게 만들려면?                 | [Chapter 2](02-cuda-triton.qmd)                            |
+| Transformer 연산           | 모델의 한 층은 어떤 연산을 하고 메모리를 얼마나 쓰는가?        | [Chapter 3](03-transformer.qmd)                            |
+| Model Serving            | 모델을 빠르고 저렴하게 서비스하려면?                    | [Chapter 4](04-model-serving.qmd)                          |
+| Collective Communication | GPU 사이에서 데이터를 얼마나 빨리 주고받을 수 있는가?        | [Chapter 5](05-distributed.qmd)                            |
+| Data Parallelism         | 더 많은 데이터를 동시에 학습하려면?                    | [Chapter 6](06-data-parallelism.qmd)                       |
+| Tensor Parallelism       | 거대한 레이어를 여러 GPU에서 계산하려면?                | [Chapter 7](07-tensor-parallelism.qmd)                     |
+| Pipeline Parallelism     | 모델의 레이어들을 여러 GPU에 분산하려면?                | [Chapter 8](08-pipeline-parallelism.qmd)                   |
+| Expert Parallelism       | MoE의 Expert들을 여러 GPU에 분산하려면?            | [Chapter 9](09-expert-parallelism.qmd)                     |
+| 3D Parallelism           | 여러 병렬화 전략을 동시에 적용하려면?                   | [Chapter 10](10-multidimensional-parallelism.qmd)          |
+| Distillation             | 작은 모델로 큰 모델의 성능을 재현하려면?                 | [Chapter 11](11-knowledge-distillation.qmd)                |
+| Model Specialization     | 기존 능력을 유지하면서 특정 분야에 특화하려면?              | [Chapter 12](12-model-specialization.qmd)                  |
+| AI Swarm                 | 여러 AI가 협력해서 복잡한 문제를 해결하려면?              | [Chapter 13](13-multi-agent-systems.qmd)                   |
+
+### 1.1 이 장의 절 순서
+
+이 장의 2\~7절은 책의 장 순서를 따르지 않는다. 무엇을 만들려는지를 먼저 보이기 위해 모델 경량화와 특화(2\~3절, Chapter 11\~12)에서 시작하고, 그 모델을 서비스하는 방법(4절, Chapter 4), 학습과 추론을 여러 GPU로 나누는 방법(5\~6절, Chapter 5\~10), 여러 Agent를 조합하는 시스템(7절, Chapter 13) 순서로 진행한다. 본문은 반대로 Chapter 1의 GPU 하드웨어에서 시작한다. 각 절 끝의 **이어서 읽을 장**에 그 내용을 자세히 다루는 장을 적었다.
+
+2\~7절에는 Compute-bound, Memory-bound, KV Cache, All-Reduce 같은 기반 계층의 용어가 설명 없이 나온다. 다음 1.2절은 이 용어들이 나오는 Chapter 1\~3과 Chapter 5의 내용을 짧게 미리 보여 준다.
+
+### 1.2 기반 계층 미리보기
+
+**연산 성능과 메모리 대역폭 (Chapter 1)**
+
+GPU에서 한 연산이 걸리는 시간은 연산량을 연산 성능으로 나눈 시간과, 읽고 쓰는 데이터 양을 메모리 대역폭으로 나눈 시간 중 긴 쪽으로 정해진다. 두 양의 비율을 **Arithmetic Intensity**라고 한다.
+
+$$ I=\frac{\text{FLOPs}}{\text{Bytes}} $$
+
+$I$가 GPU의 Ridge Point $P_{\text{peak}}/BW_{\text{memory}}$보다 낮으면 메모리 대역폭이 병목인 Memory-bound, 높으면 연산 성능이 병목인 Compute-bound다. 이 관계를 하나의 그래프로 그린 것이 **Roofline Model**이다. Chapter 1의 가상 GPU(140 TFLOPS, 1 TB/s)에서는 Ridge Point가 140 FLOP/Byte다.
+
+**Kernel 최적화 (Chapter 2)**
+
+Memory-bound 연산은 HBM을 오가는 횟수를 줄여서(Kernel Fusion, Tiling, Shared Memory 재사용) 빠르게 만들고, Compute-bound 연산은 Tensor Core를 제대로 사용해서 빠르게 만든다. CUDA와 Triton은 이 두 가지를 직접 제어하는 도구다.
+
+**Transformer 연산과 Prefill·Decode (Chapter 3)**
+
+Prefill은 Prompt의 토큰 여러 개가 같은 가중치를 함께 사용하므로 가중치를 한 번 읽어 여러 번 계산한다. Decode는 토큰 하나를 만들 때마다 가중치 전체와 KV Cache를 읽는다. Chapter 1의 계산에 따르면 7B 모델을 FP16으로 Batch 1 Decode할 때 위 가상 GPU에서 가중치를 읽는 시간은 14 ms이고 연산 시간은 0.1 ms다. 4.1절에서 작은 Batch의 Decode가 Memory-bound가 되기 쉽다고 하는 근거가 이 차이다. Decode의 Arithmetic Intensity 일반식은 Chapter 1의 LLM 추론에 Roofline Model을 적용하는 절에서 유도한다.
+
+**GPU 간 통신 (Chapter 5)**
+
+병렬화는 GPU 사이의 통신 비용을 대가로 메모리와 연산을 나누는 기술이다. Chapter 5는 메시지 하나를 보내는 시간을 고정 지연 $\alpha$와 Byte당 전송 시간 $\beta$로 나타낸 $T=\alpha+\beta M$ 모델을 세우고, 이 모델로 All-Reduce 같은 Collective의 비용을 계산한다. 연결 방식에 따라 $\beta$가 크게 다르다. Chapter 5의 대역폭 비교 기준으로 NVLink 4세대의 GPU당 대역폭은 450 GB/s이고 400 Gbps InfiniBand 포트는 50 GB/s로, 9배 차이가 난다. 통신이 잦은 병렬화를 서버 안에 두는 이유(6.2절)가 이 차이에서 나온다.
 
 ## 2. Knowledge Distillation (지식 증류)
 
@@ -151,6 +195,8 @@ Teacher 선정, 데이터 품질 관리, 학습 목표 설계, Student 아키텍
 - [DistilBERT (2019)](https://arxiv.org/abs/1910.01108)
 - [MiniLLM: Knowledge Distillation of Large Language Models (2023)](https://arxiv.org/abs/2306.08543)
 - [Distilling Step-by-Step (2023)](https://arxiv.org/abs/2305.02301)
+
+**이어서 읽을 장:** [Chapter 11. Knowledge Distillation](11-knowledge-distillation.qmd)에서 Temperature Scaling과 KL Divergence, Forward KL과 Reverse KL의 차이, Logit·Sequence·On-policy·Reasoning Distillation, 그리고 Teacher를 함께 실행하는 데 드는 GPU 메모리와 연산량을 다룬다.
 
 ## 3. General 성능을 유지하면서 모델 특화하기
 
@@ -276,6 +322,8 @@ MMLU, GSM8K, HumanEval 등의 범용 벤치마크와 직접 구축한 Domain Ben
 - [LoRA](https://arxiv.org/abs/2106.09685)
 - [Gradient Surgery for Multi-Task Learning](https://arxiv.org/abs/2001.06782)
 - [Learning without Forgetting](https://arxiv.org/abs/1606.09282)
+
+**이어서 읽을 장:** [Chapter 12. Model Specialization과 Catastrophic Forgetting](12-model-specialization.qmd)에서 Gradient Interference, EWC, Experience Replay, KL Regularization, LoRA·QLoRA, Model Merging(TIES, DARE)과 일반 능력 보존 평가를 다룬다.
 
 ## 4. Model Serving (모델 서빙)
 
@@ -407,6 +455,8 @@ GQA나 MLA가 모델 서빙에서 중요한 이유도 KV Cache의 크기를 줄�
 
 **공부할 프레임워크:** [vLLM](https://github.com/vllm-project/vllm), [SGLang](https://github.com/sgl-project/sglang), [TensorRT-LLM](https://github.com/NVIDIA/TensorRT-LLM), [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
+**이어서 읽을 장:** 4.1\~4.2절의 Prefill·Decode와 KV Cache 크기, GQA·MLA는 [Chapter 3](03-transformer.qmd)에서, 이 둘의 병목을 Roofline Model로 분석하는 방법과 Quantization의 효과는 [Chapter 1](01-gpu-roofline.qmd)에서 다룬다. 4.3\~4.4절의 서빙 엔진 구조(PagedAttention, Continuous Batching, Prefix Caching, Speculative Decoding, Prefill-Decode Disaggregation)와 성능 지표는 [Chapter 4](04-model-serving.qmd)에서 다룬다.
+
 ## 5. Parallelism (분산 병렬 처리)
 
 여기부터가 AI Infrastructure와 Distributed Training의 핵심이다.
@@ -444,6 +494,8 @@ $$ g=\frac{1}{N}\sum_{i=1}^{N}g_i $$
 대표 구현은 PyTorch DDP이다.
 
 추론에서는 Gradient 동기화가 필요 없기 때문에 모델 Replica마다 독립적으로 요청을 처리할 수 있다.
+
+**이어서 읽을 장:** [Chapter 6](06-data-parallelism.qmd)에서 DDP의 Gradient Bucket과 통신 Overlap, ZeRO·FSDP의 Sharding, Activation Checkpointing을 다룬다.
 
 ### 5.2 TP — Tensor Parallelism
 
@@ -486,6 +538,8 @@ DP와 달리 GPU 한 개에 전체 모델이 들어갈 필요가 없다.
 그래서 TP를 적용할 때는 NVLink, NVSwitch와 같은 고속 GPU Interconnect가 중요하다.
 
 대표적인 학습 구현은 Megatron-LM이다.
+
+**이어서 읽을 장:** [Chapter 7](07-tensor-parallelism.qmd)에서 Column Parallel과 Row Parallel을 짝지어 통신 횟수를 줄이는 Megatron-LM 방식, Attention의 Head 분할, Sequence Parallelism을 다룬다.
 
 ### 5.3 PP — Pipeline Parallelism
 
@@ -535,6 +589,8 @@ M1\~M4는 Micro-batch. 빈 칸은 GPU가 대기하는 Pipeline Bubble. Forward �
 그래도 시작과 종료 부분에는 유휴 시간이 발생할 수 있는데, 이를 **Pipeline Bubble**이라고 한다.
 
 대표적인 학습 스케줄링 방식에는 GPipe, 1F1B, Interleaved 1F1B 등이 있다.
+
+**이어서 읽을 장:** [Chapter 8](08-pipeline-parallelism.qmd)에서 Pipeline Bubble 비율, GPipe·1F1B·Interleaved 1F1B·Zero Bubble 스케줄의 차이와 Stage별 Activation 메모리를 다룬다.
 
 ### 5.4 EP — Expert Parallelism
 
@@ -601,6 +657,8 @@ EP에서 어려운 문제는 Expert별 부하가 균등하지 않다는 것이�
 - [Switch Transformers](https://arxiv.org/abs/2101.03961)
 - [GShard](https://arxiv.org/abs/2006.16668)
 - [DeepSeekMoE](https://arxiv.org/abs/2401.06066)
+
+**이어서 읽을 장:** [Chapter 9](09-expert-parallelism.qmd)에서 Router와 Top-K Gating, Load Balancing, All-to-All 통신 비용과 Expert Parallelism 구현을 다룬다.
 
 ### 5.5 DP, TP, PP, EP 비교
 
@@ -707,6 +765,8 @@ GPU 간 연결 구조, NVLink 대역폭, 노드 간 InfiniBand, 통신 지연, M
 
 EP, Context Parallelism, Sequence Parallelism까지 포함하면 더 복잡해진다. EP가 기존 DP나 TP의 Process Group을 재구성해서 사용하는 경우도 있으므로 모든 병렬화 차원을 무조건 곱해서 GPU 수를 계산하는 것도 옳지 않다.
 
+**이어서 읽을 장:** [Chapter 10](10-multidimensional-parallelism.qmd)에서 Context Parallelism과 Ring Attention, DeviceMesh와 Topology를 고려한 Rank 배치, Memory Budget과 다차원 통신 비용 모델, MFU, 70B Dense 모델과 671B MoE 모델의 Cluster 설계 예시를 다룬다.
+
 ### 6.3 추가로 반드시 알아야 하는 기술
 
 | 기술                       | 역할                                          |
@@ -773,6 +833,8 @@ flowchart LR
 :::::
 
 이것들을 알아야 Megatron-LM이나 DeepSpeed의 코드를 읽을 때 실제로 어떤 일이 일어나는지 이해할 수 있다.
+
+**이어서 읽을 장:** 위 그림은 각 Collective가 끝난 뒤의 결과만 나타낸다. 실제 NCCL은 중앙의 합산 노드 없이 Ring·Tree 알고리즘으로 GPU끼리 데이터를 나눠 주고받는다. 이 알고리즘들과 Alpha-Beta 통신 비용 모델, NVLink·InfiniBand 같은 연결 구조, NCCL 내부 구조는 [Chapter 5](05-distributed.qmd)에서 다룬다.
 
 **공부할 프레임워크:** [PyTorch Distributed](https://pytorch.org/docs/stable/distributed.html), [Megatron-LM](https://github.com/NVIDIA/Megatron-LM), [DeepSpeed](https://github.com/microsoft/DeepSpeed), [NCCL](https://github.com/NVIDIA/nccl).
 
@@ -870,6 +932,8 @@ Agent 수를 늘렸는데 비용만 증가하고 성능은 오히려 떨어질 �
 
 AutoGen은 2026년 12월 기준으로 저장소가 보관(archived) 상태이고, 새 사용자에게는 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 안내하고 있다. 개념을 익히는 자료로는 읽을 만하지만, 실제로 쓸 프레임워크로 고를 때는 다시 판단해야 한다.
 
+**이어서 읽을 장:** [Chapter 13](13-multi-agent-systems.qmd)에서 Orchestration 구조, Task Decomposition과 Routing, Agent 간 통신, Context Engineering, Multi-Agent Debate, 비용과 지연 시간 최적화, Multi-Agent 시스템의 성능 평가를 다룬다.
+
 ## 8. 이 모든 기술을 사용한다면?
 
 예를 들어 코딩에 특화된 AI 서비스를 만든다고 생각해 보자.
@@ -877,16 +941,44 @@ AutoGen은 2026년 12월 기준으로 저장소가 보관(archived) 상태이고
 ```{mermaid}
 flowchart TB
   S1["01 · <b>Foundation Model</b><br/>범용 70B 모델 선정"]
-  S2["02 · <b>Knowledge Distillation</b><br/>70B Teacher → 7B Student"]
-  S3["03 · <b>Domain Specialization</b><br/>코딩 데이터 + 범용 Replay 데이터로 학습"]
-  S4["04 · <b>Distributed Training</b><br/>DP · TP · PP · 필요시 EP 적용"]
-  S5["05 · <b>Evaluation</b><br/>코딩 성능 향상 및 General 성능 보존 검증"]
-  S6["06 · <b>Inference Optimization</b><br/>Quantization · KV Cache · Batching"]
-  S7["07 · <b>Model Serving</b><br/>vLLM / SGLang 기반 추론 서버 구축"]
-  S8["08 · <b>AI Swarm</b><br/>Planner · Coder · Tester · Reviewer 구성"]
-  S9["09 · <b>Production</b><br/>성능 · 비용 · 안정성 모니터링"]
-  S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9
+  subgraph BUILD["모델을 만드는 단계"]
+    S2["02 · <b>Knowledge Distillation</b><br/>70B Teacher → 7B Student<br/><i>Chapter 11</i>"]
+    S3["03 · <b>Domain Specialization</b><br/>코딩 데이터 + 범용 Replay 데이터로 학습<br/><i>Chapter 12</i>"]
+    S2 --> S3
+  end
+  S4["04 · <b>Evaluation</b><br/>코딩 성능 향상 및 General 성능 보존 검증<br/><i>Chapter 11~12</i>"]
+  subgraph RUN["모델을 서비스하는 단계"]
+    S5["05 · <b>Inference Optimization</b><br/>Quantization · KV Cache · Batching<br/><i>Chapter 1, 3, 4</i>"]
+    S6["06 · <b>Model Serving</b><br/>vLLM / SGLang 기반 추론 서버 구축<br/><i>Chapter 4</i>"]
+    S5 --> S6
+  end
+  S7["07 · <b>AI Swarm</b><br/>Planner · Coder · Tester · Reviewer 구성<br/><i>Chapter 13</i>"]
+  S8["08 · <b>Production</b><br/>성능 · 비용 · 안정성 모니터링"]
+  S1 --> BUILD --> S4 --> RUN --> S7 --> S8
+  TI["<b>학습 인프라</b><br/>NCCL · DP/ZeRO/FSDP · TP · PP · MoE이면 EP<br/><i>Chapter 5~10</i>"]
+  SI["<b>추론 인프라</b><br/>Replica DP · TP · MoE이면 EP<br/><i>Chapter 4, 7, 9</i>"]
+  TI -.->|"02·03을 실행하는 수단"| BUILD
+  SI -.->|"05·06을 실행하는 수단"| RUN
 ```
+
+분산 학습은 특화가 끝난 뒤에 따로 거치는 단계가 아니라, 02와 03을 실행하는 수단이다. 그래서 그림에서는 일직선 흐름 밖에 두었다. 이 예시에서 분산 학습이 필요한 이유는 다음과 같은 메모리와 연산량 때문이다(가중치 BF16, 학습은 6.1절과 같은 Mixed Precision AdamW 16 Bytes/Parameter, 80GB GPU 가정, Activation 제외).
+
+| 단계 | 계산 | 필요한 병렬화 |
+| --- | --- | --- |
+| 02 Teacher 실행 | 70B × 2 Bytes = 140 GB로 GPU 한 개(80GB)를 넘음 | Teacher를 TP 등으로 여러 GPU에 나눠 실행 |
+| 02·03 Student 학습 | 7B × 16 Bytes = 112 GB로 GPU 한 개를 넘음 | ZeRO·FSDP로 Model State를 나눔(GPU 8개면 ZeRO-3 기준 GPU당 14 GB) |
+| 02 연산량 | Offline Logit Distillation은 Student SFT의 $1+P_T/(3P_S)$배, 70B·7B면 약 4.3배 | DP로 처리량 확장 |
+
+7B Student 자체는 ZeRO·FSDP를 쓴 DP만으로도 학습할 수 있으므로 TP·PP는 주로 70B Teacher 쪽에서 필요하다. EP는 고른 Foundation Model이 MoE 구조일 때만 쓴다. Distillation의 연산량 식은 Chapter 11의 Distillation의 GPU 메모리 및 연산량 절에서 유도한다.
+
+02와 03의 순서도 설계 선택이다.
+
+| 순서 | 방법 | 장점 | 단점 |
+| --- | --- | --- | --- |
+| 증류 → 특화 (그림의 순서) | 범용 70B에서 7B를 증류한 뒤 7B를 코딩 데이터로 특화 | 특화 학습을 7B에서 하므로 비용이 작음 | 특화 단계에서 7B가 증류로 얻은 범용 능력을 다시 잃을 수 있어, 두 단계 모두 General 성능을 측정해야 함 |
+| 특화 → 증류 | 70B를 먼저 코딩에 특화하고, 특화된 70B를 Teacher로 7B를 증류 | Student가 코딩 지식을 Teacher의 분포에서 직접 배움 | 70B 특화 학습에 Model State만 70B × 16 Bytes = 1,120 GB가 필요해 80GB GPU가 최소 14개 필요함 |
+
+두 단계를 하나로 합치는 방법도 있다. 범용 Teacher에 코딩 Prompt를 넣어 얻은 응답으로 Sequence Distillation을 하고 범용 Replay 데이터를 섞으면, 증류와 특화가 한 번의 학습으로 끝난다. Chapter 11의 Distillation 전략 선택 절이 이 방식을 다룬다.
 
 이 파이프라인 전체를 설계하고 구현하려면 AI Application 개발을 넘어 Model Engineering과 AI Infrastructure까지 다룰 수 있어야 한다.
 

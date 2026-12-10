@@ -1040,6 +1040,21 @@ $$ q_i^Tk_j =(q_i^C)^Tk_j^C +(q_i^R)^Tk_j^R $$
 
 Content 부분은 Matrix Absorption을 적용하고, RoPE 부분은 별도의 작은 Key Vector를 Cache한다.
 
+RoPE Key는 Head마다 따로 만들지 않는다. Hidden State에서 바로 만든 Vector 하나를 모든 Query Head가 공유한다.
+
+$$ k_t^R=\text{RoPE}_t\left(W^{KR}h_t\right) $$
+
+반면 RoPE Query $q_{t,i}^R$는 Head $i$마다 따로 있다. RoPE 부분만 보면 Query Head 128개가 Key 하나를 공유하는 MQA다. DeepSeek-V3의 차원으로 Shape를 정리하면 다음과 같다.
+
+| Tensor | Shape (Token 하나) | Cache 여부 |
+| ------ | ----------------- | --------- |
+| $q^C$ (Content Query) | $[H, 128]$ | 아니오 |
+| $q^R$ (RoPE Query) | $[H, 64]$ | 아니오 |
+| $c^{KV}$ (Latent) | $[512]$ | 예 |
+| $k^R$ (RoPE Key) | $[64]$, Head 공통 | 예 |
+
+여기서 $H=128$이다. RoPE Key를 Head마다 64차원씩 저장한다면 Token 하나에 $128\times64=8{,}192$개의 원소가 더 필요하지만, 공유하므로 64개만 추가된다.
+
 따라서 실제 Cache는
 
 $$ \boxed{ \text{Cache}_t=[c_t^{KV};k_t^R] } $$
@@ -1098,9 +1113,48 @@ Token 하나 · Layer 하나 · BF16 · 동일한 Q/K/V Head 차원을 가정한
 
 MLA의 장점은 단순히 KV Head를 공유하는 것이 아니라 여러 Head의 K/V 표현을 학습 가능한 공통 Latent에서 생성한다는 점이다.
 
-대신 Latent Attention의 연산 차원이 커질 수 있으므로 FLOPs와 Memory Bandwidth 사이의 새로운 Trade-off가 발생한다.
+대신 Latent Attention의 연산 차원이 커지므로 FLOPs와 Memory Bandwidth 사이에 새로운 Trade-off가 생긴다. 그 크기를 다음 절에서 계산한다.
 
-### 7.6 Matrix Absorption 직접 검증하기
+### 7.6 Absorption 이후 MLA Decode의 연산 형태
+
+7.3절의 Absorption을 Head 128개 모두에 적용해 보자. Head $i$의 Key 복원 행렬을 $W_i^{UK}\in\mathbb R^{128\times512}$라고 하면, Head $i$의 Content Query를 Latent 공간으로 옮긴 결과는
+
+$$ \tilde q_i^C=(W_i^{UK})^Tq_i^C\in\mathbb R^{512} $$
+
+이다. Head $i$와 과거 Token $j$의 Score는
+
+$$ s_{ij}=(\tilde q_i^C)^Tc_j^{KV}+(q_i^R)^Tk_j^R =[\tilde q_i^C;q_i^R]^T\,[c_j^{KV};k_j^R] $$
+
+가 된다. Query는 Head마다 $512+64=576$차원이고, Key는 모든 Head가 같은 Cache 한 줄 $[c_j^{KV};k_j^R]$이다. Value도 7.3절처럼 Latent 공간에서 $\sum_j a_{ij}c_j^{KV}$(512차원)를 먼저 구하고, Head별 $W_i^{UV}$로 128차원 출력을 복원한다.
+
+따라서 Absorption을 적용한 MLA Decode는 **K가 576차원, V가 512차원인 KV Head 하나를 Query Head 128개가 공유하는 MQA**와 같은 형태다. [DeepSeek-V3.2 보고서](https://arxiv.org/abs/2512.02556)는 이 형태를 MLA의 MQA Mode라고 부른다.
+
+K/V를 Head별로 복원해서 계산하는 MHA 형태와 비교하면 다음과 같다. DeepSeek-V3 차원(Head 128개, Content 128 + RoPE 64, Value 128)을 사용했다.
+
+| 항목 | MHA 형태 (K/V 복원) | MQA 형태 (Absorption) |
+| ---- | ------------------ | -------------------- |
+| Head당 $q^Tk$ 내적 차원 | 192 | 576 |
+| Head당 Value 가중합 차원 | 128 | 512 |
+| 과거 Token 하나당 Attention FLOPs | 81,920 | 278,528 |
+| 과거 Token마다 필요한 K/V | 복원 또는 Head별 K/V 읽기 | Cache 한 줄 (1,152 Bytes) |
+
+과거 Token 하나당 FLOPs는 Head 128개에 대해 $q^Tk$와 Value 가중합을 더한 값이다.
+
+$$ 128\times(2\times192+2\times128)=81{,}920 $$
+
+$$ 128\times(2\times576+2\times512)=278{,}528 $$
+
+Absorption은 Attention FLOPs를 3.4배 늘리는 대신, 과거 Token마다 K/V를 복원하거나 Head별 K/V를 읽는 비용을 없앤다. 현재 Query를 변환하는 $W^{UK}$, 출력을 복원하는 $W^{UV}$의 비용은 Context Length $S$와 무관하게 Step마다 한 번만 든다.
+
+이 형태의 Decode Arithmetic Intensity는 과거 Token 하나당 FLOPs를 읽는 Byte 수로 나눠 구한다.
+
+$$ AI_{\text{MLA decode}}\approx\frac{278{,}528}{576\times2}\approx242\text{ FLOP/Byte} $$
+
+14.6절에서 계산할 GQA(KV Head 8개)의 4 FLOP/Byte보다 약 60배 크다. RTX 3090 BF16의 Ridge Point 75.9 FLOP/Byte를 넘고, H100 SXM의 BF16 Dense(989 TFLOPS, 3.35 TB/s) Ridge Point 약 295 FLOP/Byte에 가깝다. 따라서 MLA의 Decode Attention은 Memory-bound 영역에서 Compute-bound 쪽으로 이동하며, Tensor Core를 효율적으로 쓰는 FlashMLA 같은 전용 Kernel이 필요하다.
+
+Prefill에서는 판단이 달라진다. Prefill은 Query가 $S$개라 이미 Compute-bound이므로 FLOPs가 적은 쪽이 유리하다. K/V를 복원하는 비용은 Token마다 한 번이라 $S$에 비례하지만, Attention Score와 가중합은 Query-Key 쌍마다 발생해 $S^2$에 비례한다. 그래서 Context가 길면 Query-Key 쌍당 FLOPs가 3.4배 적은 MHA 형태가 유리하다. DeepSeek-V3.2 보고서와 [TensorRT-LLM의 DeepSeek-V3.2 최적화 문서](https://nvidia.github.io/TensorRT-LLM/blogs/tech_blog/blog15_Optimizing_DeepSeek_V32_on_NVIDIA_Blackwell_GPUs.html)에 따르면 DeepSeek-V3 계열의 MLA 구현은 Prefill에서 MHA Mode, Decode에서 MQA Mode를 쓴다.
+
+### 7.7 Matrix Absorption 직접 검증하기
 
 ```python
 import torch
@@ -1489,6 +1543,24 @@ $$ y=u+\operatorname{FFN}(\operatorname{Norm}_2(u)) $$
 
 이 두 줄이 현대적인 Dense Decoder Block의 핵심이다.
 
+### 9.6 QK-Norm
+
+3.5절의 $\sqrt{d_h}$ Scaling은 $q$와 $k$의 성분 분산이 1이라고 가정한다. 학습이 진행되면서 $W_Q$, $W_K$의 크기가 커지면 이 가정이 깨지고, Attention Logit이 커져 Softmax가 한 Token에 거의 모든 확률을 주는 포화 상태가 된다. 대형 모델 학습의 Loss Spike 원인 중 하나로 알려진 현상이다.
+
+QK-Norm은 RoPE를 적용하기 전에 Head별 Query와 Key에 RMSNorm을 한 번 더 적용한다.
+
+$$ \hat q_i=\operatorname{RMSNorm}(q_i),\quad \hat k_i=\operatorname{RMSNorm}(k_i) $$
+
+Gain이 1이면 RMSNorm의 출력은 원소 RMS가 1이므로 Norm이 $\sqrt{d_h}$로 고정된다. RoPE는 회전이라 Norm을 바꾸지 않는다. Cauchy-Schwarz 부등식에 의해
+
+$$ \left|\frac{\hat q_i^T\hat k_j}{\sqrt{d_h}}\right| \le\frac{\sqrt{d_h}\cdot\sqrt{d_h}}{\sqrt{d_h}} =\sqrt{d_h} $$
+
+이므로 Logit의 크기가 Weight 크기와 무관하게 $\sqrt{d_h}$(학습 가능한 Gain을 곱한 값)로 묶인다. $d_h=128$이면 약 11.3이다.
+
+[Qwen3](https://arxiv.org/abs/2505.09388)는 Qwen2의 QKV Bias를 없애고 QK-Norm을 도입했고, [Gemma 3](https://arxiv.org/abs/2503.19786)는 Gemma 2의 Logit Soft-capping($s\leftarrow c\tanh(s/c)$)을 QK-Norm으로 바꿨다.
+
+GPU 관점에서 QK-Norm은 $d_h$ 단위의 작은 Reduction이 Head마다 하나씩 추가되는 것이라 FLOPs는 무시할 만하다. Cache에는 Norm과 RoPE를 적용한 Key를 저장하므로 KV Cache 크기도 변하지 않는다. 다만 Kernel 수가 늘어나므로 RoPE와 함께 Fusion하는 대상이 된다.
+
 ## 10. KV Cache
 
 이번 챕터에서 Serving Engineer 관점으로 가장 중요한 부분이다.
@@ -1600,6 +1672,10 @@ $$ V_{\text{cache}} \in\mathbb R^{B\times H_{kv}\times S\times d_h} $$
 $$ \boxed{ M_{\text{KV}} =2LBH_{kv}Sd_hb } $$
 
 여기서 2는 Key와 Value를 의미한다.
+
+MLA는 Key와 Value를 따로 저장하지 않고 Latent와 공유 RoPE Key만 저장하므로(7.4절, 7.5절) 식이 다음과 같다.
+
+$$ M_{\text{KV}}^{\text{MLA}}=LBS(d_c+d_R)b $$
 
 Batch의 각 Sequence 길이가 다르면 $BS$ 대신 실제 Token 길이의 합을 사용할 수 있다.
 
@@ -2230,7 +2306,129 @@ viewof cf_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Conte
 
 짧은 Context에서는 FFN이 연산량의 대부분을 차지할 수 있지만, Context가 충분히 길어지면 Attention Core의 비중이 커진다.
 
-이것이 Long Context 모델에서 Sparse Attention, Sliding Window, Linear Attention 등의 연구가 활발한 이유 중 하나다.
+Long Context에서는 KV Cache도 $S$에 비례해 커진다(10.4절). 2025~2026년에 공개된 모델 상당수는 이 두 비용을 줄이기 위해 모든 Layer에 Full Attention을 쓰지 않는다. 다음 세 절에서 대표적인 구조를 이 챕터의 식 $M_{\text{KV}}=2LBH_{kv}Sd_hb$와 Attention FLOPs에 대입해 본다.
+
+### 13.5 Sliding Window Attention과 Local/Global 교차
+
+Sliding Window Attention(SWA)은 Query가 최근 $W$개 Token만 보도록 Causal Mask를 더 좁힌다.
+
+$$ \text{Token } i\text{가 볼 수 있는 Key: } \; i-W<j\le i $$
+
+Query 하나가 보는 Key가 최대 $W$개이므로 Prefill의 Attention Core 연산량은 $S\gg W$일 때 $2BS^2D$ 대신 약 $4BSWD$가 되어 $S$에 선형이 된다. 그 Layer의 KV Cache도 최근 $W$개 Token만 남기면 되므로 Ring Buffer로 구현할 수 있고, 크기가 $S$ 대신 $\min(S,W)$에 비례한다. Layer를 쌓으면 정보가 Layer마다 최대 $W$ Token씩 더 멀리 전달되므로, 이론적인 수용 범위는 약 $L\times W$다.
+
+모든 Layer를 SWA로 만들면 먼 위치의 정보를 정확히 꺼내는 능력이 떨어진다. 그래서 최근 모델은 Window를 쓰는 Local Layer와 전체를 보는 Global Layer를 섞는다.
+
+| 모델 | 구성 | Window $W$ |
+| ---- | ---- | ---------- |
+| [Mistral 7B](https://arxiv.org/abs/2310.06825) | 모든 Layer SWA | 4,096 |
+| [Gemma 2](https://arxiv.org/abs/2408.00118) | Local · Global 1:1 교차 | 4,096 |
+| [Gemma 3](https://arxiv.org/abs/2503.19786) | Local 5 : Global 1 | 1,024 |
+| [gpt-oss](https://openai.com/index/introducing-gpt-oss/) | Banded Window · Dense 1:1 교차 | 128 |
+
+Global Layer가 $L_g$개, Local Layer가 $L_l$개이면 KV Cache는 다음과 같다.
+
+$$ \boxed{ M_{\text{KV}} =2BH_{kv}d_hb\left(L_gS+L_l\min(S,W)\right) } $$
+
+10.5절과 같은 Layer당 구성($H_{kv}=8$, $d_h=128$, BF16, Token·Layer당 4 KiB)으로 36 Layer 모델을 가정하고 $S=131{,}072$, $B=1$을 넣어 보자. 모든 Layer가 Global이면 18 GiB다. Local 5 : Global 1, $W=1024$로 바꾸면 Global 6개가 3 GiB, Local 30개가 120 MiB를 차지해 합계 약 3.12 GiB(약 17%)가 된다. Long Context에서는 Global Layer 수가 Cache 크기를 결정한다.
+
+#### Local/Global KV Cache Calculator
+
+$H_{kv}=8$ · $d_h=128$ · BF16 · Batch 1 고정
+
+```{ojs}
+viewof lgw_ctx = Inputs.range([1024, 131072], {value: 131072, step: 1024, label: "Context Length (Tokens)"})
+viewof lgw_layers = Inputs.range([8, 64], {value: 36, step: 1, label: "Transformer Layers"})
+viewof lgw_ratio = Inputs.radio(new Map([["전부 Global", 0], ["1:1", 1], ["3:1", 3], ["5:1", 5]]), {value: 5, label: "Local : Global"})
+viewof lgw_window = Inputs.radio([128, 1024, 4096], {value: 1024, label: "Window W"})
+```
+
+```{ojs}
+{
+  const perTokLayer = 2 * 8 * 128 * 2;
+  const Lg = lgw_ratio === 0 ? lgw_layers : Math.max(1, Math.floor(lgw_layers / (lgw_ratio + 1)));
+  const Ll = lgw_layers - Lg;
+  const full = perTokLayer * lgw_layers * lgw_ctx;
+  const mixed = perTokLayer * (Lg * lgw_ctx + Ll * Math.min(lgw_ctx, lgw_window));
+  const fmt = (bytes) => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(2)} GiB` : `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+  const rows = [
+    {name: "모든 Layer Global", gib: full / 2 ** 30},
+    {name: "Local/Global 혼합", gib: mixed / 2 ** 30}
+  ];
+  const chart = Plot.plot({
+    height: 110,
+    marginLeft: 130,
+    x: {label: "KV Cache (GiB)", grid: true},
+    y: {label: null, domain: rows.map((r) => r.name)},
+    marks: [Plot.barX(rows, {y: "name", x: "gib", fill: "#4c78a8"})]
+  });
+  return html`${chart}${simCards([
+    ["Global / Local Layer 수", `${Lg} / ${Ll}`],
+    ["모든 Layer Global", fmt(full)],
+    ["Local/Global 혼합", fmt(mixed)],
+    ["비율", `${(100 * mixed / full).toFixed(1)}%`]
+  ])}`;
+}
+```
+
+Local Layer가 맨 앞에 오는지 같은 Layer 순서와 모델별 Head 구성은 반영하지 않았다. Global Layer 수는 $\lfloor L/(r+1)\rfloor$로 계산했다.
+
+**Attention Sink**
+
+Window가 Sequence의 첫 Token들을 밀어내면 품질이 급격히 나빠진다는 사실이 [StreamingLLM](https://arxiv.org/abs/2309.17453)에서 보고됐다. 4.1절의 Softmax는 합이 항상 1이므로, 특별히 볼 Token이 없는 Head도 확률을 어딘가에 배분해야 한다. 학습된 모델은 이 확률을 Sequence 앞쪽 Token에 몰아 두는데, 이 Token이 Cache에서 사라지면 분포 전체가 흔들린다. StreamingLLM은 처음 4개 Token의 K/V를 Window와 함께 계속 남기는 방법으로 이 문제를 피한다.
+
+gpt-oss는 Head마다 학습 가능한 Logit $z_h$를 Softmax 분모에 더한다.
+
+$$ p_j=\frac{e^{s_j}}{e^{z_h}+\sum_i e^{s_i}} $$
+
+이제 $\sum_jp_j<1$이므로 Head가 어떤 Token에도 주의를 주지 않을 수 있다. 12.3절의 Online Softmax에서는 누적값을 $m=z_h$, $\ell=1$, $u=0$으로 시작하면 같은 결과가 나오므로, Kernel에 추가되는 비용은 Head당 상수 하나다.
+
+### 13.6 Hybrid Linear Attention
+
+Softmax를 없애고 Score를 $q_t^Tk_j$ 그대로 쓰면 결합법칙으로 합의 순서를 바꿀 수 있다.
+
+$$ o_t=\sum_{j\le t}(q_t^Tk_j)v_j =\Big(\sum_{j\le t}v_jk_j^T\Big)q_t =S_tq_t $$
+
+$$ S_t=S_{t-1}+v_tk_t^T\in\mathbb R^{d_v\times d_k} $$
+
+과거 K/V 전체 대신 $d_v\times d_k$ 크기의 State $S_t$ 하나만 들고 있으면 되므로, Decode 한 Step의 비용과 Cache 크기가 Context Length와 무관한 상수가 된다. [Gated DeltaNet](https://arxiv.org/abs/2412.06464)은 State가 오래된 정보로 포화되지 않도록 감쇠 Gate $\alpha_t$와, Key $k_t$에 저장된 기존 값을 새 값으로 바꾸는 Delta Rule($\beta_t$)을 더한다.
+
+$$ S_t=\alpha_tS_{t-1}\left(I-\beta_tk_tk_t^T\right)+\beta_tv_tk_t^T $$
+
+고정 크기 State는 먼 과거의 특정 Token을 정확히 찾아오는 능력이 Full Attention보다 약하다. 그래서 실제 모델은 Linear Attention Layer 사이에 Full Attention Layer를 일정 비율로 섞는다.
+
+| 모델 | 구성 |
+| ---- | ---- |
+| [Qwen3-Next-80B-A3B](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct) | Gated DeltaNet 3 : Gated Attention 1 (48 Layer 중 36 : 12) |
+| [Kimi Linear](https://arxiv.org/abs/2510.26692) | Kimi Delta Attention 3 : MLA 1 |
+
+Mamba 계열 State Space Model Layer와 Attention Layer를 섞는 Jamba, Nemotron-H도 같은 방향의 구조다.
+
+이런 모델에서 $S$에 비례하는 KV Cache는 Full Attention Layer에만 생긴다. 13.5절과 같은 Layer당 구성으로 48 Layer 모델을 가정하면 $S=131{,}072$에서 모든 Layer가 Full Attention일 때 24 GiB, 12개만 Full Attention일 때 6 GiB에 고정 크기 State가 더해진다. Kimi Linear 논문은 1M Context에서 KV Cache를 최대 75% 줄이고 Decode Throughput을 최대 6배 높였다고 보고한다.
+
+Linear Attention Layer의 Decode는 Step마다 State를 읽고 갱신하므로 여전히 Memory-bound에 가깝지만, 읽는 양이 $S$와 함께 늘지 않는다. Prefill에서는 Token을 하나씩 순차로 처리하면 Tensor Core를 쓸 수 없으므로, Sequence를 Chunk로 나눠 Chunk 안은 행렬곱으로, Chunk 사이는 State 전달로 계산하는 Chunkwise 알고리즘을 쓴다.
+
+### 13.7 DeepSeek Sparse Attention
+
+[DeepSeek-V3.2](https://arxiv.org/abs/2512.02556)는 직전 모델인 V3.1-Terminus의 MLA 구조에 DeepSeek Sparse Attention(DSA)만 추가했다. DSA는 두 단계로 동작한다.
+
+1. **Lightning Indexer**: Head 수가 적고 FP8로 계산하는 가벼운 Attention으로, 현재 Query $t$와 과거 Token $s$의 Index Score를 구한다.
+
+   $$ I_{t,s}=\sum_{j=1}^{H^I}w_{t,j}\,\operatorname{ReLU}\left(q_{t,j}^I\cdot k_s^I\right) $$
+
+2. **Top-k 선택**: Index Score가 큰 $k$개 Token(기본 2,048개)만 골라, 7.6절의 MQA Mode MLA로 Attention을 계산한다.
+
+Indexer는 여전히 과거 Token 전체를 보지만 Head 수와 차원이 작고, 비싼 Main Attention은 $S$가 아니라 $k$개 Token만 본다. Decode에서 Main Attention이 Layer마다 읽는 Cache는 $S\times1{,}152$ Bytes에서 $2{,}048\times1{,}152$ Bytes로 줄어든다. $S=131{,}072$이면 64분의 1이다.
+
+DSA는 KV Cache의 **용량**을 줄이지 않는다. 어떤 Token이 다음 Step에서 선택될지 모르므로 모든 Token의 Latent를 남겨야 하고, Indexer용 Key도 Token마다 추가로 저장한다. 줄어드는 것은 Step마다 읽는 양과 FLOPs다. 2026년 공개된 DeepSeek-V4는 Sequence 방향으로 KV를 압축하고 일부 Layer에서 DSA 방식의 선택을 함께 적용해 용량까지 줄였다. [vLLM 블로그](https://vllm.ai/blog/2026-04-24-deepseek-v4)는 1M Context에서 Sequence당 BF16 KV Cache를 V3.2 방식 구조의 83.9 GiB 대비 9.62 GiB로 추정한다.
+
+세 변형이 이 챕터의 비용 식을 어떻게 바꾸는지 비교하면 다음과 같다.
+
+| 구조 | Layer당 KV Cache | Decode Query 하나의 Attention 비용 |
+| ---- | --------------- | -------------------------------- |
+| Full Attention | $\propto S$ | $\propto S$ |
+| Sliding Window | $\propto\min(S,W)$ | $\propto\min(S,W)$ |
+| Linear Attention | 고정 크기 State | 상수 |
+| DSA | $\propto S$ (+ Indexer Key) | Indexer $\propto S$, Main Attention $\propto k$ |
 
 ## 14. GPU Roofline 기반 LLM 성능 분석
 
@@ -2385,11 +2583,11 @@ Batch Size가 16이면 동일한 Weight를 사용하여 16개 요청의 Token을
 
 $$ AI_{\text{decode}}\approx\frac{2B}{b} $$
 
-가 된다.
+가 된다. 14.1절의 식에 $M=B$를 넣고 $B\ll K,N$이라 입력·출력 항 $BK$, $BN$을 무시한 근사다. $B$가 커지면 14.1절의 식 $2BKN/\left(b(BK+KN+BN)\right)$을 그대로 써야 한다. Weight GEMM이 Compute-bound로 바뀌는 Batch Size는 Chapter 1의 "왜 Batching을 하면 빨라질까?" 절에서 유도한다.
 
-따라서 Batching은 단순히 여러 사용자를 동시에 처리하는 것이 아니라 GPU가 읽은 Weight의 재사용률을 높이는 기술이기도 한다.
+따라서 Batching은 단순히 여러 사용자를 동시에 처리하는 것이 아니라 GPU가 읽은 Weight의 재사용률을 높이는 기술이기도 하다.
 
-하지만 Batch가 증가하면 KV Cache의 읽기 비용도 증가하므로 무한히 효율이 좋아지는 것은 아니다.
+하지만 이 효과는 Weight GEMM에만 적용된다. Batch가 증가하면 KV Cache의 읽기 비용도 함께 증가하고, 다음 절에서 보듯 Attention 부분의 Arithmetic Intensity는 Batch로 높아지지 않는다.
 
 ### 14.6 Decode Attention 자체의 Arithmetic Intensity
 
@@ -2407,6 +2605,8 @@ $$ Q=2BSH_{kv}d_hb $$
 
 $$ \boxed{ AI_{\text{decode attn}} \approx\frac{2H_q}{bH_{kv}} } $$
 
+분자와 분모에 모두 $B$와 $S$가 있어서 약분된다. **Batch를 키워도 Decode Attention의 Arithmetic Intensity는 그대로다.** Weight는 모든 요청이 같은 행렬을 공유하므로 한 번 읽어 $B$개 Token에 재사용할 수 있지만, KV Cache는 요청마다 따로 있어서 요청 하나의 K/V를 다른 요청의 Query가 재사용할 수 없다. Arithmetic Intensity를 바꾸는 것은 Query Head 몇 개가 K/V 한 벌을 공유하는지, 원소 하나가 몇 Byte인지뿐이다.
+
 BF16 기준으로
 
 | 구조               | Arithmetic Intensity |
@@ -2415,10 +2615,17 @@ BF16 기준으로
 | GQA, 8 KV Heads  | 4 FLOP/B             |
 | GQA, 4 KV Heads  | 8 FLOP/B             |
 | MQA, 1 KV Head   | 32 FLOP/B            |
+| MLA (DeepSeek-V3, Absorption 적용) | 약 242 FLOP/B |
 
-이는 여러 Query Head가 동일한 K/V를 효율적으로 재사용할 수 있다고 가정한 값이다.
+이는 여러 Query Head가 동일한 K/V를 효율적으로 재사용할 수 있다고 가정한 값이다. MLA 행은 7.6절에서 계산한 값으로, Query Head 128개가 576차원 Cache 한 줄을 공유하는 MQA 형태에서 나온다.
 
-GQA가 FLOPs를 크게 줄이지 않더라도 Arithmetic Intensity를 높여 Memory-bound Attention의 성능을 개선할 수 있는 이유가 바로 이것이다.
+GQA가 FLOPs를 크게 줄이지 않더라도 Arithmetic Intensity를 높여 Memory-bound Attention의 성능을 개선할 수 있는 이유가 바로 이것이다. 같은 이유로 KV Cache Quantization은 $b$를 줄여 Attention의 Arithmetic Intensity를 직접 높인다.
+
+Decode Step 전체에는 Weight GEMM과 Attention이 섞여 있다. Weight와 KV Cache 트래픽을 함께 넣은 Step 전체의 Arithmetic Intensity는 Chapter 1의 "KV Cache 트래픽은 Batching으로 줄지 않는다" 절에서 유도한다. 결과만 이 챕터의 기호로 다시 쓰면, Parameter 수가 $P$인 모델에서 $B\to\infty$일 때
+
+$$ AI_{\text{step}}\to\frac{2H_q}{bH_{kv}}+\frac{P}{bLH_{kv}Sd_h} $$
+
+로 수렴한다. 첫 항이 위에서 구한 Attention의 값이고, 둘째 항은 Weight GEMM의 FLOPs를 KV Cache 읽기로 나눈 값이라 $S$가 커질수록 작아진다. 8B급 구성($P=8\times10^9$, $L=32$, $H_q=32$, $H_{kv}=8$, $d_h=128$, BF16)에 $S=8192$를 넣으면 18.9 FLOP/B, $S=131{,}072$를 넣으면 4.93 FLOP/B다. Weight만 보면 $2B/b$이므로 $B=76$ 근처에서 RTX 3090의 Ridge Point 75.9에 도달할 것 같지만, Context가 길면 Batch를 아무리 키워도 GQA Attention의 4 FLOP/B 근처에 머문다. Long Context Serving에서 Weight GEMM은 Batching으로 효율이 좋아져도 Attention은 계속 Memory-bound로 남는 이유이고, GQA·MLA·KV Cache Quantization이 Throughput을 직접 좌우하는 이유다. 14.7절 Estimator에서 Batch를 키우면 KV 읽기가 Step Latency를 지배하는 것도 같은 이유다.
 
 ### 14.7 LLM Tokens/s의 이론적 상한
 
@@ -2803,62 +3010,104 @@ print("Loss:", loss.item())
 
 앞에서 작성한 모델을 `model.py`로 저장했다고 가정한다.
 
+15.1절의 기본 `Config`는 Weight가 약 20M Parameter(FP16 약 40 MB)뿐이다. 936 GB/s에서 이 Weight를 읽는 데는 약 0.04 ms면 충분하지만, Decode 한 Step에는 Layer마다 RMSNorm, Projection, RoPE, `torch.cat`, `repeat_interleave`, SDPA 등 수십 개의 Kernel이 실행된다. 그래서 작은 모델의 Decode 시간은 Weight 읽기가 아니라 Kernel Launch와 Python 실행 시간이 결정한다. 14장의 "Decode는 Weight 대역폭에 묶인다"를 확인하려면 Layer 하나를 8B급 크기로 키운 측정용 구성이 따로 필요하다.
+
+아래 코드는 두 구성을 차례로 측정한다. `large`는 Llama 3 8B와 같은 Layer 구성($D=4096$, $H_q=32$, $H_{kv}=8$, $I=14336$)을 8개만 쌓은 모델로, Embedding을 제외한 Weight가 FP16 약 3.5 GB이고 24 GiB GPU에 충분히 들어간다.
+
 ```python
 import torch
 import triton
 
 from model import Config, Transformer
 
-cfg = Config()
-model = Transformer(cfg).cuda().half().eval()
+configs = {
+    "small": Config(),
+    "large": Config(
+        dim=4096,
+        layers=8,
+        heads=32,
+        kv_heads=8,
+        intermediate_dim=14336,
+    ),
+}
 
-with torch.inference_mode():
-    for S in [128, 512, 1024, 2048, 4096]:
-        ids = torch.randint(
-            0, cfg.vocab_size,
-            (1, S),
-            device="cuda",
-        )
-        next_id = torch.randint(
-            0, cfg.vocab_size,
-            (1, 1),
-            device="cuda",
-        )
+for name, cfg in configs.items():
+    model = Transformer(cfg).to("cuda", torch.float16).eval()
+    weight_bytes = sum(
+        p.numel() * p.element_size()
+        for n, p in model.named_parameters()
+        if not n.startswith("embed")
+    )
+    print(f"{name}: Decode Step당 Weight {weight_bytes / 1e9:.3f} GB")
 
-        # Warmup & Prefill
-        _, caches = model(
-            ids,
-            use_cache=True,
-            last_only=True,
-        )
+    with torch.inference_mode():
+        for S in [128, 1024, 4096]:
+            ids = torch.randint(
+                0, cfg.vocab_size,
+                (1, S),
+                device="cuda",
+            )
+            next_id = torch.randint(
+                0, cfg.vocab_size,
+                (1, 1),
+                device="cuda",
+            )
 
-        prefill_ms = triton.testing.do_bench(
-            lambda: model(
+            _, caches = model(
                 ids,
                 use_cache=True,
                 last_only=True,
             )
-        )
 
-        decode_ms = triton.testing.do_bench(
-            lambda: model(
-                next_id,
-                caches=caches,
-                use_cache=True,
-                last_only=True,
+            prefill_ms = triton.testing.do_bench(
+                lambda: model(
+                    ids,
+                    use_cache=True,
+                    last_only=True,
+                )
             )
-        )
 
-        print(
-            f"S={S:5d} | "
-            f"Prefill {prefill_ms:8.3f} ms | "
-            f"Decode {decode_ms:8.3f} ms"
-        )
+            decode_ms = triton.testing.do_bench(
+                lambda: model(
+                    next_id,
+                    caches=caches,
+                    use_cache=True,
+                    last_only=True,
+                )
+            )
+
+            print(
+                f"S={S:5d} | "
+                f"Prefill {prefill_ms:8.3f} ms | "
+                f"Decode {decode_ms:7.3f} ms | "
+                f"Weight 기준 대역폭 {weight_bytes / decode_ms / 1e6:6.1f} GB/s"
+            )
+
+    del model, caches
+    torch.cuda.empty_cache()
 ```
 
-이 코드는 고정된 Context에서 한 Step의 Latency를 측정한다. 전체 생성 과정의 평균 Latency를 측정하는 것은 아니다.
+`model.to("cuda", torch.float16)`은 Parameter를 하나씩 옮기면서 FP16으로 바꾸므로, FP32 모델 전체(약 7 GB)를 GPU에 먼저 올리지 않는다. 마지막 열은 Decode 한 Step에 Weight를 정확히 한 번 읽는다고 보고 계산한 달성 대역폭이다. Embedding은 Token 하나의 행만 읽으므로 Weight Byte 수에서 뺐다.
 
-또한 교육용 모델이 `torch.cat()`과 K/V 반복 복사를 사용하므로 실제 최적화된 Serving Engine보다 메모리 접근량이 많을 수 있다.
+`large` 구성을 RTX 3090에서 실행하면 Weight 읽기만으로 Decode Step의 하한은
+
+$$ T_{\text{step}}\geq\frac{3.52\text{ GB}}{936\text{ GB/s}}\approx3.76\text{ ms} $$
+
+이고, 달성 대역폭이 936 GB/s에 얼마나 가까운지가 측정의 핵심이다. 참고로 같은 코드를 RTX 3060 8GB(이론 대역폭 240 GB/s)에서 CUDA Event로 측정한 결과는 다음과 같았다.
+
+| 구성 | $S$ | Decode | Weight 기준 대역폭 |
+| ---- | --- | ------ | ----------------- |
+| `small` | 128 ~ 4096 | 약 5.5 ms로 거의 일정 | 약 7 GB/s |
+| `large` | 128 | 21.4 ms | 165 GB/s (이론값의 69%) |
+| `large` | 4096 | 30.2 ms | 117 GB/s |
+
+`small`은 Decode 시간이 $S$와 무관하고 달성 대역폭이 이론값의 3%에 그친다. Weight 대역폭이 아닌 Launch Overhead가 병목이라는 뜻이다. `large`는 짧은 Context에서 달성 대역폭이 이론값의 약 70%까지 올라가 14.7절의 Memory-bound 모델과 맞는다. 측정값은 GPU, Driver, OS에 따라 다르며, 특히 Launch Overhead는 CPU 성능에 크게 좌우된다.
+
+`large`에서 $S$가 커질 때 Decode가 느려지는 것은 KV Cache 때문이다. $S=4096$에서 실제 KV Cache는 8 Layer 합계 134 MB지만, 교육용 구현은 Step마다 `torch.cat()`으로 Cache 전체를 새로 복사하고 `repeat_interleave()`로 K/V를 Query Head 수만큼(4배) 복제한 뒤 SDPA에 넘긴다. 그래서 실제 메모리 이동량은 Cache 크기의 몇 배가 되며, 최적화된 Serving Engine은 미리 할당한 Cache(10.6절)와 GQA를 직접 지원하는 Attention Kernel로 이 복사를 없앤다.
+
+`small` 구성의 Launch Overhead는 Kernel 순서를 한 번 기록해 두고 재실행하는 CUDA Graph로 줄일 수 있다. Chapter 4의 CUDA Graph 절에서 다룬다.
+
+이 코드는 고정된 Context에서 한 Step의 Latency를 측정한다. 전체 생성 과정의 평균 Latency를 측정하는 것은 아니다.
 
 ### 16.2 Attention Backend 비교
 

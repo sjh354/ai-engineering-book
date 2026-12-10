@@ -837,7 +837,7 @@ Residual Connection과 RMSNorm, LayerNorm의 입력 및 출력은 모든 GPU에 
 
 $$ X\in\mathbb R^{B\times S\times H} $$
 
-TP Size를 아무리 늘려도 이 Tensor의 GPU당 메모리는 줄어들지 않는다.
+TP Size를 아무리 늘려도 이 Tensor의 GPU당 메모리는 줄어들지 않는다. 이렇게 복제되는 Activation이 Layer 전체 Activation에서 얼마를 차지하는지는 11.4절에서 계산한다.
 
 이를 해결하기 위한 방식이 Megatron 스타일의 Sequence Parallelism(SP)이다.
 
@@ -1029,13 +1029,106 @@ viewof mem_bytes = Inputs.radio(new Map([
 }
 ```
 
-Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등은 제외했다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
+Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등은 제외했다. Activation은 11.4절에서 따로 계산한다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
 
 TP와 FSDP를 함께 적용하면 지속적인 모델 상태 메모리는 이상적으로 두 병렬화 차원의 곱에 반비례한다.
 
 $$ M_{\text{state,local}} \approx\frac{P\cdot b_{\text{state}}}{p_{\text{TP}}p_{\text{DP}}} $$
 
 단, 복제 파라미터나 임시 버퍼는 별도로 계산해야 한다.
+
+### 11.4 Activation 메모리: TP와 SP가 나누는 항
+
+모델 상태 메모리는 TP Size에 반비례해 줄어든다. Activation은 그렇지 않다. 어떤 Activation은 TP로 나뉘고, 어떤 Activation은 모든 Rank에 복제된다.
+
+Chapter 6의 Layer당 전체 Activation Memory 절에서 Korthikanti et al.(2022)의 방식으로 유도하듯이, TP와 재계산이 없을 때 Transformer Layer 하나가 Backward를 위해 저장하는 Activation은 다음과 같다.
+
+$$ M_{\text{layer}}=SBH\left(34+\frac{5AS}{H}\right)\ \text{Bytes} $$
+
+$B$는 Microbatch Size, $S$는 Sequence Length, $H$는 Hidden Size, $A$는 Attention Head 수($n_Q$)다. 식은 16-bit Activation, 1-byte Dropout Mask, GELU와 $4H$ Intermediate를 쓰는 GPT 구조를 가정하고, 계수에 Bytes가 이미 들어 있다. 예를 들어 $[S, B, H]$ 크기의 16-bit Tensor 하나는 $2SBH$ Bytes다. SwiGLU를 쓰는 11절 모델에서는 MLP 계수가 달라지므로 아래 계산은 근사값이다.
+
+TP를 적용했을 때 각 항이 어떻게 되는지 보려면, Chapter 6의 표에서 세었던 34를 "Hidden 전체를 가진 Tensor"와 "Head나 Intermediate 차원을 가진 Tensor"로 나누면 된다.
+
+| 구분                 | 저장되는 Tensor                                                    | 계수              | TP Size $p$를 적용하면 |
+| ------------------ | -------------------------------------------------------------- | --------------- | ---------------- |
+| Hidden 전체 (복제)     | QKV Projection 입력 2, Attention 출력 Dropout Mask 1, 첫 번째 MLP Linear 입력 2, MLP Dropout Mask 1, LayerNorm 입력 4 | $10SBH$         | 그대로             |
+| Head·Intermediate 분할 | Q·K 4, V 2, Output Projection 입력 2, GELU 입력 8, 두 번째 MLP Linear 입력 8 | $24SBH$         | $1/p$            |
+| Attention Score    | Softmax 출력, Dropout Mask, Dropout 출력                           | $5AS^2B$        | $1/p$ (Head 분할)  |
+
+복제되는 Tensor는 모두 Column Parallel Linear 앞이나 Row Parallel Linear 뒤에 있어서, 모든 Rank가 같은 $[S, B, H]$ Tensor를 가진다. 따라서 TP만 적용하면 다음과 같다.
+
+$$ M_{\text{layer}}^{\text{TP}}=SBH\left(10+\frac{24}{p}+\frac{5AS}{Hp}\right) $$
+
+$p$를 키워도 $10SBH$는 그대로 남는다. 10절에서 "TP Size를 아무리 늘려도 줄어들지 않는다"고 한 Tensor가 이 항이다.
+
+SP를 적용하면 LayerNorm, Dropout, Residual 구간의 Tensor가 Sequence 차원으로 나뉘므로 이 $10SBH$도 $1/p$이 된다. Column Parallel Linear의 입력은 All-Gather된 전체 Sequence지만, Megatron은 Sequence Shard만 저장해 두고 Backward에서 다시 All-Gather한다. 따라서 모든 항이 $p$로 나뉜다.
+
+$$ M_{\text{layer}}^{\text{TP+SP}}=\frac{SBH}{p}\left(34+\frac{5AS}{H}\right) $$
+
+남은 큰 항은 $5AS^2B$다. Sequence Length의 제곱에 비례하는 Attention Score 관련 Tensor로, Korthikanti et al.은 이 부분만 Backward에서 다시 계산하는 Selective Activation Recomputation을 제안했다. FlashAttention도 $S\times S$ Score 행렬을 저장하지 않으므로 같은 효과를 낸다. 이 경우,
+
+$$ M_{\text{layer}}^{\text{TP+SP, Score 미저장}}=\frac{34\,SBH}{p} $$
+
+11절 모델의 차원($H=8192$, $A=64$, Layer 80개)에 $S=4096$, $B=1$, $p=8$을 넣어 보자. $SBH$ Bytes는 32 MiB이고 $5AS/H=160$이다.
+
+| 구성                      | Layer당      | 80 Layer 합계  |
+| ----------------------- | ---------- | ------------ |
+| TP 없음                   | 약 6.06 GiB | 약 485 GiB    |
+| TP=8                    | 약 1.03 GiB | 약 82.5 GiB   |
+| TP=8 + SP               | 약 0.76 GiB | 약 60.6 GiB   |
+| TP=8, Score 미저장         | 약 0.41 GiB | 약 32.5 GiB   |
+| TP=8 + SP, Score 미저장    | 약 0.13 GiB | 약 10.6 GiB   |
+
+Score를 저장하면 $5AS/H=160$이 34보다 훨씬 커서 SP가 줄이는 몫은 약 27%다. FlashAttention이나 Selective Recompute로 Score를 저장하지 않으면, TP만 쓸 때 남는 $10+24/8=13$ 중 복제 항 10이 대부분을 차지한다. 이때 SP를 켜면 Activation이 약 1/3로 줄어든다.
+
+### TP · SP Activation 메모리 계산기
+
+$H=8192$ · $A=64$ · 80 Layers · 16-bit · Korthikanti et al. 식 기준
+
+```{ojs}
+viewof actm_s = Inputs.select([2048, 4096, 8192, 16384, 32768], {value: 4096, label: "Sequence Length"})
+viewof actm_b = Inputs.range([1, 8], {value: 1, step: 1, label: "Micro Batch Size"})
+viewof actm_tp = Inputs.select([1, 2, 4, 8, 16], {value: 8, label: "TP Size"})
+viewof actm_score = Inputs.radio(new Map([
+  ["Score 저장 (Recompute 없음)", true],
+  ["Score 미저장 (FlashAttention · Selective Recompute)", false]
+]), {value: true})
+```
+
+```{ojs}
+{
+  const h = 8192, a = 64, layers = 80, GiB = 2 ** 30;
+  const s = actm_s, b = actm_b;
+  const sbh = s * b * h;
+  const score = actm_score ? 5 * a * s / h : 0;
+  const tpOnly = (t) => sbh * (10 + 24 / t + score / t) * layers / GiB;
+  const tpSp = (t) => sbh * (34 + score) / t * layers / GiB;
+  const rows = [1, 2, 4, 8, 16].flatMap((t) => [
+    {tp: `TP ${t}`, mode: "TP만", gib: tpOnly(t)},
+    {tp: `TP ${t}`, mode: "TP + SP", gib: tpSp(t)}
+  ]);
+  const chart = Plot.plot({
+    height: 240,
+    marginLeft: 50,
+    x: {label: "GPU당 Activation (GiB, 80 Layers)", grid: true},
+    y: {label: null, domain: [1, 2, 4, 8, 16].map((t) => `TP ${t}`)},
+    fy: {label: null},
+    color: {legend: true, domain: ["TP만", "TP + SP"], range: ["#f28e2b", "#4e79a7"]},
+    marks: [
+      Plot.barX(rows, {y: "tp", x: "gib", fill: "mode", fy: "mode", inset: 2}),
+      Plot.ruleX([0])
+    ]
+  });
+  const t = actm_tp;
+  return html`${simCards([
+    ["TP만", `${tpOnly(t).toFixed(1)} GiB`],
+    ["TP + SP", `${tpSp(t).toFixed(1)} GiB`],
+    ["SP 적용 시 감소율", `${((1 - tpSp(t) / tpOnly(t)) * 100).toFixed(0)}%`]
+  ])}${chart}`;
+}
+```
+
+Pipeline Parallelism에서 여러 Microbatch의 Activation을 동시에 들고 있는 효과, Embedding과 LM Head, Gradient·Optimizer 버퍼는 포함하지 않았다. 80 Layer 합계는 한 Microbatch의 Activation을 모든 Layer에 대해 저장할 때의 값이다.
 
 ## 12. Tensor Parallelism의 통신량 계산
 
@@ -1175,6 +1268,38 @@ $$ \boxed{ I_{\text{network}} =\frac{3I}{(p-1)b} } $$
 
 즉, 큰 레이어일수록 TP의 효율이 좋을 가능성이 높지만 TP Size를 무한정 늘리는 것은 효율적이지 않다.
 
+이 결론을 숫자로 판단하려면 Chapter 1의 Roofline에서 Arithmetic Intensity를 Machine Balance와 비교했던 것처럼, 비교할 하드웨어 기준값이 필요하다. GPU의 연산 성능을 GPU 간 링크 대역폭으로 나눈 값을 Network Machine Balance로 정의한다.
+
+$$ B_{\text{net}}=\frac{P_{\text{GPU}}}{BW_{\text{link}}} $$
+
+$T_{\text{compute}}=F_{\text{local}}/P_{\text{GPU}}$, $T_{\text{comm}}\approx V_{\text{network}}/BW_{\text{link}}$이므로,
+
+$$ \frac{T_{\text{compute}}}{T_{\text{comm}}}=\frac{I_{\text{network}}}{B_{\text{net}}} $$
+
+$I_{\text{network}}>B_{\text{net}}$이면 통신 시간이 연산 시간보다 짧아서, 둘을 겹칠 수만 있다면 대역폭 비용을 연산 뒤에 숨길 수 있다. 반대로 $I_{\text{network}}<B_{\text{net}}$이면 완벽하게 Overlap해도 통신이 실행 시간을 결정한다.
+
+$BW_{\text{link}}$에는 단방향 대역폭을 쓴다. $V_{\text{network}}$를 GPU당 송신량으로 정의했고, Ring Collective에서는 송신과 수신이 동시에 일어나기 때문이다. 다음 값은 이론 Peak 기준이다.
+
+| GPU          | BF16 Dense $P_{\text{GPU}}$ | NVLink 단방향 $BW_{\text{link}}$ | $B_{\text{net}}$ |
+| ------------ | ------------------------- | ---------------------------- | ---------------- |
+| H100 SXM     | 약 989 TFLOPS               | 450 GB/s (NVLink 4)          | 약 2,200 FLOP/B    |
+| B200 (HGX)   | 약 2.25 PFLOPS              | 900 GB/s (NVLink 5)          | 약 2,500 FLOP/B    |
+
+11절 모델($I=28672$, BF16이므로 $b=2$)의 SwiGLU MLP에 대입하면 다음과 같다.
+
+| TP Size $p$ | $I_{\text{network}}=3I/((p-1)b)$ | H100 기준 $I_{\text{network}}/B_{\text{net}}$ |
+| ----------- | -------------------------------- | ------------------------------------------- |
+| 4           | 14,336                           | 약 6.5                                       |
+| 8           | 6,144                            | 약 2.8                                       |
+| 16          | 약 2,867                          | 약 1.3                                       |
+| 32          | 약 1,387                          | 약 0.63                                      |
+
+TP=8에서는 통신 시간이 연산 시간의 약 1/2.8이지만, TP=16에서는 거의 같아지고 TP=32에서는 통신이 더 길어진다. 실제 Collective의 실효 대역폭은 이론값보다 낮다. 예를 들어 H100에서 실효 대역폭을 360 GB/s로 가정하면 $B_{\text{net}}\approx2{,}750$이 되어 TP=16은 이미 경계 근처에 온다. 실효 연산 성능도 Peak보다 낮으므로, 정확한 판단에는 NCCL Tests의 busbw와 실제 GEMM 처리량을 넣어야 한다.
+
+이 식에는 토큰 수 $M$이 없다. $F_{\text{local}}$과 $V_{\text{network}}$가 모두 $M$에 비례하므로 약분되기 때문이다. 따라서 대역폭 항만 보면 연산 대비 통신 비율은 Batch Size나 Sequence Length와 무관하다. 그런데 $T_{\text{comm}}$에는 $M$과 무관한 $n\alpha$ 항이 있다. 메시지가 작을수록 이 고정 지연이 지배하므로, 토큰 수가 작은 Decode에서는 $I_{\text{network}}$가 충분히 커도 통신 비중이 커진다. 13.2절 시뮬레이터에서 Token 수를 1로 줄였을 때 보이는 현상과 23.2절의 Decode 지연이 이 $\alpha$ 항 때문이다.
+
+또한 $I_{\text{network}}>B_{\text{net}}$은 통신을 숨길 수 있는 **필요조건**일 뿐이다. Forward의 All-Reduce는 다음 연산이 그 결과를 기다리므로, 22.1절의 분해 기법 없이는 연산과 겹칠 수 없다.
+
 ### 13.2 TP Scaling Simulator
 
 ### TP Scaling & Communication Simulator
@@ -1267,15 +1392,16 @@ flowchart TB
 
 대표적인 인터페이스의 이론적 대역폭을 비교하면 다음과 같다.
 
-| 연결 방식            | 이론 대역폭           |
-| ---------------- | ---------------- |
-| PCIe 3.0 x16     | 약 15.8 GB/s, 단방향 |
-| PCIe 4.0 x16     | 약 31.5 GB/s, 단방향 |
-| PCIe 5.0 x16     | 약 63 GB/s, 단방향   |
-| 200 Gbps Network | 25 GB/s, 회선 기준   |
-| 400 Gbps Network | 50 GB/s, 회선 기준   |
-| 800 Gbps Network | 100 GB/s, 회선 기준  |
-| H100 SXM NVLink  | 900 GB/s, 양방향 합산 |
+| 연결 방식                       | 이론 대역폭                              |
+| --------------------------- | ----------------------------------- |
+| PCIe 3.0 x16                | 약 15.8 GB/s, 단방향                    |
+| PCIe 4.0 x16                | 약 31.5 GB/s, 단방향                    |
+| PCIe 5.0 x16                | 약 63 GB/s, 단방향                      |
+| 200 Gbps Network            | 25 GB/s, 회선 기준                      |
+| 400 Gbps Network            | 50 GB/s, 회선 기준                      |
+| 800 Gbps Network            | 100 GB/s, 회선 기준                     |
+| H100 SXM NVLink 4           | GPU당 450 GB/s, 단방향 (양방향 합산 900 GB/s) |
+| B200·GB200·GB300 NVLink 5   | GPU당 900 GB/s, 단방향 (양방향 합산 1.8 TB/s) |
 
 이 값들은 표기 기준이 서로 다르므로 그대로 Collective 실효 대역폭으로 사용하면 안 된다. NIC 수, GPU당 링크 수, Switch Fabric, P2P 지원, 프로토콜 오버헤드 등을 함께 고려해야 한다.
 
@@ -1335,11 +1461,34 @@ CUDA_VISIBLE_DEVICES=0,2 \
 
 동일한 GPU 수라도 연결 경로에 따라 Latency와 Bandwidth가 얼마나 달라지는지 비교할 수 있다.
 
+### 14.3 NVLink 도메인의 확장: 서버에서 랙으로
+
+지금까지의 예시는 "NVLink로 연결된 범위 = 서버 한 대 = GPU 8개"라는 구성을 전제로 했다. Hopper 세대의 HGX H100 서버까지는 이 등식이 대체로 맞았다. 서버 안의 GPU 8개는 NVSwitch로 연결되고, 서버 밖의 GPU와는 InfiniBand나 Ethernet NIC를 거쳐 통신한다. 그래서 TP를 서버 내부에 두고 서버 간에는 DP·FSDP·PP를 쓰는 배치가 표준이 되었다.
+
+Blackwell 세대에서는 이 경계가 랙 단위로 넓어졌다. [GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/)는 Blackwell GPU 72개와 Grace CPU 36개를 한 랙에 넣고, 랙 안의 NVLink Switch로 72개 GPU를 하나의 NVLink 도메인으로 묶는다. 각 GPU는 NVLink 5로 단방향 900 GB/s(양방향 합산 1.8 TB/s)를 내고, 도메인 전체의 NVLink 대역폭은 NVIDIA 표기로 130 TB/s다. 72 × 1.8 TB/s ≈ 130 TB/s이므로 이 값은 GPU별 양방향 대역폭을 모두 더한 것이다. 후속 제품인 [GB300 NVL72](https://www.nvidia.com/en-us/data-center/gb300-nvl72/)도 Blackwell Ultra GPU 72개를 같은 구조의 단일 NVLink 도메인으로 연결한다.
+
+```{mermaid}
+flowchart TB
+  subgraph R["랙 하나 = NVLink 도메인 하나 (GPU 72개)"]
+    direction LR
+    T0["Compute Tray 0<br/>GPU 0~3"] & T1["Compute Tray 1<br/>GPU 4~7"] & TD["..."] & T17["Compute Tray 17<br/>GPU 68~71"] <==>|NVLink 5| SW["NVLink Switch Tray × 9"]
+  end
+  R <-->|"InfiniBand · Ethernet (Scale-out)"| R2["다른 랙"]
+```
+
+이 구성에서는 서로 다른 Compute Tray에 있는 GPU 사이도 서버 내부와 같은 NVLink 대역폭으로 통신한다. 따라서 TP 그룹이 반드시 Tray(서버) 하나 안에 있을 필요가 없고, TP=16이나 그보다 큰 그룹도 NVLink만으로 구성할 수 있다. 이 장의 배치 원칙은 "TP를 노드 내부에 둔다"가 아니라 **"TP를 NVLink 도메인 안에 둔다. 도메인은 서버(8 GPU)일 수도 있고 랙(72 GPU)일 수도 있다"**로 일반화해야 한다.
+
+도메인이 커졌다고 TP Size를 도메인 크기만큼 키우는 것은 아니다. 13.1절의 Network Machine Balance로 B200을 보면 $B_{\text{net}}\approx2{,}500$이다. 11절 모델의 MLP에서 $I_{\text{network}}$는 TP=16일 때 약 2,867로 이 값을 겨우 넘고, TP=32일 때는 약 1,387로 그 아래로 내려간다. NVLink 5의 대역폭은 NVLink 4의 두 배지만 GPU의 연산 성능도 함께 커졌기 때문에, TP Size가 커질 때 통신 비중이 커지는 성질은 그대로 남는다. Local GEMM Shape이 작아지는 문제(25절)도 마찬가지다.
+
+그래서 큰 NVLink 도메인은 주로 TP 하나를 키우는 대신 여러 병렬화 차원을 도메인 안에 함께 넣는 데 쓰인다. 예를 들어 TP=4~8을 두고, 같은 도메인 안에서 MoE의 Expert Parallelism(Chapter 9)이나 Context Parallelism(Chapter 10)의 All-to-All·KV 교환까지 NVLink로 처리하는 구성이다. 이런 다차원 배치는 Chapter 10에서 Topology 관점으로 다시 다룬다.
+
+다음 세대인 Vera Rubin NVL72에 대해 NVIDIA는 NVLink 6로 GPU당 3.6 TB/s(양방향 합산), 랙당 260 TB/s를 발표했고, 2026년 하반기부터 양산한다고 밝혔다. 실제 배포 시점과 사양은 공급사 발표를 확인해야 한다.
+
 ## 15. TP와 FSDP를 결합하는 방법
 
 실제 대규모 학습에서는 TP만 사용하지 않는다.
 
-TP는 주로 빠른 GPU 간 연결 내부에서 사용하고, FSDP나 DP를 추가하여 더 많은 GPU로 확장한다.
+TP는 주로 빠른 GPU 간 연결, 즉 NVLink 도메인 내부에서 사용하고, FSDP나 DP를 추가하여 더 많은 GPU로 확장한다.
 
 예를 들어 서버 2대에 각각 GPU 4개가 있다고 가정하자.
 
@@ -1562,6 +1711,38 @@ DTensor의 Layout은 단순한 Tensor Shape뿐 아니라 각 GPU가 보유한 �
 `Partial()`과 `Replicate()`는 GPU당 Shape이 같을 수 있다.
 
 하지만 Partial은 아직 GPU 간 합산이 필요한 상태이고 Replicate는 완성된 전체 결과라는 차이가 있다.
+
+DTensor에서 Collective는 Placement가 바뀔 때만 발생한다. 따라서 "어느 지점에서 어떤 통신이 일어나는가"라는 이 장의 질문은 "어느 지점에서 Placement가 어떻게 바뀌는가"로 바꿔 물을 수 있다. 1차원 Mesh에서 `redistribute`가 수행하는 Collective는 다음과 같다.
+
+| 변환 (원래 → 목표)              | Collective         | 설명                                |
+| ------------------------- | ------------------ | --------------------------------- |
+| `Shard(d)` → `Replicate()`  | All-Gather         | 조각을 모아 전체 Tensor 복원              |
+| `Partial()` → `Replicate()` | All-Reduce         | 부분 결과를 합산해 모든 Rank에 복제         |
+| `Partial()` → `Shard(d)`    | Reduce-Scatter     | 합산하면서 동시에 $d$ 차원으로 분할          |
+| `Replicate()` → `Shard(d)`  | 통신 없음              | 각 Rank가 자기 구간만 잘라 냄             |
+| `Shard(d)` → `Shard(d')`    | All-to-All         | 분할 차원을 바꿈                        |
+
+`Replicate()` → `Partial()`은 일반 사용자가 직접 요청할 수 없고 PyTorch 내부에서만 쓰인다. Backward에서는 각 변환의 Adjoint가 실행된다. 예를 들어 Forward의 `Replicate()` → `Shard(d)`는 통신이 없지만, Backward에서는 Shard 상태의 Gradient를 다시 Replicate로 모아야 하므로 All-Gather가 된다.
+
+TP Style은 이 변환을 모듈의 입력과 출력에 미리 지정해 둔 것이다. PyTorch 2.9 기준 기본값은 다음과 같다.
+
+| Style              | 기본 `input_layouts` | 기본 `output_layouts` | `use_local_output` 기본값 | Megatron 대응 |
+| ------------------ | ------------------ | ------------------- | ---------------------- | ----------- |
+| `ColwiseParallel`  | `Replicate()`      | `Shard(-1)`         | `True`                 | $f$         |
+| `RowwiseParallel`  | `Shard(-1)`        | `Replicate()`       | `True`                 | $g$         |
+| `SequenceParallel` | `Shard(1)`         | `Shard(1)`          | `False`                | SP 구간       |
+
+`SequenceParallel`에는 `input_layouts` 인자가 없고, `sequence_dim=1`이 입력과 출력의 `Shard(1)`을 정한다. 이 Style은 모듈의 Weight(Norm의 $\gamma$ 등)를 `Replicate()` DTensor로 바꾼다.
+
+9절의 $f$와 $g$는 이 표에서 바로 유도된다.
+
+- `ColwiseParallel`은 입력을 `Replicate()` DTensor로 감싼다. 각 Rank는 자기 Weight Shard로 계산하므로, 입력에 대한 Gradient는 Rank마다 일부만 기여한 `Partial()` 상태가 된다. 입력이 원래 `Replicate()`였으므로 Backward에서 `Partial()` → `Replicate()` 변환, 즉 All-Reduce가 필요하다. 이것이 $f$의 Backward다.
+- `RowwiseParallel`의 출력은 계산 직후 `Partial()`이고, 기본 `output_layouts`가 `Replicate()`이므로 Forward에서 All-Reduce가 일어난다. 이것이 $g$의 Forward다. Backward에서는 이미 복제된 Gradient를 `Partial()`로 되돌릴 필요가 없으므로 통신이 없다. 이것이 $g$의 Backward가 Identity인 이유다.
+- SP Plan(19절)에서 `RowwiseParallel(output_layouts=Shard(1))`로 바꾸면 출력 변환이 `Partial()` → `Shard(1)`이 되어 All-Reduce 대신 Reduce-Scatter가 일어난다.
+
+`use_local_output=True`는 모듈의 출력을 DTensor가 아니라 일반 `torch.Tensor`(로컬 Shard)로 돌려준다는 뜻이다. 17.2절 예제에서 `self.gate(x)`와 `self.up(x)`의 출력은 각 Rank의 `[B, S, I/p]` 일반 Tensor이므로, `F.silu(...) * ...`는 DTensor 규칙을 거치지 않고 로컬 Element-wise 연산으로 실행된다. 이어지는 `RowwiseParallel`이 이 일반 Tensor를 다시 `Shard(-1)` DTensor로 감싼다.
+
+17.2절의 MLP를 GPU 대신 CPU 2개 Rank(gloo)에서 실행하고 `CommDebugMode`로 Collective를 세어 보면 Forward에서 All-Reduce 1회, Backward에서 All-Reduce 2회가 나온다. Backward가 2회인 이유는 `gate`와 `up`이 같은 입력 `x`를 각각 `Replicate()`로 감싸서, 입력 Gradient를 모듈마다 따로 All-Reduce하기 때문이다. 16.2절처럼 $f$를 한 번만 두고 로컬에서 Gradient를 합친 뒤 통신하거나 Gate/Up을 Fused Linear로 묶으면 1회로 줄어든다.
 
 ### 17.2 실행 가능한 MLP 예제
 
@@ -2104,6 +2285,85 @@ work.wait()
 
 NCCL Kernel 역시 GPU의 SM, 메모리 Bandwidth 등을 사용할 수 있으므로 GEMM과 자원 경쟁이 발생할 수 있다.
 
+### 22.1 Forward 임계 경로의 통신: Collective Matmul
+
+위의 Backward Overlap은 $dX$와 $dW$가 서로를 기다리지 않기 때문에 가능했다. Forward의 통신은 사정이 다르다. SP를 적용한 Column Parallel Linear를 보자.
+
+$$ Y_i=\operatorname{AllGather}(X_0,\dots,X_{p-1})\,W_i $$
+
+GEMM은 All-Gather가 끝나야 시작할 수 있고, 다음 Layer는 GEMM이 끝나야 시작할 수 있다. Row Parallel Linear 뒤의 Reduce-Scatter도 GEMM 결과를 기다린다. 이렇게 데이터 의존성으로 이어진 통신은 실행 시간의 임계 경로(Critical Path)에 놓이므로, `async_op=True`로 시작해도 바로 다음 줄에서 `wait()`를 해야 해서 숨길 대상이 없다. 13.1절에서 $I_{\text{network}}>B_{\text{net}}$이 통신을 숨길 수 있는 필요조건일 뿐이라고 한 이유가 이것이다.
+
+해법은 통신과 그 통신에 의존하는 GEMM을 함께 작은 조각으로 쪼개는 것이다. Wang et al.(ASPLOS 2023)이 TPU에서 제안했고, 흔히 Collective Matmul이라고 부른다. 핵심 관찰은 All-Gather 뒤의 GEMM이 행(Sequence) 방향으로 독립이라는 점이다.
+
+$$ Y_i=\begin{bmatrix}X_0\\X_1\\\vdots\\X_{p-1}\end{bmatrix}W_i =\begin{bmatrix}X_0W_i\\X_1W_i\\\vdots\\X_{p-1}W_i\end{bmatrix} $$
+
+$X_jW_i$는 $X_j$ 하나만 있으면 계산할 수 있다. 각 Rank는 자기 Shard $X_i$를 이미 가지고 있으므로 통신 없이 $X_iW_i$부터 계산한다. 그동안 Ring의 다음 Rank에서 Shard 하나를 받아 두고, 계산이 끝나면 받은 Shard로 다음 GEMM을 수행한다. $p-1$번의 P2P 전송이 $p$번의 작은 GEMM 사이사이에 숨는다.
+
+GEMM 뒤의 Reduce-Scatter는 대칭적으로 분해한다. Row Parallel의 출력 $Z=\sum_r Z^{(r)}$에서 Rank $j$가 받을 Sequence 구간은 $Z_j=\sum_r Z^{(r)}_j$다. 각 Rank는 구간 하나의 부분 결과를 계산해 Ring의 다음 Rank로 보내고, 받은 Rank는 같은 구간의 자기 부분 결과를 더해 다시 넘긴다. 그동안 다음 구간의 GEMM을 계산한다.
+
+### Forward All-Gather + GEMM 분해
+
+```{ojs}
+viewof cmm_mode = Inputs.radio(["Sequential", "Decomposed"], {value: "Decomposed"})
+viewof cmm_p = Inputs.range([2, 8], {value: 4, step: 1, label: "TP Size (= Chunk 수)"})
+viewof cmm_ovh = Inputs.range([0, 1], {value: 0.3, step: 0.05, label: "Chunk당 추가 비용 (ms)"})
+```
+
+```{ojs}
+{
+  const G = 8, C = 6, p = cmm_p;
+  const c = C / p, g = G / p + cmm_ovh;
+  let tasks;
+  if (cmm_mode === "Sequential") {
+    const agEnd = c * (p - 1);
+    tasks = [
+      {lane: "통신 (P2P)", name: "All-Gather", kind: "통신", start: 0, end: agEnd},
+      {lane: "Compute Stream", name: "GEMM", kind: "GEMM", start: agEnd, end: agEnd + G}
+    ];
+  } else {
+    tasks = [];
+    let computeEnd = 0;
+    for (let k = 0; k < p; k++) {
+      const arrive = k * c;
+      if (k > 0) tasks.push({lane: "통신 (P2P)", name: `X${k}`, kind: "통신", start: (k - 1) * c, end: arrive});
+      const start = Math.max(computeEnd, arrive);
+      tasks.push({lane: "Compute Stream", name: `G${k}`, kind: "GEMM", start, end: start + g});
+      computeEnd = start + g;
+    }
+  }
+  const seqTotal = c * (p - 1) + G;
+  const total = d3.max(tasks, (d) => d.end);
+  const chart = Plot.plot({
+    height: 150,
+    marginLeft: 110,
+    x: {label: "시간 (ms)", domain: [0, Math.max(seqTotal, total)], grid: true},
+    y: {label: null, domain: ["Compute Stream", "통신 (P2P)"]},
+    color: {domain: ["GEMM", "통신"], range: ["#4e79a7", "#f28e2b"], legend: true},
+    marks: [
+      Plot.barX(tasks, {y: "lane", x1: "start", x2: "end", fill: "kind", inset: 2}),
+      Plot.text(tasks, {y: "lane", x: (d) => (d.start + d.end) / 2, text: "name", fill: "white", fontSize: 10})
+    ]
+  });
+  return html`${chart}${simCards([
+    ["Sequential 시간", `${seqTotal.toFixed(2)} ms`],
+    ["현재 모드 시간", `${total.toFixed(2)} ms`],
+    ["Sequential 대비", `${(seqTotal / total).toFixed(2)}×`]
+  ])}`;
+}
+```
+
+전체 GEMM 8 ms, 전체 Tensor를 한 번 전송하는 시간 6 ms를 가정한 개념도다. Chunk 수를 늘리면 통신은 더 잘게 숨지만, GEMM이 작아질수록 Kernel 실행 비용과 Tile 효율 저하가 Chunk마다 붙는다. "Chunk당 추가 비용"을 키우면 분해한 쪽이 오히려 느려지는 지점을 확인할 수 있다.
+
+이 기법은 여러 프레임워크에 구현되어 있다.
+
+| 구현                                                                                                                                                         | 방식                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [PyTorch Async TP](https://discuss.pytorch.org/t/distributed-w-torchtitan-introducing-async-tensor-parallelism-in-pytorch/209487)                          | SymmetricMemory로 NVLink P2P 버퍼를 만들고 All-Gather·Reduce-Scatter와 Matmul을 분해한다. torchtitan에서 실험 기능으로 켤 수 있고, `torch.compile` 경로를 권장한다. |
+| Megatron-LM + Transformer Engine                                                                                                                           | `--tp-comm-overlap`로 켜며 Transformer Engine의 Userbuffers가 Chunk 단위 P2P와 GEMM을 Pipeline으로 겹친다. SP가 켜져 있어야 동작한다.       |
+| [Flux](https://arxiv.org/abs/2406.06858)(2024) 등 융합 Kernel                                                                                                  | 통신과 GEMM을 Tile 단위로 하나의 Kernel에 융합해, 분해 방식에서 생기는 Kernel 실행 비용을 줄인다.                                              |
+
+세 구현 모두 SP의 All-Gather·Reduce-Scatter 형태를 대상으로 한다. SP가 없는 기본 TP의 All-Reduce도 Reduce-Scatter + All-Gather로 쪼갤 수 있으므로(10.2절) 같은 방식을 적용할 수 있다. 또한 다른 GPU의 메모리에 직접 쓰는 P2P 접근을 쓰기 때문에 NVLink 도메인 안에서 효과가 크다. 추론의 Decode처럼 메시지가 작아 $\alpha$가 지배하는 구간에는 분해보다 지연이 짧은 All-Reduce Kernel이 더 중요해진다.
+
 ## 23. Inference에서의 Tensor Parallelism
 
 학습과 추론에서 TP를 사용하는 이유에는 차이가 있다.
@@ -2310,7 +2570,7 @@ TP Size를 크게 설정하는 것이 항상 최적은 아니다.
    Hidden Size, Intermediate Size, Query Head 수, KV Head 수가 적절하게 분할되는지 확인한다.
 3. **GPU Topology 확인**
 
-   가능한 한 빠른 GPU 간 연결을 가진 그룹 내부에 TP를 배치한다.
+   TP 그룹을 NVLink 도메인 안에 배치한다. 도메인은 서버(GPU 8개)일 수도 있고 NVL72 같은 랙(GPU 72개)일 수도 있다. 도메인이 TP Size보다 크면 남는 범위를 EP나 CP 같은 다른 병렬화 차원에 쓸 수 있다.
 4. **Local GEMM Shape 확인**
 
    지나치게 작은 Matrix로 분할되어 Tensor Core 활용률이 감소하지 않는지 확인한다.
@@ -2321,7 +2581,7 @@ TP Size를 크게 설정하는 것이 항상 최적은 아니다.
 
    TP, FSDP, PP, Replica 수를 변경하며 Latency, Throughput, 메모리, 비용을 비교한다.
 
-대규모 클러스터에서는 일반적으로 TP를 빠른 노드 내부 연결에 배치하고, DP/FSDP 또는 PP를 활용해 노드 간 확장을 설계하는 것이 좋은 출발점이다.
+대규모 클러스터에서는 일반적으로 TP를 NVLink 도메인 안에 배치하고, DP/FSDP 또는 PP를 활용해 도메인 바깥의 Scale-out 네트워크로 확장을 설계하는 것이 좋은 출발점이다. HGX 서버에서는 도메인이 노드 하나와 같지만, NVL72에서는 랙 하나가 도메인이므로 노드 경계가 아니라 NVLink 도메인 경계를 기준으로 생각해야 한다(14.3절). 도메인이 커져도 TP Size는 13.1절의 $I_{\text{network}}$와 $B_{\text{net}}$ 비교로 상한을 정한다.
 
 다만 이것은 절대적인 규칙이 아니라 클러스터의 실제 연결 구조와 Workload에 따라 달라지는 설계 선택이다.
 
@@ -2574,6 +2834,12 @@ TP, PP, DP의 결합과 대규모 클러스터에서의 병렬화 효율을 이�
 2022 · Korthikanti et al.
 
 Sequence Parallelism과 Activation 메모리 최적화의 핵심 논문이다.
+
+**[Overlap Communication with Dependent Computation via Decomposition in Large Deep Learning Models](https://doi.org/10.1145/3567955.3567959)**
+
+2023 · Wang et al. (ASPLOS)
+
+Collective와 그 결과에 의존하는 GEMM을 함께 분해해 Forward 통신을 숨기는 Collective Matmul 기법을 제안했다.
 
 **[GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints](https://arxiv.org/abs/2305.13245)**
 

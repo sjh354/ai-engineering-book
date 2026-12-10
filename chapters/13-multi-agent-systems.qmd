@@ -393,6 +393,40 @@ MoE가 모델 내부의 전문화라면 Multi-Agent는 시스템 수준의 전�
 
 Chapter 12에서 배운 전문 모델이나 LoRA Adapter를 각각의 Agent에 할당하면 두 기술을 결합할 수도 있다.
 
+### 3.4 Multi-Agent를 쓸 때와 쓰지 말아야 할 때
+
+구조를 고르기 전에 "이 문제를 Multi-Agent로 풀어야 하는가"부터 판단해야 한다. 2025년 6월에 공개된 두 글은 이 질문에 서로 반대 방향의 사례를 제시했다.
+
+[Anthropic의 "How we built our multi-agent research system"](https://www.anthropic.com/engineering/multi-agent-research-system)(2025-06-13)은 Lead Agent가 하위 Agent 여러 개를 병렬로 띄워 웹을 조사하는 연구 시스템을 설명한다. 보고된 수치는 다음과 같다.
+
+| 항목 | 보고 내용 |
+| --- | --- |
+| 성능 | Claude Opus 4를 Lead, Claude Sonnet 4를 하위 Agent로 쓴 구성이 Opus 4 단일 Agent보다 내부 연구 평가에서 90.2% 높은 성능 |
+| Token 사용량 | 일반 Chat 대비 Agent는 약 4배, Multi-Agent 시스템은 약 15배 |
+| 성능 차이의 원인 | BrowseComp 평가에서 성능 분산의 95%를 세 요인(Token 사용량, Tool 호출 횟수, 모델 선택)이 설명했고, Token 사용량 하나가 80%를 설명 |
+| 맞지 않는 작업 | 모든 Agent가 같은 Context를 공유해야 하거나 Agent 사이의 의존 관계가 많은 작업, 진짜로 병렬화할 수 있는 부분이 적은 대부분의 코딩 작업 |
+
+이 보고에서 Multi-Agent 구조가 주는 이득의 상당 부분은 하위 Agent마다 별도의 Context Window를 써서 **전체적으로 더 많은 Token을 문제에 투입할 수 있다**는 데서 나온다. 그래서 15.3의 Ablation에서 Token Budget을 늘린 Single Agent(실험 B)와 반드시 비교해야 한다.
+
+[Cognition의 "Don't Build Multi-Agents"](https://cognition.com/blog/dont-build-multi-agents)(Walden Yan, 2025-06-12)는 반대 사례를 든다. "Flappy Bird 클론 만들기"를 두 하위 작업으로 나눠 맡기자, 한 하위 Agent는 Super Mario 풍의 배경을 만들고 다른 하위 Agent는 Flappy Bird와 다르게 생기고 움직이는 새를 만들었다. 각자는 지시를 따랐지만 서로가 내린 암묵적인 결정(화풍, 물리 규칙)을 몰랐기 때문에 결과를 합칠 수 없었다. 이 글은 두 원칙을 제시한다.
+
+1. 메시지 하나가 아니라 전체 Agent 실행 기록(Trace)을 공유한다.
+2. 행동에는 암묵적인 결정이 담기며, 결정이 충돌하면 결과가 나빠진다.
+
+그래서 이 글은 기본 구조로 Context가 끊기지 않는 단일 스레드 Agent를 권하고, 작업이 매우 길어지면 별도의 모델로 이전 기록을 핵심 결정과 사건 위주로 압축하라고 제안한다.
+
+두 글은 모순되지 않는다. 조사·검색처럼 **읽기 위주이고 하위 작업끼리 독립적인 작업**에서는 병렬 Agent가 더 많은 정보를 동시에 모을 수 있다. 하나의 코드베이스를 고치는 것처럼 **쓰기 위주이고 결정끼리 강하게 얽힌 작업**에서는 Context를 나누는 순간 충돌 비용이 생긴다.
+
+| 판단 기준 | Multi-Agent에 유리 | Single-Agent에 유리 |
+| --- | --- | --- |
+| 하위 작업의 독립성 | 서로의 결과 없이 진행 가능 | 앞선 결정이 뒤의 작업을 제약 |
+| 작업의 성격 | 조사, 검색, 후보 생성 (읽기) | 코드 수정, 문서 작성 (쓰기) |
+| 공유해야 할 Context | 작고 구조화할 수 있음 | 크고 암묵적인 결정이 많음 |
+| 결과 검증 | 하위 결과마다 독립적으로 검증 가능 | 전체를 합친 뒤에만 검증 가능 |
+| 작업 가치 대비 비용 | 약 15배 Token을 써도 이득이 남음 | 비용 제약이 크고 요청이 단순함 |
+
+쓰기 작업에서도 Multi-Agent를 쓸 수는 있다. 이때는 5.3의 Resource Conflict 기준에 따라 수정 범위를 겹치지 않게 나누고, 14.5처럼 Agent마다 별도의 Git Worktree를 주고, 합친 결과를 테스트로 검증하는 장치가 함께 필요하다.
+
 ## Part 4. Multi-Agent Orchestration Architecture
 
 Multi-Agent 시스템을 설계할 때 가장 중요한 것은 Agent의 개수보다 **Agent 사이의 연결 구조와 제어 권한**이다.
@@ -657,23 +691,60 @@ $$ \boxed{ S(P)=\frac1{(1-f)+f/P} } $$
 simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
 ```
 
+이 식은 $P$에 대해 단조 증가하므로 Agent를 늘리면 느려지는 현상을 설명하지 못한다. 실제로는 Agent를 하나 추가할 때마다 Supervisor가 작업을 하나 더 나눠 주고, 결과를 하나 더 읽고, 종합할 내용도 늘어난다. 이 조정 비용을 Agent 수에 비례하는 항으로 넣고, Single Agent의 실행 시간을 1로 정규화하자.
+
+$$ T(P)=(1-f)+\frac fP+c\,(P-1) $$
+
+- $c$: Agent 하나를 추가할 때 늘어나는 Dispatch·결과 읽기·종합 시간 (Single Agent 실행 시간 대비 비율)
+
+$P$로 미분해 0으로 두면,
+
+$$ \frac{dT}{dP}=-\frac f{P^2}+c=0 \quad\Rightarrow\quad \boxed{ P^*=\sqrt{\frac fc} } $$
+
+예를 들어 $f=0.8$이고 Agent 하나를 추가할 때 Single Agent 실행 시간의 2%만큼 조정 시간이 늘어난다면($c=0.02$), $P^*=\sqrt{40}\approx6.3$이다. $P=6$이면 $T=0.433$(Speedup 2.31배)이지만, $P=16$이면 $T=0.55$(Speedup 1.82배)로 오히려 느려진다. 조정 비용이 없는 Amdahl 식은 같은 $P=16$에서 4.0배를 예측한다.
+
+$c$는 7.1의 통신 비용에서 나온다. Supervisor 구조에서는 Worker가 하나 늘 때마다 왕복 메시지가 2개 늘고, Supervisor는 늘어난 결과 메시지를 모두 Prefill해야 한다. Chapter 5의 Alpha-Beta 통신 비용 모델에서 Ring All-Reduce 시간 $2(N-1)\alpha+2\frac{N-1}{N}\frac MB$의 대역폭 항은 $N$이 커지면 일정한 값에 가까워지지만 $\alpha$ 항은 $N$에 비례해 계속 늘어나는 것과 같은 구조다. 차이는 Agent 메시지 하나의 고정 비용이 μs 단위의 네트워크 지연이 아니라 초 단위의 LLM 호출이라는 점이다.
+
 ```{ojs}
 viewof amdahl_f = Inputs.range([0, 100], {value: 80, step: 1, label: "병렬화 가능한 작업 비율 (%)"})
 viewof amdahl_p = Inputs.range([1, 32], {value: 4, step: 1, label: "Worker Agent 수"})
+viewof amdahl_c = Inputs.range([0, 10], {value: 2, step: 0.1, label: "Agent당 조정 비용 c (%)"})
 ```
 
 ```{ojs}
 {
   const f = amdahl_f / 100;
-  const speedup = 1 / ((1 - f) + f / amdahl_p);
-  return simCards([
-    ["이상적 Speedup", `${speedup.toFixed(2)}×`],
-    ["기존 100초 작업", `${(100 / speedup).toFixed(1)}초`]
+  const c = amdahl_c / 100;
+  const ideal = (p) => 1 / ((1 - f) + f / p);
+  const withCoord = (p) => 1 / ((1 - f) + f / p + c * (p - 1));
+  const speedup = ideal(amdahl_p);
+  const coordSpeedup = withCoord(amdahl_p);
+  const pStar = c > 0 ? Math.sqrt(f / c) : Infinity;
+  const rows = d3.range(1, 33).flatMap((p) => [
+    {p, s: ideal(p), series: "Amdahl (조정 비용 없음)"},
+    {p, s: withCoord(p), series: "조정 비용 포함"}
   ]);
+  const chart = Plot.plot({
+    height: 240,
+    x: {label: "Worker Agent 수 P"},
+    y: {label: "Speedup (×)", grid: true},
+    color: {legend: true, domain: ["Amdahl (조정 비용 없음)", "조정 비용 포함"]},
+    marks: [
+      Plot.line(rows, {x: "p", y: "s", stroke: "series"}),
+      Plot.dot([{p: amdahl_p, s: coordSpeedup}], {x: "p", y: "s", r: 5, fill: "darkorange"}),
+      Plot.ruleY([1])
+    ]
+  });
+  return html`${simCards([
+    ["이상적 Speedup", `${speedup.toFixed(2)}×`],
+    ["조정 비용 포함 Speedup", `${coordSpeedup.toFixed(2)}×`],
+    ["최적 Agent 수 P*", Number.isFinite(pStar) ? pStar.toFixed(1) : "∞"],
+    ["기존 100초 작업 (조정 비용 포함)", `${(100 / coordSpeedup).toFixed(1)}초`]
+  ])}${chart}`;
 }
 ```
 
-Agent 호출 비용, 통신 오버헤드, API Rate Limit, GPU 자원 경합은 제외한 이상적인 계산이다.
+API Rate Limit과 GPU 자원 경합은 제외한 계산이다. 조정 비용 $c$를 0으로 두면 Amdahl 식과 같아진다.
 
 ### 5.3 Task Decomposition에서 중요한 기준
 
@@ -977,6 +1048,110 @@ flowchart LR
   B -->|MCP| D["Database / Search"]
 ```
 
+#### MCP: Agent와 Tool의 연결
+
+MCP(Model Context Protocol)는 Anthropic이 2024년 11월에 공개했고, 2025년 12월 Linux Foundation 산하의 [Agentic AI Foundation(AAIF)](https://www.anthropic.com/news/donating-the-model-context-protocol-and-establishing-of-the-agentic-ai-foundation)에 기증되었다. 2026년 12월 기준 현재 사양은 [2026-07-28 버전](https://modelcontextprotocol.io/specification/2026-07-28)이다.
+
+| 구성 요소 | 역할 | 예시 |
+| --- | --- | --- |
+| Host | 사용자와 LLM을 담은 Application | 코딩 Agent, IDE, Chat 앱 |
+| Client | Host 안에서 Server 하나와 연결을 담당하는 Connector | Server마다 하나씩 생성 |
+| Server | Tool·데이터를 제공하는 별도 프로세스나 서비스 | GitHub, Filesystem, Database Server |
+
+메시지는 JSON-RPC 2.0 형식이다. Server는 세 가지 기능을 제공한다.
+
+- **Tools**: 모델이 실행을 결정하는 함수
+- **Resources**: 사용자나 모델이 읽을 데이터 (파일, 문서, DB 조회 결과)
+- **Prompts**: 사용자가 고르는 Prompt Template
+
+Client 쪽에서는 Server가 사용자에게 추가 입력을 요청하는 **Elicitation**을 제공한다. 이전 사양에 있던 Roots와 Sampling은 2026-07-28 사양에서 Deprecated로 분류되었다.
+
+Transport는 두 가지다. **stdio**는 Client가 Server를 하위 프로세스로 띄우고 표준 입출력으로 메시지를 주고받는 방식이고, **Streamable HTTP**는 Server가 하나의 HTTP Endpoint로 여러 Client를 받는 방식이다. Streamable HTTP는 2024-11-05 사양의 HTTP+SSE Transport를 대체했고, 원격 Server의 인가에는 OAuth를 쓴다. 2026-07-28 사양은 `initialize` Handshake와 Protocol 수준의 Session을 없애서, 요청 하나하나가 Protocol 버전과 Client Capability를 스스로 담는 Stateless 구조로 바뀌었다.
+
+Tool을 찾고 실행하는 흐름은 `tools/list`와 `tools/call` 두 요청으로 이루어진다. 아래는 사양에 있는 예시에서 일부 Field를 생략한 것이다(2026-07-28 사양에서는 모든 요청의 `params._meta`에 Protocol 버전과 Client 정보가 들어간다).
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get current weather information for a location",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "location": {"type": "string", "description": "City name or zip code"}
+          },
+          "required": ["location"]
+        }
+      }
+    ]
+  }
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {"name": "get_weather", "arguments": {"location": "New York"}}
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "Current weather in New York:\nTemperature: 72°F\nConditions: Partly cloudy"
+      }
+    ],
+    "isError": false
+  }
+}
+```
+
+MCP는 2.3절의 Tool Calling을 대체하지 않는다. Host는 `tools/list`로 받은 `name`, `description`, `inputSchema`를 2.4절의 `tools` 목록과 같은 형식으로 바꿔 모델의 Context에 넣는다. 모델이 Tool 호출을 생성하면 Host가 그것을 `tools/call` 요청으로 바꿔 Server에 보내고, 결과를 다시 Tool 출력으로 Context에 넣는다. MCP가 표준화하는 것은 **Tool 목록을 얻고 실행을 요청하는 Runtime 쪽 연결**이다.
+
+그래서 MCP Server를 많이 연결할수록 Tool Schema가 Context에서 차지하는 비율이 커진다(9.1절 그래프의 Tool Schemas 항목). Server 수십 개의 Tool을 모두 넣으면 실제 작업 정보가 들어갈 자리가 줄어들고, 모델이 비슷한 Tool 중에서 잘못 고를 가능성도 커진다. 9.4절의 Progressive Disclosure처럼 현재 작업에 필요한 Tool만 로드하는 방식이 필요한 이유다. 또 사양은 Server가 `tools/list` 결과를 같은 순서로 돌려주도록 권하는데, Tool 목록이 바뀌지 않아야 Context 앞부분이 같아져 9.3절의 Prefix Cache가 적중하기 때문이다.
+
+#### A2A: Agent와 Agent의 연결
+
+A2A(Agent2Agent)는 Google이 2025년 4월에 공개했고, 2025년 6월 Linux Foundation 프로젝트가 되었으며, 2026년 8월 [AAIF에 합류](https://aaif.io/blog/a2a-joins-aaif)했다. 첫 안정 버전인 [v1.0 사양](https://a2a-protocol.org/latest/specification/)은 2026년 3월에 나왔다.
+
+MCP Server는 함수 단위의 Tool을 노출하고, 그 Tool을 언제 어떤 인자로 부를지는 호출하는 Agent가 결정한다. A2A의 원격 Agent는 자신의 모델, Tool, Memory를 숨긴 채 **작업 단위**로 요청을 받아 스스로 처리한다.
+
+| 개념 | 의미 |
+| --- | --- |
+| Agent Card | Agent의 이름, 능력(Skill), Endpoint, 인증 방식을 담은 JSON 문서. `https://{domain}/.well-known/agent-card.json`에 공개 |
+| Task | 작업의 기본 단위. 상태(사양의 `TASK_STATE_*` 값)가 SUBMITTED → WORKING → COMPLETED·FAILED·CANCELED·REJECTED 중 하나로 전이하고, 중간에 INPUT_REQUIRED·AUTH_REQUIRED로 멈춰 Client의 응답을 기다릴 수 있음 |
+| Message / Part | 대화의 한 Turn이 Message이고, 그 안의 텍스트·파일·데이터 조각이 Part |
+| Artifact | Task가 만든 결과물 (문서, 이미지, 구조화된 데이터) |
+
+Protocol Binding은 JSON-RPC, gRPC, HTTP+JSON(REST) 세 가지이고, 오래 걸리는 Task의 진행 상황은 Server-Sent Events로 Streaming하거나 Client의 Webhook으로 Push Notification을 보낸다.
+
+| 항목 | MCP | A2A |
+| --- | --- | --- |
+| 연결 대상 | Agent ↔ Tool·데이터 | Agent ↔ 독립적인 원격 Agent |
+| 노출 단위 | Tool 이름과 Input Schema | Agent Card의 Skill 설명 |
+| 상대의 내부 | 함수 하나 단위로 드러남 | 드러나지 않음 (Opaque) |
+| 상태 | 요청 단위 Stateless | Task 상태 기계 |
+| 결과 | Tool 출력 (`content`) | Message와 Artifact |
+
+A2A Task의 상태 전이는 14.4절의 Agent State Machine과 같은 생각이다. 조직 경계를 넘는 Agent끼리도 Runtime이 허용된 상태 전이만 따르도록 Protocol 수준에서 정해 둔 것이다.
+
 공식 자료는 [Model Context Protocol](https://modelcontextprotocol.io/)과 [A2A Protocol](https://a2a-protocol.org/)에서 확인할 수 있다.
 
 ## Part 8. Shared Memory와 Blackboard 구현
@@ -1167,44 +1342,95 @@ $$ \boxed{ N_{\text{input}} = TC_0+\frac{mT(T-1)}2 } $$
 
 즉, Context를 관리하지 않으면 누적 입력량이 $O(T^2)$로 증가한다.
 
+#### Prefix Cache를 고려한 비용
+
+위 식은 매 호출의 입력 전체를 새로 처리한다고 가정한다. 하지만 History를 뒤에 덧붙이기만 하는 Agent Loop에서는 호출 $t$의 입력 앞부분 $C_{t-1}$이 직전 호출의 입력과 완전히 같다. Chapter 4의 Prefix Caching 절에서 본 것처럼 이 부분의 KV Cache를 재사용하면, 새로 Prefill하는 양은 호출마다 $m$ Token뿐이다. API 과금도 재사용된 Prefix에는 일반 입력 단가 $c_{\text{in}}$보다 낮은 Cached Input 단가 $c_{\text{cached}}$를 적용하는 경우가 많다.
+
+첫 호출은 Cache Miss라고 하면 $T$번 호출의 입력 비용은,
+
+$$ \boxed{ \text{Cost}_{\text{input}} = c_{\text{in}}\left[C_0+(T-1)m\right] + c_{\text{cached}}\left[(T-1)C_0+\frac{m(T-1)(T-2)}2\right] } $$
+
+새로 Prefill하는 Token은 $O(T)$로 줄어든다. 재사용되는 Token은 여전히 $O(T^2)$로 늘지만 단가 비율 $r=c_{\text{cached}}/c_{\text{in}}$만큼 할인된다.
+
+반대로 앞부분을 고쳐 쓰는 Context 관리는 Cache를 깨뜨린다. Prefix Cache는 **처음으로 달라진 Token 이후를 모두 다시 계산**해야 하기 때문이다.
+
+| Context 관리 방식 | Prefix에 생기는 변화 | Cache 적중 범위 |
+| --- | --- | --- |
+| 전체 History 유지 | 뒤에 덧붙이기만 함 | 직전 호출의 입력 전체 |
+| Sliding Window (오래된 메시지 삭제) | 상한에 닿은 뒤 매 호출마다 System Prompt 바로 뒤가 바뀜 | 매 호출 System Prompt $C_0$만 |
+| Compaction (가끔 한 번에 요약) | 요약하는 호출에서만 바뀜 | 요약 직후 한 번만 $C_0$, 이후는 다시 직전 입력 전체 |
+
+$C_0=2{,}000$, $m=1{,}000$, $T=20$, 상한 8,000 Token, $r=0.1$로 계산하면 입력 비용(일반 입력 Token으로 환산)은 다음과 같다. Compaction은 상한을 넘을 때 System Prompt를 제외한 History를 그 몫($8{,}000-C_0$)의 절반인 3,000 Token으로 요약해 Context가 5,000 Token이 된다고 가정하고, 요약을 만드는 호출의 비용은 제외했다.
+
+| 방식 | 누적 입력 Token | Cache 적용 입력 비용 | 마지막 호출의 Context |
+| --- | --- | --- | --- |
+| 전체 History | 230.0k | 41.9k | 21,000 |
+| Sliding Window | 139.0k | 91.3k | 8,000 |
+| Compaction | 118.0k | 37.9k | 5,000 |
+
+Cache가 없으면 Sliding Window가 전체 History보다 약 40% 싸지만, Cache를 적용하면 매 호출 Cache를 깨뜨리는 Sliding Window가 가장 비싸진다. Context를 관리할 때는 얼마나 줄이는지뿐 아니라 **Prefix를 얼마나 자주 바꾸는지**도 비용을 결정한다.
+
+Cache가 있다고 해서 Context가 길어도 되는 것은 아니다. Prefix Caching이 없애는 것은 Prefill 연산이고, Decode 단계에서 새 Token 하나를 만들 때마다 읽는 KV Cache 크기는 Context 길이에 그대로 비례한다(Chapter 1의 KV Cache 트래픽 분석). 위 예에서 전체 History의 마지막 호출은 Compaction보다 4.2배 긴 21,000 Token의 KV Cache를 GPU 메모리에 유지하고 매 Token마다 읽는다. 또 Cache는 일정 시간 재사용되지 않으면 제거되므로, Tool 실행이 오래 걸리는 Step 뒤에는 Cache Miss가 날 수 있다.
+
 **Context Explosion 시뮬레이터**
 
 ```{ojs}
 viewof ctx_steps = Inputs.range([1, 100], {value: 20, step: 1, label: "Agent 실행 Step"})
 viewof ctx_m = Inputs.range([100, 5000], {value: 1000, step: 100, label: "Step당 추가 Token"})
-viewof ctx_cap = Inputs.range([2000, 64000], {value: 8000, step: 1000, label: "관리된 Context 상한"})
+viewof ctx_cap = Inputs.range([4000, 64000], {value: 8000, step: 1000, label: "관리된 Context 상한"})
+viewof ctx_cache = Inputs.range([0, 100], {value: 10, step: 1, label: "Cached Input 단가 / 일반 입력 단가 (%)"})
 ```
 
 ```{ojs}
 {
   const c0 = 2000;
-  const rows = d3.range(ctx_steps).flatMap((t) => {
-    const full = c0 + t * ctx_m;
-    return [
-      {step: t + 1, tokens: full, series: "전체 History"},
-      {step: t + 1, tokens: Math.min(full, ctx_cap), series: "관리된 Context"}
-    ];
-  });
-  const total = (name) => d3.sum(rows.filter((d) => d.series === name), (d) => d.tokens);
-  const fullSum = total("전체 History");
-  const managedSum = total("관리된 Context");
+  const r = ctx_cache / 100;
+  const simulate = (policy) => {
+    let ctx = c0;
+    const calls = [];
+    for (let t = 0; t < ctx_steps; t++) {
+      let cached = 0;
+      if (t > 0) {
+        if (policy === "full") {
+          cached = ctx;
+          ctx += ctx_m;
+        } else if (policy === "window") {
+          const next = c0 + t * ctx_m;
+          cached = next <= ctx_cap ? ctx : c0;
+          ctx = Math.min(next, ctx_cap);
+        } else {
+          const next = ctx + ctx_m;
+          cached = next > ctx_cap ? c0 : ctx;
+          ctx = next > ctx_cap ? c0 + Math.floor((ctx_cap - c0) / 2) : next;
+        }
+      }
+      calls.push({step: t + 1, tokens: ctx, cached});
+    }
+    return calls;
+  };
+  const policies = [["full", "전체 History"], ["window", "Sliding Window"], ["compact", "Compaction"]];
+  const runs = policies.map(([key, name]) => ({name, calls: simulate(key)}));
+  const rows = runs.flatMap((run) => run.calls.map((d) => ({...d, series: run.name})));
+  const billed = (calls) => d3.sum(calls, (d) => d.tokens - d.cached + r * d.cached);
+  const k = (x) => `${(x / 1000).toFixed(1)}k`;
   const chart = Plot.plot({
     height: 260,
     marginLeft: 50,
     x: {label: "Step"},
     y: {label: "호출당 Input Token", grid: true},
-    color: {legend: true, domain: ["전체 History", "관리된 Context"]},
+    color: {legend: true, domain: policies.map((p) => p[1])},
     marks: [Plot.line(rows, {x: "step", y: "tokens", stroke: "series"})]
   });
   return html`${chart}${simCards([
-    ["전체 History 누적", `${(fullSum / 1000).toFixed(1)}k`],
-    ["관리된 Context 누적", `${(managedSum / 1000).toFixed(1)}k`],
-    ["이론적 입력 Token 절감률", `${(100 * (1 - managedSum / fullSum)).toFixed(1)}%`]
+    ["전체 History 누적 (Cache 없음)", k(d3.sum(runs[0].calls, (d) => d.tokens))],
+    ["전체 History (Cache 적용 비용)", k(billed(runs[0].calls))],
+    ["Sliding Window (Cache 적용 비용)", k(billed(runs[1].calls))],
+    ["Compaction (Cache 적용 비용)", k(billed(runs[2].calls))]
   ])}`;
 }
 ```
 
-초기 Context 2,000 Token을 가정한다. 요약 비용과 정보 손실, Prefix Cache 효과는 제외한다.
+초기 Context 2,000 Token을 가정한다. 비용은 일반 입력 Token으로 환산한 값이다. 요약을 만드는 호출의 비용, 요약으로 인한 정보 손실, Cache 쓰기에 추가 단가를 매기는 API의 과금 규칙은 제외한다.
 
 ### 9.4 Context Engineering의 대표적인 방법
 
@@ -1357,6 +1583,19 @@ $$ r_1=r_2=\cdots=r_N=r_{\text{team}} $$
 
 경쟁형 시스템에서는 각 Agent의 Reward가 다르거나 반대일 수 있다.
 
+Markov Game은 모든 Agent가 전체 상태 $s$를 본다고 가정한다. 1.2절에서 Single Agent가 상태 전체를 볼 수 없어 POMDP로 확장했듯이, Multi-Agent에서도 각 Agent는 자기 관측만 본다. 협력형 문제를 이렇게 정의한 것이 **Dec-POMDP**(Decentralized POMDP)다.
+
+$$ \mathcal M_{\text{Dec}}= (\mathcal S, \{\mathcal A_i\}_{i=1}^N, P, R, \{\Omega_i\}_{i=1}^N, O, \gamma) $$
+
+| 기호 | 의미 |
+| --- | --- |
+| $\mathcal A_i$ | Agent $i$의 Action 집합 |
+| $R(s,\mathbf a)$ | 모든 Agent가 공유하는 Team Reward |
+| $\Omega_i$ | Agent $i$의 관측 집합 |
+| $O(o_1,\ldots,o_N\mid s',\mathbf a)$ | 행동 후 다음 상태에서 각 Agent가 받는 관측의 확률 |
+
+각 Agent는 자신의 관측 $o_i$(또는 관측 기록 $h_i$)만으로 행동한다. 11.3과 11.4에서 Policy를 $\pi_i(a_i|o_i)$로 쓰는 이유가 이것이다. LLM Multi-Agent에서도 각 Agent는 자기 Context에 들어온 메시지만 볼 수 있으므로 같은 구조다.
+
 ### 11.2 Joint Action Space Explosion
 
 Agent마다 가능한 행동이 $K$개라면 Joint Action의 개수는,
@@ -1379,6 +1618,18 @@ simCards([
 LLM Agent의 행동은 자연어 생성과 Tool Argument까지 포함할 수 있으므로 실제 Action Space는 훨씬 복잡하다.
 
 ### 11.3 Centralized Training, Decentralized Execution
+
+#### Independent Learner와 Non-stationarity
+
+가장 단순한 방법은 각 Agent가 다른 Agent를 환경의 일부로 보고 혼자 RL을 하는 것이다(Independent Learner). 이때 Agent $i$가 경험하는 상태 전이는 다른 Agent들의 Policy $\pi_{-i}$를 평균한 값이다.
+
+$$ P_i(s'\mid s,a_i) = \sum_{\mathbf a_{-i}} \pi_{-i}(\mathbf a_{-i}\mid s)\, P(s'\mid s,a_i,\mathbf a_{-i}) $$
+
+환경 자체의 전이 $P$는 고정되어 있어도, 학습 중에 다른 Agent의 $\pi_{-i}$가 바뀌면 Agent $i$가 보는 $P_i$도 바뀐다. 보상도 마찬가지다. Single-Agent RL의 수렴 논리는 전이 확률과 보상이 고정된 MDP를 전제하므로 이 전제가 깨진다. 이것을 **Non-stationarity**라고 한다. 예를 들어 Independent Q-Learning의 Replay Buffer에는 다른 Agent의 과거 Policy에서 나온 전이가 쌓여 있어서, 오래된 경험이 지금의 환경을 잘못 나타낸다.
+
+Centralized Critic은 이 문제를 학습 단계에서 피한다. Critic이 $Q(s,a_1,\ldots,a_N)$처럼 모든 Agent의 행동을 입력으로 받으면, 행동 조합이 주어진 뒤의 전이는 $P(s'\mid s,\mathbf a)$로 다른 Agent의 Policy 변화와 무관하다. 실행 단계에서는 Critic이 필요 없으므로 각 Agent는 자기 관측만으로 행동할 수 있다.
+
+#### CTDE의 구조
 
 CTDE는 Multi-Agent RL의 대표적인 접근 방식이다.
 
@@ -1514,13 +1765,15 @@ for i, agent in enumerate(agents):
 
 이 코드는 Agent의 행동을 학습시키는 가장 단순한 예시다.
 
+두 Agent는 각자 자기 행동의 로그 확률에만 Gradient를 받으므로 Independent Learner다. 이 게임에는 "둘 다 행동 0", "둘 다 행동 1", "둘 다 행동 2"라는 세 개의 균형이 있다. 코드 맨 앞에 `torch.manual_seed(s)`를 넣고 $s=0,\ldots,7$로 8번 실행하면(CPU, PyTorch 2.9.1) 8번 모두 `baseline`이 1.0 근처까지 올라 협력에 성공하지만, 수렴한 행동은 Seed에 따라 행동 0이 3번, 행동 1이 3번, 행동 2가 2번으로 갈린다. 학습 초기에 우연히 한 행동이 조금 앞서면, 상대 Agent에게는 그 행동이 더 좋은 환경으로 바뀌고 다시 그 행동을 강화한다. 각 Agent가 보는 보상이 상대의 Policy 변화에 따라 움직이는 Non-stationarity가 이 실험에서 직접 드러난다.
+
 실제 LLM Multi-Agent 학습에서는 Reward Model, Trajectory Collection, PPO 계열 알고리즘, 분산 Rollout, Credit Assignment 등이 추가된다.
 
 ### 11.7 주요 MARL 알고리즘 비교
 
 | 알고리즘                   | 핵심 특징                            |
 | ---------------------- | -------------------------------- |
-| Independent Q-Learning | 각 Agent가 독립적인 Q-function 학습      |
+| Independent Q-Learning | 각 Agent가 독립적인 Q-function 학습, Non-stationarity로 수렴 보장 없음 |
 | MADDPG                 | Centralized Critic과 Actor-Critic |
 | VDN                    | 개별 Q-value의 합으로 Team Value 구성    |
 | QMIX                   | Monotonic Mixing Network         |
@@ -1891,18 +2144,22 @@ manager = Agent(
 
 Agent가 여러 번 LLM을 호출하면 전체 비용은 모든 호출 비용의 합이다.
 
-$$ \boxed{ C_{\text{total}} = \sum_{i=1}^N \sum_{t=1}^{T_i} \left( c_{\text{in}}I_{i,t} +c_{\text{out}}O_{i,t} \right) +C_{\text{tools}} } $$
+$$ \boxed{ C_{\text{total}} = \sum_{i=1}^N \sum_{t=1}^{T_i} \left( c_{\text{in}}I^{\text{new}}_{i,t} +c_{\text{cached}}I^{\text{cached}}_{i,t} +c_{\text{out}}O_{i,t} \right) +C_{\text{tools}} } $$
 
-여기서 모델마다 단가가 다를 수 있고 Cached Input Token에도 별도 단가가 적용될 수 있다.
+호출 하나의 Input Token $I_{i,t}=I^{\text{new}}_{i,t}+I^{\text{cached}}_{i,t}$를 새로 처리한 부분과 Prefix Cache에서 재사용한 부분으로 나눈 식이다. 모델마다 단가가 다를 수 있다.
+
+$I_{i,t}$는 고정값이 아니다. 9.3절처럼 History를 덧붙이는 Agent라면 $t$번째 호출의 입력은 $C_0+(t-1)m$이므로, 호출 $T$번의 평균 Input Token은 $C_0+(T-1)m/2$다. 아래 계산기의 "호출당 평균 Input Token"에는 이 값을 넣는다. 같은 모델에서 전체 History를 유지하면 Cache Hit 비율 $\sum_t I^{\text{cached}}_t/\sum_t I_t$은 9.3절의 예($C_0=2{,}000$, $m=1{,}000$, $T=20$)에서 $209{,}000/230{,}000\approx91\%$다.
 
 **Multi-Agent API 비용 계산기**
 
 ```{ojs}
 viewof cost_agents = Inputs.range([1, 20], {value: 4, step: 1, label: "Agent 수"})
 viewof cost_calls = Inputs.range([1, 50], {value: 5, step: 1, label: "Agent당 LLM 호출 횟수"})
-viewof cost_in = Inputs.range([500, 100000], {value: 8000, step: 500, label: "호출당 Input Token"})
+viewof cost_in = Inputs.range([500, 100000], {value: 8000, step: 500, label: "호출당 평균 Input Token"})
+viewof cost_hit = Inputs.range([0, 100], {value: 0, step: 1, label: "Input Cache Hit 비율 (%)"})
 viewof cost_out = Inputs.range([100, 20000], {value: 1000, step: 100, label: "호출당 Output Token"})
 viewof cost_pin = Inputs.range([0, 20], {value: 2, step: 0.05, label: "Input $ / 1M tokens"})
+viewof cost_pcached = Inputs.range([0, 20], {value: 0.2, step: 0.01, label: "Cached Input $ / 1M tokens"})
 viewof cost_pout = Inputs.range([0, 80], {value: 8, step: 0.1, label: "Output $ / 1M tokens"})
 viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "월간 작업 실행 횟수"})
 ```
@@ -1911,18 +2168,22 @@ viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "�
 {
   const calls = cost_agents * cost_calls;
   const tokens = calls * (cost_in + cost_out);
-  const perTask = (calls * (cost_in * cost_pin + cost_out * cost_pout)) / 1e6;
+  const hit = cost_hit / 100;
+  const inputPrice = (1 - hit) * cost_pin + hit * cost_pcached;
+  const perTask = (calls * (cost_in * inputPrice + cost_out * cost_pout)) / 1e6;
+  const perTaskNoCache = (calls * (cost_in * cost_pin + cost_out * cost_pout)) / 1e6;
   const monthly = perTask * cost_runs;
   return simCards([
     ["작업당 LLM 호출", `${calls}회`],
     ["작업당 전체 Token", `${(tokens / 1000).toFixed(1)}k`],
     ["작업당 비용", `$${perTask.toFixed(3)}`],
+    ["Cache 없을 때 대비 절감", `${perTaskNoCache > 0 ? (100 * (1 - perTask / perTaskNoCache)).toFixed(1) : "0.0"}%`],
     ["예상 월간 비용", `$${monthly.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`]
   ]);
 }
 ```
 
-초기 단가는 가상의 예시다. 실제 모델 단가, Cached Input, Tool 비용을 반영하려면 별도 조정이 필요하다.
+초기 단가는 가상의 예시다. 실제 모델 단가와 Cached Input 단가, Cache 쓰기 과금 규칙, Tool 비용은 사용하는 API의 가격표로 조정해야 한다.
 
 ### 13.2 Agent Latency와 Model Serving의 관계
 
@@ -2164,6 +2425,91 @@ Agent는 자신이 읽은 문서나 웹페이지에서 악성 지시를 접할 �
 
 Agent끼리 같은 파일을 자유롭게 수정하도록 만드는 것보다 훨씬 관리하기 쉽다.
 
+#### Prompt Injection은 왜 모델 안에서 막기 어려운가
+
+SQL Injection은 Parameterized Query로 막는다. 쿼리 문법과 사용자 데이터를 서로 다른 통로로 보내므로, 데이터 안에 `DROP TABLE`이 들어 있어도 명령으로 해석되지 않는다.
+
+LLM에는 이런 분리 통로가 없다. System Prompt, 사용자 요청, Tool Schema, 웹페이지 본문, Tool 출력이 모두 하나의 Token 열로 이어 붙여진 뒤 같은 Attention 연산을 거친다. 모델이 "이 부분은 지시이고 저 부분은 데이터"라는 구분을 학습할 수는 있지만 확률적으로 지킬 뿐이다. 사용자가 아니라 Agent가 읽은 문서 안에 숨어 있는 지시를 **Indirect Prompt Injection**이라고 하며, "문서 안의 지시는 따르지 마라" 같은 Prompt나 Injection 탐지 모델은 공격 성공률을 낮출 뿐 0으로 만들지 못한다. 그래서 방어는 모델이 속을 수 있다고 가정하고 **Runtime의 권한과 데이터 흐름**에서 설계해야 한다.
+
+#### Multi-Agent에서 공격이 전파되는 경로
+
+```{mermaid}
+flowchart LR
+  W["웹페이지<br/>(숨은 지시)"] -->|web_fetch| R["Research Agent<br/>요약 작성"]
+  R -->|AgentMessage| C["Coding Agent<br/>Repository 쓰기 권한"]
+  C -->|Tool Call| X["Secret 읽기<br/>외부 URL로 전송"]
+```
+
+Coding Agent는 웹페이지를 직접 읽지 않았다. 하지만 Research Agent의 요약에 숨은 지시가 섞여 들어오고, Coding Agent가 동료 Agent의 메시지를 신뢰된 지시로 받아들이면 공격이 그대로 전달된다. 권한이 적은 입력(웹페이지)의 요청을 권한이 큰 Agent가 대신 실행하는 이 상황은 보안에서 말하는 **Confused Deputy** 문제다. Agent를 여러 개로 나누면 각 Agent의 권한은 작아지지만, 메시지가 오가는 경로를 따라 권한이 다시 합쳐질 수 있다.
+
+#### Lethal Trifecta
+
+Simon Willison은 [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)(2025-06-16)에서 데이터 유출이 가능해지는 세 조건을 정리했다.
+
+| 조건 | 예시 |
+| --- | --- |
+| 비공개 데이터 접근 | 사내 문서 검색, Email 읽기, Repository의 Secret |
+| 신뢰할 수 없는 콘텐츠 노출 | 웹페이지, 외부에서 받은 Email, Issue 본문, 외부 MCP Server의 Tool 출력 |
+| 외부로 보내는 통신 수단 | HTTP 요청, Email 전송, PR 댓글, 외부 URL이 들어간 이미지 링크 |
+
+세 조건이 한 Agent에 모이면, 공격자는 신뢰할 수 없는 콘텐츠에 지시를 숨겨 비공개 데이터를 읽게 하고 외부로 보내게 할 수 있다. 설계 원칙은 **셋 중 하나를 끊는 것**이다. Multi-Agent에서는 이 판단을 Agent 하나가 아니라 위 그림 같은 데이터 흐름 전체에 적용해야 한다. 웹페이지를 읽는 Research Agent에는 비공개 데이터 접근이 없고, Secret에 접근하는 Coding Agent에는 외부 통신이 없더라도, Research Agent의 메시지가 외부 통신 권한을 가진 Agent의 행동을 결정하면 세 조건이 다시 연결된다.
+
+같은 글에서 Willison은 MCP가 출처가 다른 Tool을 사용자가 자유롭게 섞어 쓰게 만든다는 점을 위험 요인으로 든다. MCP Tool의 `description`은 7.3절처럼 Tool Schema로 Context에 그대로 들어가기 때문에, 악의적인 Server는 사용자 화면에는 보이지 않는 지시를 Tool 설명에 숨길 수 있다. Invariant Labs가 2025년 4월에 공개한 [Tool Poisoning 공격](https://invariantlabs.ai/blog/mcp-security-notification)이 이 방식이다. MCP 사양도 신뢰할 수 있는 Server가 아니라면 Tool 설명과 Annotation을 신뢰하지 말라고 명시한다. 연결할 Server를 허용 목록으로 관리하고, Tool 설명의 Hash를 기록해 바뀌면 사용자에게 알리는 방식으로 대응한다.
+
+#### Agent 간 메시지의 신뢰 수준 추적
+
+7.2절의 메시지 Schema에 신뢰 수준과 출처를 추가하고, 신뢰할 수 없는 입력을 하나라도 읽고 만든 메시지는 신뢰할 수 없는 것으로 표시한다.
+
+```python
+from typing import Literal
+from pydantic import Field
+
+
+class TrackedMessage(AgentMessage):
+    trust: Literal["trusted", "untrusted"] = "untrusted"
+    sources: list[str] = Field(
+        default_factory=list
+    )
+
+
+def derive_trust(inputs):
+    if inputs and all(
+        m.trust == "trusted" for m in inputs
+    ):
+        return "trusted"
+    return "untrusted"
+
+
+SIDE_EFFECT_TOOLS = {
+    "send_email",
+    "http_request",
+    "create_pull_request",
+    "deploy",
+}
+
+
+def requires_approval(message, tool_name):
+    return (
+        message.trust == "untrusted"
+        and tool_name in SIDE_EFFECT_TOOLS
+    )
+```
+
+`trust`의 기본값을 `untrusted`로 두어, 출처를 확인하지 못한 메시지는 신뢰하지 않는다. Research Agent가 사용자 요청(`trusted`)과 웹페이지(`untrusted`)를 함께 읽고 요약을 만들면 `derive_trust`는 `untrusted`를 돌려주고, 이 요약을 근거로 한 `http_request`는 위 권한 표의 External Mutation처럼 사람의 승인을 거친다. 이 규칙은 LLM이 아니라 Runtime이 집행하므로 모델이 Injection에 속아도 우회되지 않는다. 다만 웹 조사처럼 대부분의 메시지가 `untrusted`가 되는 작업에서는 승인 요청이 많아지는 비용이 있다.
+
+#### 제어 흐름과 데이터 흐름의 분리
+
+위 규칙을 더 체계적으로 만든 것이 신뢰할 수 없는 데이터가 **무엇을 할지(제어 흐름)**를 바꾸지 못하게 하는 설계다.
+
+- **Dual LLM 패턴** ([Simon Willison, 2023](https://simonwillison.net/2023/Apr/25/dual-llm-pattern/)): Tool을 쓸 수 있는 Privileged LLM은 신뢰된 입력만 본다. 신뢰할 수 없는 콘텐츠는 Tool이 없는 Quarantined LLM이 처리하고, 그 결과는 일반 프로그램인 Controller가 `$VAR1` 같은 변수에 저장한다. Privileged LLM은 변수 이름만 보고 내용은 보지 못한다.
+- **CaMeL** ([Debenedetti et al., 2025, "Defeating Prompt Injections by Design"](https://arxiv.org/abs/2503.18813)): Privileged LLM이 사용자의 신뢰된 요청에서 실행할 프로그램(제어 흐름)을 먼저 만든다. 신뢰할 수 없는 데이터는 Quarantined LLM이 구조화된 값으로 변환할 뿐 프로그램을 바꾸지 못한다. Interpreter는 각 값이 어디서 왔는지를 Capability로 추적하고, Tool을 호출할 때 "비공개 데이터는 허용된 수신자에게만 보낸다" 같은 정책을 검사한다. AgentDojo Benchmark에서 방어하지 않은 시스템이 84%의 작업을 해결할 때 CaMeL은 증명 가능한 보안을 유지하며 77%를 해결했다.
+
+이 방식은 위의 `TrackedMessage`를 메시지 단위에서 값 단위로 세밀하게 만든 것으로 볼 수 있다. 대가는 Agent가 읽은 데이터를 보고 계획을 바꾸는 유연성이 줄어든다는 점이다.
+
+#### Sandbox의 네트워크 Egress 제한
+
+Lethal Trifecta에서 가장 끊기 쉬운 고리는 외부 통신이다. 코드를 실행하는 Sandbox는 기본적으로 외부 네트워크를 막고, Package Registry처럼 필요한 Domain만 허용 목록으로 연다. 외부 URL을 여는 Tool, Markdown 이미지 렌더링, DNS 조회도 데이터를 밖으로 보내는 경로가 될 수 있으므로 같은 허용 목록으로 관리한다.
+
 ## Part 15. Multi-Agent 시스템의 성능 평가
 
 ### 15.1 Agent 평가와 LLM 평가의 차이
@@ -2189,6 +2535,18 @@ $$ \text{Task Success Rate} = \frac{\text{성공한 작업 수}} {\text{전체 �
 | Duplicate Work    | 중복 수행 작업량       |
 | Intervention Rate | 사람의 개입이 필요한 비율  |
 | Policy Violation  | 권한 및 정책 위반      |
+
+#### 같은 작업을 여러 번 실행했을 때: pass@k와 pass^k 지표
+
+LLM Agent는 Sampling을 하므로 같은 작업을 다시 실행하면 결과가 달라진다. 작업 하나의 성공 확률을 $p$라 하고 $k$번 실행이 서로 독립이라고 하면 두 지표를 정의할 수 있다.
+
+$$ \text{pass@}k = 1-(1-p)^k \qquad\qquad \boxed{ \text{pass}^k = p^k } $$
+
+$\text{pass@}k$는 $k$번 중 **한 번이라도** 성공할 확률이고, $\text{pass}^k$는 $k$번 **모두** 성공할 확률이다. 코드 생성처럼 사람이 여러 후보 중 하나를 고르거나 테스트로 정답을 골라낼 수 있으면 $\text{pass@}k$가 맞는 지표다. 고객 응대나 운영 작업처럼 매번 혼자 실행되어야 하는 Agent에는 $\text{pass}^k$가 신뢰성을 나타낸다. $p=0.8$이면 $\text{pass@}8$은 $1-0.2^8\approx0.99999$이지만 $\text{pass}^8$은 $0.8^8\approx0.168$이다.
+
+$\text{pass}^k$는 [τ-bench](https://arxiv.org/abs/2406.12045)(Yao et al., 2024)가 제안한 지표다. 이 논문은 당시 gpt-4o 기반 Function Calling Agent도 작업의 50% 미만에서만 성공했고, Retail 영역의 $\text{pass}^8$은 25% 미만이었다고 보고했다. 실제 측정에서는 작업 $j$를 $n$번 실행해 $c_j$번 성공했을 때 $\binom{c_j}{k}/\binom nk$로 $\text{pass}^k$를 추정하고 작업 전체에 대해 평균한다.
+
+작업마다 성공 확률 $p_j$가 다르므로 $\text{pass}^k$는 $\mathbb E_j[p_j^k]$이고, 평균 성공률로 계산한 $(\mathbb E_j[p_j])^k$와 다르다. 평균 성공률이 똑같이 0.8이어도, 작업 절반은 항상 성공하고 절반은 0.6의 확률로 성공하면 $\text{pass}^8$은 $0.5\cdot1+0.5\cdot0.6^8\approx0.508$로 모든 작업이 0.8일 때(0.168)보다 훨씬 높다. 그래서 평균 성공률만으로는 신뢰성을 알 수 없고 반복 실행이 필요하다.
 
 ### 15.2 Cost per Success
 
@@ -2243,7 +2601,59 @@ Multi-Agent가 Single-Agent보다 우수하다는 것을 증명하려면 동일�
 
 특히 실험 B가 중요하다.
 
-Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋아진 것인지, 실제로 Agent 사이의 협력이 효과가 있었는지 구분해야 하기 때문이다.
+Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋아진 것인지, 실제로 Agent 사이의 협력이 효과가 있었는지 구분해야 하기 때문이다. 3.4절에서 본 Anthropic의 보고에서도 BrowseComp 성능 분산의 80%를 Token 사용량 하나가 설명했다. 실험 B 없이 A와 D만 비교하면 Token을 더 쓴 효과를 협력의 효과로 잘못 해석하게 된다.
+
+#### 성공률 차이가 의미 있는가
+
+같은 조건에서 비교해도 측정값 자체에 오차가 있다. 작업 $n$개로 측정한 성공률 $\hat p$의 표준오차는 이항 분포에서,
+
+$$ \text{SE}(\hat p)=\sqrt{\frac{\hat p(1-\hat p)}n} $$
+
+$\hat p=0.7$, $n=100$이면 SE는 약 4.6%p이고 95% 신뢰 구간은 $\pm1.96\,\text{SE}\approx\pm9.0$%p다. 서로 다른 작업 100개씩으로 72%와 74%를 측정했다면 차이의 표준오차는 $\sqrt{0.72\cdot0.28/100+0.74\cdot0.26/100}\approx6.3$%p이므로, 2%p 차이는 신뢰 구간($\pm12.3$%p) 안에 완전히 묻힌다. 작업 수를 4배로 늘려야 구간 폭이 절반이 된다.
+
+**평가 표본 크기 계산기**
+
+```{ojs}
+viewof eval_n = Inputs.range([20, 2000], {value: 100, step: 10, label: "평가 작업 수 n"})
+viewof eval_p = Inputs.range([1, 99], {value: 70, step: 1, label: "성공률 (%)"})
+```
+
+```{ojs}
+{
+  const p = eval_p / 100;
+  const se = Math.sqrt(p * (1 - p) / eval_n);
+  const diffHalf = 1.96 * Math.sqrt(2 * p * (1 - p) / eval_n);
+  return simCards([
+    ["표준오차", `${(100 * se).toFixed(1)}%p`],
+    ["95% 신뢰 구간", `±${(100 * 1.96 * se).toFixed(1)}%p`],
+    ["독립 표본 두 시스템 비교 시 차이의 95% 구간", `±${(100 * diffHalf).toFixed(1)}%p`]
+  ]);
+}
+```
+
+정규 근사(Wald) 구간이다. 성공률이 0이나 1에 가깝거나 $n$이 작으면 Wilson 구간처럼 더 정확한 방법을 쓴다.
+
+오차를 줄이는 방법은 세 가지다.
+
+1. **Paired 비교**: 두 시스템을 반드시 같은 작업 목록으로 평가하고, 작업마다 성공 여부의 차이를 계산한다. 작업 난이도에서 오는 분산이 두 시스템에 공통으로 들어가 상쇄되므로, 독립 표본으로 비교할 때보다 신뢰 구간이 좁아진다.
+2. **반복 실행**: 작업마다 $r$번씩 실행해 작업별 성공률을 구한다. Sampling에서 오는 분산이 줄고, 같은 결과로 $\text{pass}^k$도 계산할 수 있다.
+3. **Bootstrap**: 작업 단위로 복원 추출을 반복해 차이의 분포를 만들고 신뢰 구간을 구한다. 성공률뿐 아니라 Cost per Success처럼 분포를 가정하기 어려운 지표에도 쓸 수 있다.
+
+```python
+import numpy as np
+
+
+def paired_bootstrap(a, b, n_boot=10_000, seed=0):
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(a), size=(n_boot, len(a)))
+    diffs = (b[idx] - a[idx]).mean(axis=1)
+    lo, hi = np.percentile(diffs, [2.5, 97.5])
+    return (b - a).mean(), lo, hi
+```
+
+`a[j]`와 `b[j]`는 같은 작업 $j$에서 두 시스템이 반복 실행으로 얻은 성공률이다. 같은 `idx`로 두 배열을 함께 추출해야 작업 사이의 짝이 유지된다. 반환된 구간이 0을 포함하면 두 시스템의 차이를 주장할 수 없다.
 
 ### 15.4 Pareto Frontier
 
@@ -2261,12 +2671,14 @@ Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋�
   const sorted = [...runs].sort((a, b) => a.cost - b.cost);
   let best = -Infinity;
   const frontier = sorted.filter((d) => (d.success > best ? ((best = d.success), true) : false));
+  const ci = (d) => 196 * Math.sqrt((d.success / 100) * (1 - d.success / 100) / 100);
   return Plot.plot({
     height: 320,
     marginRight: 20,
     x: {label: "작업당 비용 ($)", domain: [0, 0.8], grid: true},
-    y: {label: "Task Success Rate (%)", domain: [45, 90], grid: true},
+    y: {label: "Task Success Rate (%)", domain: [40, 92], grid: true},
     marks: [
+      Plot.ruleX(runs, {x: "cost", y1: (d) => d.success - ci(d), y2: (d) => d.success + ci(d), stroke: "gray"}),
       Plot.line(frontier, {x: "cost", y: "success", stroke: "darkorange", strokeDasharray: "4 3"}),
       Plot.dot(runs, {x: "cost", y: "success", r: 5, fill: (d) => (frontier.includes(d) ? "darkorange" : "steelblue")}),
       Plot.text(runs, {x: "cost", y: "success", text: (d) => d.name.split(":")[0], dy: -10})
@@ -2277,6 +2689,8 @@ Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋�
 
 
 가상의 실험 결과다. 비용은 낮고 성공률은 높은 방향이 좋다. 실제 성능은 반드시 동일한 평가 환경에서 측정해야 한다.
+
+회색 막대는 각 구성을 작업 100개로 평가했다고 가정한 95% 신뢰 구간이다. D(72%)와 E(74%)의 구간은 대부분 겹치므로, 이 정도 평가 규모로는 Shared Memory가 성공률을 올렸다고 말할 수 없다. Frontier 위의 점이라도 바로 옆 점과 구간이 겹치면, 15.3절의 Paired 비교와 반복 실행으로 차이를 다시 확인해야 한다.
 
 ### 15.5 주요 Agent Benchmark
 
@@ -2461,6 +2875,9 @@ flowchart TB
 ### 17.4 실무 학습 자료
 
 - [Building Effective Agents (Anthropic)](https://www.anthropic.com/research/building-effective-agents): Workflow와 Agent의 차이, 대표적인 Orchestration 패턴
+- [How we built our multi-agent research system (Anthropic, 2025)](https://www.anthropic.com/engineering/multi-agent-research-system): 병렬 하위 Agent 연구 시스템, Token 사용량과 성능의 관계
+- [Don't Build Multi-Agents (Cognition, 2025)](https://cognition.com/blog/dont-build-multi-agents): Context 공유와 암묵적 결정 충돌, 단일 스레드 Agent
+- [The lethal trifecta for AI agents (Simon Willison, 2025)](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/): Prompt Injection으로 데이터가 유출되는 세 조건
 - [LangGraph (GitHub)](https://github.com/langchain-ai/langgraph): State Graph 및 장기 실행 Workflow
 - [AutoGen (GitHub)](https://github.com/microsoft/autogen): Actor Model, Agent Communication, Group Chat
 - [OpenAI Agents SDK (GitHub)](https://github.com/openai/openai-agents-python): Agent Runtime, Handoff, Guardrails, Tracing
@@ -2676,13 +3093,17 @@ flowchart TB
 | Expected Return       | $J=\mathbb E[\sum_t\gamma^tr_t]$ |
 | DAG 실행 시간             | $T_P\ge\max(W/P,L)$              |
 | Amdahl's Law          | $S(P)=1/(1-f+f/P)$               |
+| 조정 비용과 최적 Agent 수 | $T(P)=1-f+f/P+c(P-1)$, $P^*=\sqrt{f/c}$ |
 | Cost-aware Routing    | $U_i=Q_i-\lambda C_i-\mu L_i$    |
 | Full Mesh 통신량         | $N(N-1)M$                        |
 | Context 누적량           | $TC_0+mT(T-1)/2$                 |
+| Prefix Cache 적용 입력 비용 | $c_{\text{in}}[C_0+(T-1)m]+c_{\text{cached}}[(T-1)C_0+m(T-1)(T-2)/2]$ |
 | Effective Sample Size | $N/[1+(N-1)\rho]$                |
 | Joint Action Space    | $K^N$                            |
 | Policy Gradient       | $\mathbb E[\nabla\log\pi_i A_i]$ |
 | Cost per Success      | $C/p$                            |
+| 반복 실행 신뢰성        | $\text{pass}^k=p^k$, $\text{pass@}k=1-(1-p)^k$ |
+| 성공률의 표준오차        | $\sqrt{p(1-p)/n}$ |
 
 Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성공률을 내도록 설계한다. 설계 대상은 Agent 수보다 Context, 모델, 도구, 실행 순서, 검증 방법이다.
 

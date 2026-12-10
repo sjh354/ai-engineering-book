@@ -591,6 +591,77 @@ Register 수를 증가시키거나 Shared Memory 사용량을 증가시키면 Oc
 
 이러한 상충 관계를 이해하는 것이 GPU 최적화의 핵심이다.
 
+### 4.4 Wave Quantization과 Tail Effect
+
+4.1절에서 Grid의 Block이 여러 SM에 나뉘어 배치되는 것을 보았다. Block은 한 SM에 배치되면 실행이 끝날 때까지 다른 SM으로 옮겨 가지 않는다. 그래서 Block 수가 GPU 전체에 동시에 상주할 수 있는 Block 수보다 많으면 Block들은 여러 차례에 나뉘어 실행된다. 한 차례에 동시에 실행되는 Block 묶음을 Wave라고 한다.
+
+$$ N_{\text{wave}}=\left\lceil\frac{N_{\text{block}}}{N_{\text{SM}}\times B_{\text{resident}}}\right\rceil $$
+
+$B_{\text{resident}}$는 4.3절에서 계산한 SM당 상주 Block 수다. 모든 Block의 실행 시간이 같다고 가정하면 Kernel 실행 시간은 Wave 수에 비례한다. 마지막 Wave가 SM 일부만 채우더라도 Wave 하나만큼의 시간이 걸리므로, Block 수가 Wave 용량의 배수가 아니면 마지막 Wave 동안 나머지 SM이 논다. 이 손실을 Wave Quantization 또는 Tail Effect라고 하며, 전체 실행 시간 동안의 SM 활용률은 다음과 같다.
+
+$$ U_{\text{wave}}=\frac{N_{\text{block}}}{N_{\text{wave}}\times N_{\text{SM}}\times B_{\text{resident}}} $$
+
+RTX 3090은 SM이 82개다. SM당 Block 1개가 상주한다고 가정하고 FP16 GEMM의 출력을 128×128 Tile로 나누어 보자.
+
+| 출력 크기 (M×N) | Block 수 | $N_{\text{block}}/82$ | Wave 수 | 마지막 Wave에서 일하는 SM | $U_{\text{wave}}$ |
+| ----------- | ------- | ---------- | ------ | --------------- | -------- |
+| 4096×4096   | 1,024   | 12.49      | 13     | 40 / 82         | 96.1%    |
+| 2048×4096   | 512     | 6.24       | 7      | 20 / 82         | 89.2%    |
+
+M을 절반으로 줄이면 연산량은 절반이 되지만 Wave 수는 13에서 7로 줄어 실행 시간은 약 7/13 = 54%가 된다. Wave 수가 적을수록 마지막 Wave의 비중이 커진다. 같은 4096×4096 출력을 64×64 Tile로 나누면 Block이 4,096개, Wave가 50개가 되어 $U_{\text{wave}}$는 99.9%까지 올라가지만, 7.2절에서 보듯이 Tile이 작아지면 데이터 재사용률이 떨어진다. Block 수가 SM 수보다 적어 Wave가 1개도 채워지지 않는 경우는 14.1절의 Decode Shape에서 다시 다룬다.
+
+#### Wave Quantization Calculator
+
+모든 Block의 실행 시간이 같다고 가정한 단순 모델 · 출력 Tile 하나를 Block 하나가 계산
+
+```{ojs}
+viewof wave_m = Inputs.radio([1, 32, 512, 2048, 4096], {value: 4096, label: "M"})
+viewof wave_n = Inputs.radio([4096, 11008, 14336], {value: 4096, label: "N"})
+viewof wave_tile = Inputs.radio(["64×64", "128×128", "256×128"], {value: "128×128", label: "Tile (BM×BN)"})
+viewof wave_sms = Inputs.radio([82, 132, 148], {value: 82, label: "SM 수", format: (d) => ({82: "82 (RTX 3090)", 132: "132 (H100 SXM)", 148: "148 (B200)"})[d]})
+viewof wave_res = Inputs.range([1, 4], {value: 1, step: 1, label: "SM당 상주 Block 수"})
+```
+
+```{ojs}
+{
+  const [bm, bn] = wave_tile.split("×").map(Number);
+  const blocks = Math.ceil(wave_m / bm) * Math.ceil(wave_n / bn);
+  const slots = wave_sms * wave_res;
+  const nWave = Math.ceil(blocks / slots);
+  const lastBlocks = blocks - (nWave - 1) * slots;
+  const util = blocks / (nWave * slots);
+  const waveRows = d3.range(nWave).flatMap((w) => {
+    const used = w < nWave - 1 ? slots : lastBlocks;
+    return [
+      {wave: w + 1, kind: "실행 중인 Block", count: used},
+      {wave: w + 1, kind: "빈 자리", count: slots - used}
+    ];
+  });
+  const chart = Plot.plot({
+    height: 200, width: 640,
+    x: {label: "Wave", tickFormat: (d) => (nWave <= 20 || d % 5 === 0 ? d : "")},
+    y: {label: "Block 자리", grid: true},
+    color: {domain: ["실행 중인 Block", "빈 자리"], range: ["#2f6fd6", "#e3e7ec"], legend: true},
+    marks: [Plot.barY(waveRows, {x: "wave", y: "count", fill: "kind"})]
+  });
+  return html`${simCards([
+    ["Block 수", blocks.toLocaleString("en-US")],
+    ["Block 수 / Wave 용량", (blocks / slots).toFixed(2)],
+    ["Wave 수", `${nWave}`],
+    ["마지막 Wave 사용률", `${lastBlocks} / ${slots}`],
+    ["SM 활용률 (U_wave)", `${(util * 100).toFixed(1)}%`]
+  ])}${chart}`;
+}
+```
+
+N=11008과 14336은 7B·8B급 LLM의 FFN 중간 차원 예시다. 실제 GPU에서는 Block마다 실행 시간이 다르고 Block Scheduler가 빈 SM에 다음 Block을 바로 배치하므로 Wave 경계가 이렇게 뚜렷하게 나뉘지는 않는다.
+
+Wave Quantization을 줄이는 방법은 다음과 같다.
+
+- **Tile Size 조정**: Block 수가 Wave 용량의 배수에 가깝도록 Tile을 고른다. Shape마다 최적 Tile이 달라지는 이유 중 하나이며, 14절의 Auto-tuning이 이 효과를 측정으로 반영한다.
+- **Persistent Kernel**: SM 수 × 상주 Block 수만큼만 Block을 띄우고, 각 Block이 Loop를 돌면서 처리할 출력 Tile을 차례로 가져간다. Block을 새로 Launch하는 비용이 없고, 다음 Tile의 Load를 앞 Tile의 결과 저장과 겹칠 수 있다. CUDA 문서와 PTX에서는 Thread Block을 CTA(Cooperative Thread Array)라고 부르며, Chapter 9에 나오는 Persistent CTA Scheduling이 이 방식이다. 다만 Persistent Kernel만으로는 불균형이 사라지지 않는다. 1,024개 Tile을 82개 SM이 나누면 40개 SM은 Tile 13개, 42개 SM은 Tile 12개를 처리한다.
+- **Stream-K**: 출력 Tile 단위로 일을 나누지 않고, 모든 Tile의 K 방향 반복을 이어 붙인 전체 작업량을 SM 수로 균등하게 나눈다. 한 출력 Tile의 K 구간이 두 SM에 걸치면 두 SM의 부분합을 나중에 더한다. 14.1절의 Split-K를 일반화한 방식이다([Osama et al., 2023](https://arxiv.org/abs/2301.03598)).
+
 ## 5. Memory Coalescing
 
 ### 5.1 메모리는 숫자 하나씩 전송하지 않는다
@@ -968,6 +1039,46 @@ $B_K$는 소거된다. 즉, 이 단순 모델에서 입력 데이터의 재사�
 
 물론 실제로 $B_K$는 Synchronization 횟수, 명령어 구성, Pipeline 효율 등에 영향을 미친다.
 
+$B_M=B_N=B_K=T$이면 $I_{\text{tile}}=2T^2/(b\cdot2T)=T/b$가 되어 Chapter 1의 Matrix Multiplication과 Tiling 절에서 구한 $I_{\text{tile}}=T/b$와 같아진다. Chapter 1의 식은 정사각 Tile이라는 특수한 경우다.
+
+#### Tile Intensity는 Ridge Point보다 낮다
+
+FP16($b=2$)에서 자주 쓰는 Tile 크기의 $I_{\text{tile}}$을 계산하면 다음과 같다.
+
+| Block Tile ($B_M\times B_N$) | $I_{\text{tile}}$ (FLOP/B) |
+| -------------------------- | -------------------------- |
+| 64×64                      | 32                         |
+| 128×128                    | 64                         |
+| 256×128                    | 85.3                       |
+| 참고: 4096×4096×4096 GEMM 전체의 이상적 Intensity | 1365.3                     |
+
+Chapter 1의 가상 GPU(FP16 Tensor 140 TFLOPS, 1 TB/s)는 Ridge Point가 140 FLOP/B이다. 표의 Tile Intensity는 모두 140보다 낮으므로, 이 값을 DRAM 기준 Intensity로 읽으면 대형 GEMM도 Memory-bound라는 결론이 나온다. 이는 대형 GEMM이 Compute-bound라는 Chapter 1의 결론과 맞지 않는다.
+
+차이는 $Q$가 어느 메모리 계층에서 센 Byte인지에서 생긴다. $Q$는 Block이 Global Memory 주소에 요청한 Byte이고, 이 요청은 DRAM에 닿기 전에 L2 Cache를 거친다. $M\times N$ 출력 전체를 계산할 때 모든 Block이 요청하는 Byte를 더하면
+
+$$ Q_{\text{L2}}=\frac{M}{B_M}\cdot\frac{N}{B_N}\cdot bK(B_M+B_N)=bMNK\left(\frac{1}{B_M}+\frac{1}{B_N}\right) $$
+
+이고, $2MNK/Q_{\text{L2}}$는 정확히 $I_{\text{tile}}$이다. 즉 $I_{\text{tile}}$은 SM이 L2에서 읽어 오는 데이터 기준의 Intensity다.
+
+A의 행 Tile 하나는 같은 행에 있는 $N/B_N$개 Block이 모두 읽는다. 그중 처음 읽는 Block만 DRAM에서 가져오고 나머지 Block이 L2에서 Hit하면 DRAM 트래픽은 그만큼 줄어든다. 모든 재사용이 L2에서 일어나는 극단적인 경우 DRAM 기준 Intensity는 Chapter 1의 이상값(4096³ FP16에서 1365.3 FLOP/B)까지 올라간다.
+
+L2 용량은 수 MB에서 수십 MB로 제한되어 있으므로, 실제로는 동시에 실행 중인 Block끼리만 재사용한다고 보는 편이 현실적이다. 동시에 실행되는 Block들이 출력 Tile의 $G_M\times G_N$ 영역을 덮고, K 방향으로 거의 같은 속도로 진행하며, 그동안 읽은 입력 Tile이 L2에 남아 있다고 가정하자. 그러면 이 Block 묶음은 DRAM에서 볼 때 크기가 $G_MB_M\times G_NB_N$인 큰 Tile 하나처럼 동작한다.
+
+$$ I_{\text{DRAM}}\approx\frac{2(G_MB_M)(G_NB_N)}{b(G_MB_M+G_NB_N)} $$
+
+4096×4096 출력을 128×128 Tile로 나누고(Tile 32×32개), Block 64개가 동시에 실행된다고 가정한다.
+
+- 64개 Block이 8×8 정사각 영역을 덮으면 1024×1024 Tile과 같아져 $I_{\text{DRAM}}\approx512$ FLOP/B
+- 64개 Block이 Row-major 순서로 2행×32열을 덮으면 256×4096 Tile과 같아져 $I_{\text{DRAM}}\approx240.9$ FLOP/B
+
+두 경우 모두 DRAM 기준으로는 Ridge Point 140보다 높아 Compute-bound 영역에 들어가고, 묶음이 정사각에 가까울수록 Intensity가 높다. 동시에 실행되는 Block 묶음의 모양은 Program ID를 출력 Tile에 대응시키는 순서로 정해지며, 이 순서를 조절하는 방법이 12.3절의 Grouped Ordering이다.
+
+이렇게 메모리 계층마다 대역폭과 Intensity를 따로 두고 지붕을 여러 개 그리는 모델을 Hierarchical Roofline이라고 한다.
+
+$$ P\le\min\left(P_{\text{peak}},\ BW_{\text{DRAM}}I_{\text{DRAM}},\ BW_{\text{L2}}I_{\text{L2}},\ BW_{\text{smem}}I_{\text{smem}}\right) $$
+
+가상 GPU의 L2 대역폭을 DRAM의 3배인 3 TB/s로 가정하면 L2 Ridge Point는 $140/3\approx46.7$ FLOP/B이다. 64×64 Tile($I_{\text{L2}}=32$)은 DRAM이 아니라 L2 대역폭에 막히고, 128×128 Tile($I_{\text{L2}}=64$)은 L2 지붕도 넘는다. Tensor Core GEMM이 128×128 이상의 Block Tile을 주로 쓰는 이유 중 하나다. Shared Memory 단계의 $I_{\text{smem}}$은 7.3절의 Register Blocking이 높인다. Nsight Compute도 Chapter 1에서 소개한 것처럼 DRAM, L2, L1 각각의 지붕을 그리는 Hierarchical Roofline을 보여 준다.
+
 ### 7.3 Register Blocking
 
 Naive GEMM에서는 Thread 하나가 출력 원소 하나를 계산했다.
@@ -1052,7 +1163,7 @@ viewof tile_warps = Inputs.radio([4, 8], {value: 4, label: "Warps per Block"})
 
 Tile을 키우면 데이터 재사용률이 증가하지만 Shared Memory와 Register 사용량도 증가한다.
 
-결과적으로 Occupancy가 낮아질 수 있고, 입력 행렬이 작으면 충분한 Block을 생성하지 못해 GPU의 일부 SM이 놀 수도 있다.
+결과적으로 Occupancy가 낮아질 수 있고, 입력 행렬이 작으면 충분한 Block을 생성하지 못해 GPU의 일부 SM이 놀 수도 있다. Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서도 SM이 논다(4.4절).
 
 그래서 가장 큰 Tile이 항상 가장 빠른 Tile은 아니다.
 
@@ -1244,7 +1355,69 @@ RTX 3090에서는 FP16, BF16, TF32 Tensor Core 연산을 활용할 수 있지만
 
 최신 GPU에서 기존 CUDA Kernel을 그대로 실행할 수 있더라도 최신 하드웨어의 모든 기능을 활용하는 것은 아니다.
 
-그래서 FlashAttention이나 GEMM 라이브러리가 GPU 아키텍처별로 서로 다른 Kernel을 제공하는 경우가 많다.
+그래서 FlashAttention이나 GEMM 라이브러리가 GPU 아키텍처별로 서로 다른 Kernel을 제공하는 경우가 많다. 표의 WGMMA, TMA, `tcgen05`는 다음 절에서 자세히 다룬다.
+
+### 8.6 Hopper 이후의 비동기 Tensor Core
+
+8.2절의 `mma.sync`에서는 Warp의 32개 Thread가 A·B Fragment를 Register에 올려 둔 뒤 MMA를 발행하고, 결과가 Register에 돌아올 때까지 그 Warp가 함께 기다린다. Global Memory에서 Shared Memory로 옮기는 일도 9.3절의 `cp.async`처럼 Thread마다 주소를 계산해 나눠 발행한다. Hopper(H100·H200, `sm_90`)와 데이터센터용 Blackwell(B200·B300)은 SM당 Tensor Core 처리량이 크게 늘어서, 이 방식으로는 Register 용량과 명령어 발행이 Tensor Core를 따라가기 어렵다. 그래서 데이터 이동과 MMA를 비동기 하드웨어 유닛에 맡기고, Warp는 발행과 동기화만 담당하는 방향으로 프로그래밍 모델이 바뀌었다. Chapter 9의 Grouped GEMM 구현에 나오는 TMA, Warp Specialization 같은 용어를 이 절에서 정의한다.
+
+#### WGMMA (Hopper)
+
+`wgmma.mma_async`는 연속된 4개 Warp(128 Thread)로 이루어진 Warpgroup이 함께 발행하는 MMA 명령어다.
+
+- Shape는 FP16·BF16 기준 `m64nNk16`이다. M은 64로 고정이고, N은 8부터 256까지 8의 배수로 고를 수 있다. 8.1절의 `m16n8k16`보다 명령어 하나가 표현하는 연산량이 훨씬 크다.
+- B는 반드시 Shared Memory에서 읽고, A는 Register와 Shared Memory 중에서 고른다. Shared Memory 피연산자는 시작 주소, Stride, Swizzle 방식을 담은 64-bit Matrix Descriptor로 지정하므로 `ldmatrix`로 Fragment를 Register에 옮기는 단계가 필요 없다.
+- Accumulator는 Warpgroup의 Register에 분산되어 있다.
+- 비동기 명령어라서 발행한 Warp는 결과를 기다리지 않고 다음 명령어로 진행한다. `wgmma.fence`로 피연산자가 준비된 뒤에 MMA가 읽도록 순서를 보장하고, `wgmma.commit_group`으로 지금까지 발행한 MMA를 하나의 그룹으로 묶으며, `wgmma.wait_group N`으로 완료되지 않은 그룹이 N개 이하가 될 때까지 기다린다. N을 1로 두면 이전 K Tile의 MMA가 끝나기를 기다리는 동안 현재 K Tile의 MMA를 실행할 수 있다.
+
+WGMMA는 `sm_90`이 아니라 `sm_90a` Target으로 컴파일해야 쓸 수 있다. "a" 접미사는 해당 아키텍처 전용 기능을 켠다는 뜻이다. 일반 `compute_90` PTX는 2.4절처럼 이후 세대 GPU에서 JIT 컴파일해 실행할 수 있지만, `sm_90a`·`compute_90a`로 만든 코드는 이런 상위 호환이 보장되지 않는다. Blackwell에서는 같은 역할을 아래의 `tcgen05`가 맡는다.
+
+#### TMA (Tensor Memory Accelerator)
+
+TMA는 Global Memory와 Shared Memory 사이에서 다차원 Tile 전체를 복사하는 하드웨어 유닛이며, Hopper부터 있다. PTX 명령어는 `cp.async.bulk.tensor`이다.
+
+- Host 코드가 Tensor Map(`CUtensorMap`)을 미리 만든다. Tensor Map에는 전역 Tensor의 차원 수, 각 차원의 크기와 Stride, 한 번에 옮길 Tile 크기, Shared Memory에 쓸 때의 Swizzle 방식이 들어 있다. Swizzle은 6절의 Bank Conflict를 피하도록 Shared Memory 주소를 재배치하는 방식이다.
+- Kernel 안에서는 Thread 하나가 Tensor Map과 Tile 좌표만 넘겨 복사를 발행한다. `cp.async`처럼 128개 Thread가 각자 주소를 계산하지 않으므로 Register와 명령어가 절약된다. Tensor 경계를 벗어난 원소는 TMA가 0으로 채우므로 11.3절의 Masking을 하드웨어가 대신한다.
+- 완료는 Shared Memory에 둔 `mbarrier`(Memory Barrier 객체)로 알린다. 받을 Byte 수(Transaction Count)를 Barrier에 미리 등록하고, TMA가 데이터를 쓸 때마다 그 수가 줄어든다. 0이 되면 Barrier를 기다리던 Warp가 진행한다.
+
+Hopper는 여러 Block을 Thread Block Cluster로 묶어 같은 GPC(SM 묶음)의 SM들에 동시에 배치할 수 있다. 이식성이 보장되는 Cluster 크기는 Block 8개까지다. 같은 Cluster의 Block은 서로의 Shared Memory를 읽고 쓸 수 있으며, 이를 Distributed Shared Memory라고 한다. TMA Multicast는 Global Memory에서 한 번 읽은 Tile을 Cluster 안 여러 Block의 Shared Memory에 동시에 써 준다. 7.2절에서 L2에 기대던 입력 Tile 재사용을 하드웨어가 직접 보장하는 셈이다.
+
+#### Warp Specialization
+
+9절의 Pipelining에서는 같은 Warp가 다음 Tile의 Load 발행과 현재 Tile의 Compute를 번갈아 수행했다. Warp Specialization은 Block 안의 Warp에 역할을 나눠 준다.
+
+- **Producer Warpgroup**: TMA로 다음 Stage의 A·B Tile을 Shared Memory의 Ring Buffer에 채운다. 실제 TMA 발행은 Thread 하나가 맡는다.
+- **Consumer Warpgroup**: Shared Memory에 도착한 Tile로 WGMMA를 발행하고 Accumulator를 들고 있는다.
+- Stage마다 "데이터가 찼다"와 "Buffer가 비었다"를 알리는 `mbarrier` 두 개를 두고, Producer와 Consumer가 이 Barrier로 서로를 기다린다.
+
+Producer는 주소 계산을 TMA에 맡기므로 Register가 거의 필요 없다. `setmaxnreg` 명령어로 Producer의 Register 수를 줄이고 Consumer의 Register 수를 늘리면, 4.3절의 Register 제한 안에서 Consumer가 더 큰 Accumulator Tile을 가질 수 있다. 19절의 FlashAttention-3는 Consumer Warpgroup 두 개가 번갈아 GEMM과 Softmax를 실행해 한쪽의 Softmax를 다른 쪽의 GEMM과 겹친다.
+
+#### Blackwell의 `tcgen05`와 Tensor Memory
+
+데이터센터용 Blackwell(`sm_100a` 계열 Target)은 5세대 Tensor Core 명령어 `tcgen05`를 도입했다.
+
+- `tcgen05.mma`는 Thread 하나가 발행한다. Warp나 Warpgroup 전체가 참여하지 않는다.
+- B는 Shared Memory에서, A는 Shared Memory 또는 Tensor Memory에서 읽는다.
+- Accumulator는 Register가 아니라 Tensor Memory(TMEM)에 있다. TMEM은 SM마다 있는 전용 256 KB 메모리로, 128 Lane × 512 Column × 32-bit 구조다. Kernel은 `tcgen05.alloc`으로 Column 단위로 할당하고 `tcgen05.dealloc`으로 반환한다.
+- MMA 완료는 `tcgen05.commit`으로 `mbarrier`에 알린다. 계산이 끝나면 `tcgen05.ld`로 TMEM의 결과를 Register로 옮긴 뒤 Type 변환, Bias, Activation, 저장 같은 Epilogue를 수행한다.
+- `cta_group::2` 옵션을 쓰면 Cluster 안의 Block 두 개가 SM 두 개의 Tensor Core로 MMA 하나를 함께 수행한다. 피연산자를 두 Block이 나눠 올리므로 Block당 Shared Memory 사용량과 데이터 이동량이 줄어든다.
+- MXFP8, MXFP6, MXFP4, NVFP4처럼 작은 원소 묶음마다 Scale 값을 두는 Block-scaled 저정밀도 형식을 Tensor Core가 직접 처리한다. Scale 값도 TMEM에 둔다.
+
+Accumulator가 Register를 차지하지 않으므로 4.3절의 Register 제한과 Register Spilling 부담이 줄고, MMA를 발행한 Thread 외의 Warp들은 이전 Tile의 Epilogue를 동시에 처리할 수 있다.
+
+같은 Blackwell이라는 이름이 붙어도 소비자용 GPU(RTX 50 시리즈, `sm_120`)에는 `tcgen05`와 TMEM이 없다. 이 GPU들은 `mma.sync`를 FP4·FP6 Block-scaled 형식까지 확장한 Warp 단위 동기 명령어를 쓴다. 따라서 B200용으로 작성한 Kernel은 RTX 5090에서 그대로 돌지 않는다.
+
+#### 세대별 비교
+
+| 세대 (Target)                  | MMA 명령어              | 발행 단위               | A·B 위치                       | Accumulator 위치 | Global → Shared 이동 |
+| ---------------------------- | -------------------- | ------------------- | ---------------------------- | -------------- | ----------------- |
+| Ampere (`sm_80`, `sm_86`)    | `mma.sync`           | Warp(32 Thread), 동기 | Register (`ldmatrix`로 적재)    | Register       | `cp.async`, Thread마다 발행 |
+| Hopper (`sm_90a`)            | `wgmma.mma_async`    | Warpgroup(128 Thread), 비동기 | A: Register 또는 Shared, B: Shared | Register       | TMA, Thread 하나가 발행 |
+| 데이터센터 Blackwell (`sm_100a`) | `tcgen05.mma`        | Thread 하나, 비동기      | A: Shared 또는 TMEM, B: Shared   | TMEM           | TMA, Thread 하나가 발행 |
+
+세대가 바뀔수록 MMA를 발행하는 단위는 작아지고, 피연산자와 Accumulator는 Register 밖으로 나간다. Register와 Thread는 연산 자체보다 데이터 이동과 동기화를 조율하는 데 쓰인다.
+
+Triton에서는 같은 `tl.dot()`이 Ampere에서는 `mma.sync`로, Hopper에서는 `wgmma`로, 데이터센터 Blackwell에서는 `tcgen05.mma`로 Lowering된다. TMA는 `tl.make_tensor_descriptor`로 만든 Tensor Descriptor의 `load`·`store`로 사용하고, Warp Specialization은 `tl.range(..., warp_specialize=True)` 옵션으로 켤 수 있다. Warp Specialization 지원은 아직 실험적이고 Triton 버전마다 범위가 다르므로, 실제로 적용됐는지는 생성된 코드와 Profiler로 확인해야 한다. 이 기능들을 더 직접 제어하려면 Triton의 저수준 언어인 Gluon이나 CUTLASS를 쓴다. 명령어별 세부 규칙은 [PTX ISA 문서](https://docs.nvidia.com/cuda/parallel-thread-execution/)의 `wgmma`, `cp.async.bulk.tensor`, `tcgen05` 절에 있다.
 
 ## 9. Instruction Pipelining과 Double Buffering
 
@@ -1342,7 +1515,7 @@ Ampere에서는 `cp.async` 명령어를 활용해 Global Memory에서 Shared Mem
 
 일반적인 Load/Store 경로에서 중간 Register를 거치는 부담도 줄일 수 있다.
 
-Hopper의 TMA(Tensor Memory Accelerator)는 다차원 Tensor의 데이터 이동을 보다 전문적인 하드웨어 기능으로 처리할 수 있다.
+Hopper의 TMA(Tensor Memory Accelerator)는 다차원 Tensor의 데이터 이동을 보다 전문적인 하드웨어 기능으로 처리할 수 있다(8.6절).
 
 Triton의 `num_stages`라는 설정은 이러한 Software Pipelining과 관련된 중요한 컴파일 옵션이다.
 
@@ -1786,6 +1959,8 @@ HMMA 계열 SASS
 
 실제 생성된 PTX와 SASS, Profiler를 통해 확인해야 한다.
 
+위 경로는 Ampere 기준이다. Hopper에서는 마지막 단계가 `wgmma`, 데이터센터 Blackwell에서는 `tcgen05.mma`가 된다(8.6절).
+
 ### 12.3 L2 Cache를 고려한 Program Scheduling
 
 위 코드에서는 출력 Tile을 2차원 Grid로 배치했다.
@@ -1839,6 +2014,8 @@ Grouped Ordering은 인접한 출력 Tile들이 입력 Tile을 재사용할 가�
 Program ID를 적절하게 매핑하면 인접한 Block들이 동일한 입력 Tile을 L2 Cache에서 재사용할 가능성을 높일 수 있다.
 
 이것이 Triton 공식 Matrix Multiplication Tutorial에서 Grouped Ordering을 사용하는 이유 중 하나다.
+
+7.2절에서는 Block Tile의 Intensity가 Ridge Point보다 낮은데도 대형 GEMM이 Compute-bound가 되는 이유를, 동시에 실행되는 Block 묶음이 DRAM에서 볼 때 큰 Tile 하나처럼 동작한다는 점으로 설명했다. Grouped Ordering은 이 묶음을 정사각에 가깝게 만들어 $I_{\text{DRAM}}$을 높인다. 위 시뮬레이터에서 Program 9개를 처리한 시점을 보면 Row-major는 입력 Tile 8개(A 2개, B 6개)가 필요하고 Grouped Ordering은 6개(A 3개, B 3개)가 필요하다. 같은 연산을 하면서 DRAM에서 가져와야 하는 입력 Tile이 25% 줄어든 것이다.
 
 ## 13. Kernel Fusion
 
@@ -2038,14 +2215,43 @@ $$ T=f(M,N,K,B_M,B_N,B_K,W,S,H) $$
 
 예를 들어 LLM의 Decode와 Prefill에서는 행렬 Shape가 다르다.
 
-| Workload       | M    | N    | K    |
-| -------------- | ---- | ---- | ---- |
-| Single Decode  | 1    | 4096 | 4096 |
-| Batched Decode | 32   | 4096 | 4096 |
-| Prefill        | 2048 | 4096 | 4096 |
-| 대형 GEMM        | 4096 | 4096 | 4096 |
+| Workload       | M    | N    | K    | Intensity (FP16, FLOP/B) | Roofline 하한 | 병목     |
+| -------------- | ---- | ---- | ---- | ------------------------ | ----------- | ------ |
+| Single Decode  | 1    | 4096 | 4096 | 1.0                      | 33.6 μs     | Memory |
+| Batched Decode | 32   | 4096 | 4096 | 31.5                     | 34.1 μs     | Memory |
+| Prefill        | 2048 | 4096 | 4096 | 1024                     | 491 μs      | Compute |
+| 대형 GEMM        | 4096 | 4096 | 4096 | 1365.3                   | 982 μs      | Compute |
 
-Single Decode에 적합한 Tile과 대형 GEMM에 적합한 Tile은 다를 수밖에 없다.
+Intensity는 Chapter 1의 GEMM 이상적 Intensity 식 $2MNK/(b(MK+KN+MN))$로 계산했고, Roofline 하한은 Chapter 1의 가상 GPU(140 TFLOPS, 1 TB/s) 기준이다. Batch Size와 KV Cache까지 포함한 Decode의 Arithmetic Intensity 일반식은 Chapter 1의 LLM 추론에 Roofline Model을 적용하는 절에서 유도한다. 여기서는 같은 현상을 Kernel 쪽에서 본다.
+
+#### M이 작으면 GEMM은 GEMV가 된다
+
+M=1이면 A는 길이 K인 벡터 하나이므로 $C=AB$는 Chapter 1의 GEMV와 같은 연산이다. 가중치 B의 각 원소는 곱셈 한 번에만 쓰이고, 실행 시간은 B(4096×4096×2 B = 33.6 MB)를 읽는 시간으로 정해진다. M=32로 늘려도 읽는 양은 34.1 MB로 거의 같고, 연산 시간 7.7 μs는 메모리 전송 시간 34.1 μs 아래에 숨는다. 이 구간에서는 M을 키워도 실행 시간이 거의 늘지 않는다. Decode에서 Batching이 Throughput을 높이는 이유가 이것이다.
+
+이 영역에서 대형 GEMM용 Tile을 그대로 쓰면 두 가지 낭비가 생긴다.
+
+- **Tile 행 낭비**: 12.1절 Kernel처럼 $B_M=64$인 Tile로 M=1을 처리하면 A Tile 64행 중 1행만 유효하고 63행은 Mask로 0이 채워진다. Tensor Core MMA에는 `m16n8k16`처럼 M 방향 최소 크기가 있으므로 $B_M$을 16까지 줄여도 MMA 연산의 15/16은 버려진다. 다만 이 영역은 Memory-bound이므로 버려지는 연산보다 다음 문제가 실행 시간에 더 크게 작용한다.
+- **Block 부족**: 12.1절 Wrapper의 Grid는 `cdiv(1, 64) × cdiv(4096, 64) = 64`개 Block이다. RTX 3090의 SM 82개 중 18개는 처음부터 일이 없다(4.4절에서 Wave가 1개도 채워지지 않는 경우). 일하는 SM에서도 Block 하나가 B의 4096×64 조각(512 KiB)을 K 방향 Loop로 혼자 순서대로 읽는다. DRAM 대역폭을 채우려면 GPU 전체에서 동시에 진행 중인 메모리 요청이 충분히 많아야 하는데(Chapter 1의 Latency Hiding), Block 수가 적으면 그만큼 요청이 부족해 하한인 33.6 μs보다 훨씬 느려진다.
+
+#### Split-K
+
+Split-K는 K 차원을 S조각으로 나누어 각 조각을 서로 다른 Block에 맡긴다. K의 $s$번째 구간을 $\mathcal K_s$라고 하면
+
+$$ C=\sum_{s=0}^{S-1}A_{:,\mathcal K_s}\,B_{\mathcal K_s,:} $$
+
+이고, Block $(\text{pid}_m,\text{pid}_n,s)$는 자기 구간의 부분합만 계산한다. Grid에 K 방향 차원이 추가되어 Block 수가 S배가 된다. M=1, $B_N=64$, S=4이면 Block이 256개로 늘어 SM마다 여러 Block이 동시에 B를 읽는다.
+
+S개의 부분합은 두 가지 방법으로 더한다.
+
+- FP32 부분합을 별도 Workspace에 쓰고, 두 번째 Reduction Kernel로 더한다.
+- `tl.atomic_add`로 FP32 출력 Buffer에 바로 더한다. Kernel이 하나로 끝나지만 덧셈 순서가 실행마다 달라져 결과가 Bit 단위로 재현되지 않을 수 있다.
+
+Workspace 방식에서 부분합을 쓰고 다시 읽는 추가 트래픽은 $2\times S\times M\times N\times4$ Bytes이다.
+
+- M=1, S=4: 0.13 MB로, B를 읽는 33.6 MB의 0.4%다.
+- M=2048, S=4: 268 MB로, 원래 데이터 이동량 67.1 MB의 4배다.
+
+Split-K는 M이 작고 K가 큰 Shape에서만 이득이다. M이 크면 출력 Tile만으로도 Block이 충분하고(128×128 Tile에서 M=2048이면 512개), 부분합 트래픽이 오히려 병목이 된다. cuBLAS 같은 라이브러리는 Shape에 따라 일반 GEMM, Split-K, GEMV 전용 Kernel, 4.4절의 Stream-K 가운데 하나를 고르며, Nsight Systems Timeline에서 GEMM Kernel 뒤에 Split-K Reduction Kernel이 따로 실행되는 것을 볼 수 있는 경우도 있다. Single Decode에 적합한 Tile과 대형 GEMM에 적합한 Tile이 다를 수밖에 없는 이유가 이것이다.
 
 ### 14.2 Auto-tuning의 최적화 문제
 
@@ -2356,16 +2562,23 @@ for M in [1, 16, 64, 256, 1024, 4096]:
     )
 
     flops = 2 * M * N * K
+    nbytes = 2 * (M * K + K * N + M * N)
 
     torch_tflops = flops / (torch_ms * 1e-3) / 1e12
     triton_tflops = flops / (triton_ms * 1e-3) / 1e12
+    torch_gbs = nbytes / (torch_ms * 1e-3) / 1e9
+    triton_gbs = nbytes / (triton_ms * 1e-3) / 1e9
 
     print(
         f"M={M:5d} | "
-        f"PyTorch {torch_ms:.3f} ms ({torch_tflops:.1f} TFLOPS) | "
-        f"Triton {triton_ms:.3f} ms ({triton_tflops:.1f} TFLOPS)"
+        f"PyTorch {torch_ms:.3f} ms "
+        f"({torch_tflops:.1f} TFLOPS, {torch_gbs:.0f} GB/s) | "
+        f"Triton {triton_ms:.3f} ms "
+        f"({triton_tflops:.1f} TFLOPS, {triton_gbs:.0f} GB/s)"
     )
 ```
+
+결과는 M에 따라 다른 지표로 읽는다. M이 작은 구간(이 실험에서는 1, 16, 64)은 14.1절에서 본 것처럼 Memory-bound이므로 TFLOPS가 낮게 나오는 것이 정상이고, GB/s를 GPU의 메모리 대역폭(RTX 3090은 936 GB/s)과 비교해야 한다. `nbytes`는 각 행렬을 한 번씩만 읽고 쓴다고 본 이상적인 이동량이므로 GB/s는 실효 대역폭의 근사치다. M이 큰 구간(1024, 4096)은 TFLOPS를 Tensor Core 성능과 비교한다. M=1에서 12.1절의 Triton Kernel($B_M=B_N=64$)이 PyTorch보다 크게 느리다면 14.1절의 Block 부족이 주요 원인이다.
 
 위 실험에서는 단순 Triton GEMM이 cuBLAS보다 느릴 가능성이 충분히 있다.
 
@@ -2778,6 +2991,12 @@ $$ T=L+C+(N-1)\max(L,C) $$
 $$ c^*=\arg\min_{c\in\mathcal C}T(c) $$
 
 실제 측정을 기반으로 적절한 Kernel Configuration을 선택한다.
+
+**⑦ Wave Quantization**
+
+$$ U_{\text{wave}}=\frac{N_{\text{block}}}{\lceil N_{\text{block}}/(N_{\text{SM}}B_{\text{resident}})\rceil\times N_{\text{SM}}B_{\text{resident}}} $$
+
+Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부가 논다.
 
 Chapter 1이 **하드웨어의 성능 한계를 이해하는 과정**이었다면, Chapter 2는 **소프트웨어를 변경해서 그 성능 한계에 접근하는 과정**이다.
 

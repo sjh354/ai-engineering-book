@@ -447,7 +447,7 @@ Ethernet에서도 RDMA를 사용할 수 있다.
 | iWARP      | TCP/IP 기반 RDMA           |
 | TCP Socket | 일반적인 네트워크 통신 방식          |
 
-따라서 AI Cluster를 구축한다고 해서 반드시 InfiniBand를 사용해야 하는 것은 아니다. 적절하게 설계된 RoCE 네트워크도 활용할 수 있다.
+따라서 AI Cluster를 구축한다고 해서 반드시 InfiniBand를 사용해야 하는 것은 아니다. RoCE 네트워크도 활용할 수 있다. 다만 RoCE가 InfiniBand에 가까운 성능을 내려면 Ethernet을 무손실로 운용하고 혼잡을 제어하는 설정이 필요하다. 그 조건은 3.6절에서 다룬다.
 
 ### 3.5 GPUDirect RDMA
 
@@ -481,6 +481,97 @@ NCCL은 지원되는 환경에서 GPUDirect RDMA를 활용하여 여러 서버�
 | 일반적인 범위          | 동일 서버 또는 지원되는 Fabric | 서버 간 네트워크           |
 | 연결               | PCIe, NVLink         | PCIe 및 RDMA Network |
 | Host RAM Staging | 제거 가능                | 제거 가능               |
+
+### 3.6 클러스터 네트워크 Topology
+
+3.2절의 Port 속도는 NIC 하나가 낼 수 있는 대역폭이다. 서버 수백 대를 연결하면 Switch를 어떻게 배치했는지에 따라 여러 서버가 동시에 통신할 때의 대역폭이 달라진다.
+
+#### Fat-tree (Leaf-Spine)
+
+대형 AI Cluster는 보통 Switch를 두 단계 이상으로 쌓은 Fat-tree 구조를 쓴다. 서버의 NIC는 Leaf Switch에 연결되고, Leaf Switch는 다시 모든 Spine Switch에 연결된다.
+
+```{mermaid}
+flowchart TB
+  SP0["Spine 0"] --- L0["Leaf 0"]
+  SP0 --- L1["Leaf 1"]
+  SP1["Spine 1"] --- L0
+  SP1 --- L1
+  L0 --- A["서버 A"]
+  L0 --- B["서버 B"]
+  L1 --- C["서버 C"]
+  L1 --- D["서버 D"]
+```
+
+같은 Leaf 아래의 서버끼리는 Switch 하나를 거치고, 다른 Leaf 아래의 서버끼리는 Leaf → Spine → Leaf를 거친다.
+
+Leaf Switch가 서버 쪽으로 내려보내는 Port의 대역폭 합과 Spine 쪽으로 올려보내는 Port의 대역폭 합의 비율을 **Oversubscription** 비율이라고 한다.
+
+$$ \text{Oversubscription}=\frac{\text{Leaf의 Downlink 대역폭 합}}{\text{Leaf의 Uplink 대역폭 합}} $$
+
+1:1이면 모든 서버가 동시에 다른 Leaf의 서버로 보내도 Spine 구간이 병목이 되지 않는다. 2:1이면 Leaf를 넘어가는 Traffic이 몰릴 때 서버당 대역폭이 절반으로 줄어든다. 학습용 GPU 네트워크는 보통 1:1로 설계하고, 비용을 줄여야 하는 Cluster에서 Oversubscription을 둔다.
+
+**Bisection Bandwidth**는 Cluster의 서버를 절반씩 두 그룹으로 나누었을 때 두 그룹 사이를 오갈 수 있는 대역폭의 합이다. 여러 가지 나누는 방법 중 가장 작은 값을 쓴다. 서버 32대가 각각 400Gbps NIC 8개(서버당 400GB/s)를 갖고 1:1 Fat-tree로 연결되어 있다면 Bisection Bandwidth는 다음과 같다.
+
+$$ 16\times400\text{ GB/s}=6.4\text{ TB/s} $$
+
+2:1 Oversubscription이면 그 절반인 3.2TB/s다.
+
+Collective마다 Bisection Bandwidth에 받는 영향이 다르다.
+
+- All-Reduce를 Ring이나 계층적 방식(8.5절)으로 수행하면 대부분의 Traffic이 이웃 Rank 사이나 같은 Leaf 안에서 오간다. Spine 구간을 지나는 양이 적으므로 Oversubscription의 영향을 덜 받는다.
+- 균일한 All-to-All에서는 각 서버가 보내는 데이터 중 약 절반이 반대편 그룹으로 간다. 모든 서버가 NIC 속도로 보내면 두 그룹 사이에 필요한 대역폭이 Bisection Bandwidth와 같아진다. 따라서 Oversubscription이 2:1이면 All-to-All 속도도 거의 절반으로 떨어진다. Chapter 9의 Expert Parallelism에서 All-to-All 성능이 네트워크 구조에 크게 좌우되는 이유가 이것이다.
+
+#### Rail-optimized 구성
+
+GPU 서버는 보통 GPU 하나마다 400Gbps 또는 800Gbps NIC 하나를 둔다. 각 NIC는 자신이 담당하는 GPU와 같은 PCIe Switch 아래에 있어서(12.1절의 PIX) GPUDirect RDMA가 CPU를 거치지 않는다. PCIe Gen5 x16의 단방향 대역폭 63GB/s는 400Gbps NIC의 50GB/s보다 크므로 PCIe가 NIC 속도를 제한하지 않는다.
+
+Rail-optimized 구성에서는 모든 서버의 GPU $i$에 붙은 NIC $i$를 같은 Leaf Switch에 연결한다. 이 Leaf Switch와 거기에 연결된 NIC들을 Rail $i$라고 부른다.
+
+```{mermaid}
+flowchart TB
+  subgraph S0["서버 0"]
+    a0["GPU 0 + NIC 0"]
+    a1["GPU 1 + NIC 1"]
+    a2["GPU 2 + NIC 2"]
+    a3["GPU 3 + NIC 3"]
+  end
+  subgraph S1["서버 1"]
+    b0["GPU 0 + NIC 0"]
+    b1["GPU 1 + NIC 1"]
+    b2["GPU 2 + NIC 2"]
+    b3["GPU 3 + NIC 3"]
+  end
+  subgraph S2["서버 2"]
+    c0["GPU 0 + NIC 0"]
+    c1["GPU 1 + NIC 1"]
+    c2["GPU 2 + NIC 2"]
+    c3["GPU 3 + NIC 3"]
+  end
+  a0 & b0 & c0 --- R0["Rail 0 Leaf"]
+  a1 & b1 & c1 --- R1["Rail 1 Leaf"]
+  a2 & b2 & c2 --- R2["Rail 2 Leaf"]
+  a3 & b3 & c3 --- R3["Rail 3 Leaf"]
+  R0 & R1 & R2 & R3 -.- SP["Spine"]
+```
+
+서로 다른 서버의 같은 번호 GPU는 Leaf Switch 하나만 거쳐 통신한다. 8.5절의 계층적 All-Reduce에서 "서로 다른 서버의 동일 Shard 담당 GPU끼리 All-Reduce"하는 단계가 바로 이 경로를 쓴다. 각 GPU가 자기 NIC로 자기 Shard만 보내므로 서버 간 Traffic이 Spine을 거의 지나지 않고, GPU 수만큼의 NIC가 동시에 일한다.
+
+다른 번호의 GPU로 보내야 하는 Traffic은 Spine을 거치거나, 먼저 서버 내부 NVLink로 목적지와 같은 Rail의 GPU에 옮긴 뒤 그 GPU의 NIC로 보낸다. NCCL은 뒤의 방식을 PXN(PCI × NVLink)이라고 부른다.
+
+#### RoCE를 운용하는 조건
+
+InfiniBand는 Credit-based Flow Control(3.2절)로 수신 측 Buffer에 여유가 있을 때만 보내므로 혼잡 때문에 Packet을 버리지 않는다. 일반 Ethernet은 Buffer가 넘치면 Packet을 버린다. RoCE의 전송 계층은 Packet 손실에서 회복하는 비용이 크기 때문에(전통적인 RoCE NIC는 손실 지점 이후의 Packet을 모두 다시 보내는 Go-back-N 방식을 썼다) Ethernet 위에서 손실과 혼잡을 막는 장치가 필요하다.
+
+| 기술 | 역할 | 주의할 점 |
+| --- | --- | --- |
+| PFC (Priority Flow Control) | Switch Buffer가 차면 상류 장비에 해당 Priority의 전송을 잠시 멈추라고 알려 Packet 손실을 막는다 | 멈춤이 연쇄적으로 퍼지면 관계없는 Flow까지 막히는 Head-of-line Blocking과 PFC Deadlock이 생길 수 있다 |
+| ECN (Explicit Congestion Notification) | Switch Queue가 일정 길이를 넘으면 Packet에 혼잡 표시를 남긴다 | 표시 기준(Threshold)을 Buffer 크기에 맞게 정해야 한다 |
+| DCQCN | ECN 표시를 받은 수신 측이 CNP를 보내고, 송신 NIC가 전송 속도를 낮췄다가 점차 회복한다 | PFC가 동작하기 전에 속도를 줄이도록 ECN과 함께 조정한다 |
+| Adaptive Routing | Flow를 여러 경로에 나누어 특정 Spine 링크에 Traffic이 몰리지 않게 한다 | Packet 순서가 바뀔 수 있으므로 NIC가 재정렬을 지원해야 한다 |
+
+NCCL에서도 RoCE용 설정이 따로 있다. `NCCL_IB_GID_INDEX`로 RoCE v2 GID를 고르고, `NCCL_IB_TC`로 PFC가 걸린 Traffic Class를 지정한다. NCCL 문서에 따르면 `NCCL_IB_ADAPTIVE_ROUTING`은 InfiniBand에서는 기본으로 켜지고 RoCE에서는 기본으로 꺼진다([NCCL Environment Variables](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html)).
+
+AI용 Ethernet은 이 조건들을 제품과 표준으로 묶는 방향으로 발전하고 있다. NVIDIA Spectrum-X는 Ethernet Switch와 NIC에서 Adaptive Routing과 혼잡 제어를 함께 제공한다. Ultra Ethernet Consortium은 2025년 6월에 AI·HPC용 Ethernet 전송 계층을 정의한 [UEC Specification 1.0](https://www.linuxfoundation.org/press/uec-launches-spec-1.0)을 공개했다.
 
 ## Part 4. Process, Rank, World Size
 
@@ -1051,6 +1142,8 @@ $$ \boxed{ V_{\text{AR}}= 2\frac{N-1}{N}M } $$
 
 $$ \boxed{ T_{\text{ring}}= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} } $$
 
+이 식의 $B$는 **Ring을 구성하는 링크 중 가장 느린 링크의 단방향 대역폭**이다. 매 단계에서 모든 Rank가 동시에 다음 Rank로 $M/N$을 보내고, 다음 단계는 이번 단계에서 받은 Chunk가 도착해야 시작할 수 있다. 따라서 한 단계의 시간은 가장 느린 Hop이 $M/N$을 보내는 시간으로 정해진다. 나머지 링크가 아무리 빨라도 그 단계가 끝날 때까지 기다린다.
+
 GPU 개수가 증가하면:
 
 $$ \lim_{N\to\infty} 2\frac{N-1}{N}M=2M $$
@@ -1084,6 +1177,55 @@ $$ T_{\text{ring}}\approx37.65ms $$
 메시지가 크므로 대역폭이 거의 모든 시간을 결정한다.
 
 반면 Tensor 크기가 4KiB라면 동일한 환경에서 Startup Latency가 대부분을 차지한다.
+
+#### 서버 2대에 걸친 Ring
+
+이번에는 서버 2대에 GPU가 8개씩 있다고 하자. 서버 내부는 GPU당 NVLink 450GB/s(단방향), 서버 사이는 GPU당 400Gbps NIC(50GB/s)로 연결되어 있다. 16개 GPU를 Ring 하나로 묶으면 Ring은 서버 경계를 두 번 지나고, 그 두 Hop은 NIC를 거친다. 따라서 $B=50$GB/s다.
+
+$$ 2\times\frac{15}{16}\times\frac{2^{30}}{50\times10^9}\approx40.27\text{ ms} $$
+
+모든 링크가 NVLink였다면 같은 식에 $B=450$GB/s를 넣어 약 4.47ms가 된다. Ring의 14개 Hop이 NVLink여도 NIC를 지나는 2개 Hop 때문에 9배 느려진다.
+
+NCCL은 이 문제를 줄이기 위해 Channel(9.5절)마다 서로 다른 NIC로 서버 경계를 넘는 Ring을 여러 개 만든다. 서버당 NIC 8개를 쓰는 Ring 8개가 데이터를 1/8씩 나누어 맡으면, 각 Ring의 병목은 여전히 50GB/s NIC이지만 Ring마다 보내는 양이 1/8이므로 서버 간 구간의 시간은 약 5.03ms로 줄어든다. GPU마다 NIC를 하나씩 두는 서버 구성(3.6절)이 이 방식의 전제다. 서버 간 구간의 데이터 양 자체를 줄이는 방법은 8.5절의 계층적 All-Reduce에서 다룬다.
+
+### 7.7 Collective별 비용 요약
+
+7.5절과 같은 방법으로 다른 Collective의 비용도 구할 수 있다. 각 식은 "순차 단계 수 × $\alpha$ + Rank당 송신량 ÷ $B$"의 형태다. $\beta=1/B$이므로 $\frac{N-1}{N}\frac{M}{B}$를 $\frac{N-1}{N}M\beta$로 써도 같은 식이다. $B$는 7.5절과 같이 경로에서 가장 느린 링크의 단방향 대역폭이고, 모든 링크가 Full-duplex라고 가정한다.
+
+식의 계수는 $M$을 무엇으로 정의하느냐에 따라 달라진다. 아래 표는 각 Collective에서 $M$을 "전체 Tensor 크기" 쪽으로 통일했다.
+
+| Collective | $M$의 정의 | 알고리즘 | 순차 단계 수 | Rank당 송신량 | 시간 |
+| --- | --- | --- | --- | --- | --- |
+| Reduce-Scatter | 분할 전 입력 크기 | Ring | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{B}$ |
+| All-Gather | 결합된 출력 크기 | Ring | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{B}$ |
+| All-Reduce | Tensor 크기 | Ring | $2(N-1)$ | $2\frac{N-1}{N}M$ | $2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{B}$ |
+| All-Reduce | Tensor 크기 | Recursive Halving/Doubling | $2\log_2N$ | $2\frac{N-1}{N}M$ | $2\log_2N\,\alpha+2\frac{N-1}{N}\frac{M}{B}$ |
+| All-to-All | Rank당 입력 크기 | Pairwise Exchange | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{B}$ |
+| Broadcast | Root의 Tensor 크기 | Pipelined Chain | $N+k-2$ | $M$ | $(N+k-2)\left(\alpha+\frac{M}{kB}\right)$ |
+
+각 행의 근거는 다음과 같다.
+
+- **Reduce-Scatter와 All-Gather**는 7.5절에서 본 Ring All-Reduce의 앞 절반과 뒤 절반이다. All-Gather에서 Rank당 Shard 크기를 $s$라고 하면 $M=Ns$이므로, Rank당 송신량은 $(N-1)s$다. 자기 Shard를 제외한 나머지 $N-1$개를 모두 받아야 하기 때문이다.
+- **Recursive Halving/Doubling**(Rabenseifner 알고리즘)은 Reduce-Scatter를 Recursive Halving으로, All-Gather를 Recursive Doubling으로 수행한다. 첫 Round에 $M/2$, 다음 Round에 $M/4$를 보내는 식이어서 송신량의 합은 Ring과 같은 $\frac{N-1}{N}M$이고, 단계 수만 $\log_2N$으로 줄어든다. $N$이 2의 거듭제곱일 때의 식이다. 8.4절의 단순 Recursive Doubling은 매 Round 전체 Tensor를 보내므로 대역폭 항이 $\log_2N\cdot M/B$로 커진다.
+- **All-to-All**은 Rank마다 $M$을 $N$개로 나누어 자기 몫 $M/N$을 제외한 $N-1$개를 다른 Rank로 보낸다. Pairwise Exchange는 $N-1$번의 단계에서 매번 다른 상대와 한 조각씩 교환한다. NCCL은 $N-1$개 Peer에 대한 send/recv를 한꺼번에 걸기 때문에 $\alpha$ 항이 서로 겹쳐 실제로는 $(N-1)\alpha$보다 작아질 수 있다. 반대로 대역폭 항은 모든 Rank 쌍이 $B$로 연결되어 있다는 가정에서만 성립한다. 서버 간 All-to-All은 Bisection Bandwidth(3.6절)에 묶이고, MoE처럼 조각 크기가 고르지 않으면 가장 많이 받는 Rank가 시간을 정한다.
+- **Broadcast**를 Chain(Rank 0 → 1 → … → $N-1$)으로 하면서 메시지를 $k$개로 나누어 파이프라이닝하면, 첫 조각이 마지막 Rank에 닿기까지 $N-1$단계, 나머지 $k-1$개 조각이 뒤따라 도착하는 데 $k-1$단계가 걸린다. 단계 하나의 시간은 $\alpha+\frac{M}{kB}$다. $k$에 대해 미분하면 최적 조각 수와 그때의 시간은 다음과 같다.
+
+$$ k^*=\sqrt{\frac{(N-2)M}{\alpha B}},\qquad T^*=\frac{M}{B}+(N-2)\alpha+2\sqrt{(N-2)\alpha\frac{M}{B}} $$
+
+메시지가 크면 $T^*$는 $M/B$에 가까워진다. 즉 큰 메시지의 Broadcast는 Rank 수와 거의 관계없이 한 번 보내는 시간에 수렴한다.
+
+7.6절의 조건($N=8$, $M=1$GiB, $\alpha=5\mu s$, $B=50$GB/s)을 넣으면 다음과 같다.
+
+| Collective | 시간 |
+| --- | --- |
+| Reduce-Scatter, All-Gather, All-to-All (Ring/Pairwise) | 약 18.83 ms |
+| All-Reduce (Ring) | 약 37.65 ms |
+| All-Reduce (Recursive Halving/Doubling) | 약 37.61 ms |
+| Broadcast (Pipelined Chain, $k=161$) | 약 23.11 ms |
+
+1GiB 메시지에서는 대역폭 항이 거의 전부를 차지하므로 Ring과 Recursive Halving/Doubling의 차이가 0.04ms(단계 수 14 대 6에서 생기는 $\alpha$ 차이)뿐이다. 단계 수의 차이는 메시지가 작을 때 드러난다.
+
+14.3절의 Bus Bandwidth 보정 계수는 이 표의 "Rank당 송신량"을 $M$으로 나눈 값과 같다. 이후 Chapter 6\~10에서 Collective의 통신 시간을 계산할 때는 이 표의 식을 사용한다.
 
 ## Part 8. Tree 및 Hierarchical 알고리즘
 
@@ -1243,7 +1385,7 @@ flowchart TB
   s0g0 <==>|"② All-Reduce<br/>(InfiniBand)"| s1g0
 ```
 
-위 그림은 단순한 계층적 Reduction 방식이다.
+위 그림은 단순한 계층적 Reduction 방식이다. ①은 서버 내부 GPU들의 값을 대표 GPU로 모으는 Reduce, ②는 대표 GPU끼리 서버 간에 수행하는 All-Reduce, ③은 대표 GPU가 결과를 서버 내부 GPU들에 돌려주는 Broadcast다. 이 방식은 서버 간 통신을 대표 GPU 하나의 NIC만 담당하므로 나머지 NIC가 쉰다.
 
 더 효율적인 구현에서는:
 
@@ -1251,7 +1393,95 @@ flowchart TB
 2. 서로 다른 서버의 동일 Shard 담당 GPU끼리 All-Reduce
 3. 서버 내부에서 All-Gather 수행
 
-이렇게 하면 서버당 여러 NIC를 병렬로 활용하고 느린 서버 간 링크에 대한 부하를 분산할 수 있다.
+이렇게 하면 서버당 여러 NIC를 병렬로 활용하고 느린 서버 간 링크에 대한 부하를 분산할 수 있다. 2단계는 서로 다른 서버의 같은 번호 GPU끼리 통신하므로, Rail-optimized 네트워크(3.6절)에서는 같은 Rail의 Leaf Switch 하나만 거친다.
+
+서버당 GPU를 $G$개, 서버를 $K$개라고 하자. 1단계가 끝나면 각 GPU는 $M/G$ 크기의 Shard 하나를 갖고, 2단계에서는 이 Shard만 서버 간에 All-Reduce한다. 7.7절의 식을 단계별로 적용하면 다음과 같다.
+
+$$ T_{\text{hier}}\approx \underbrace{2(G-1)\alpha_{\text{intra}}+2\frac{G-1}{G}\frac{M}{B_{\text{intra}}}}_{\text{1·3단계 (NVLink)}} +\underbrace{2(K-1)\alpha_{\text{inter}}+2\frac{K-1}{K}\frac{M/G}{B_{\text{inter}}}}_{\text{2단계 (NIC)}} $$
+
+7.6절의 서버 2대 예($G=8$, $K=2$, $M=1$GiB, $B_{\text{intra}}=450$GB/s, $B_{\text{inter}}=50$GB/s)에 넣어 GPU 하나가 NIC로 보내는 양을 비교하면 다음과 같다.
+
+| 방식 | GPU당 NIC 송신량 | NIC 구간 시간 | 순차 단계 수 |
+| --- | --- | --- | --- |
+| 평면 Ring 8개 (7.6절) | $2\times\frac{15}{16}\times\frac{M}{8}\approx0.234$ GiB | 약 5.03 ms | 30 |
+| 계층적 All-Reduce | $2\times\frac{1}{2}\times\frac{M}{8}=0.125$ GiB | 약 2.68 ms | 16 |
+
+계층적 방식은 서버 간 링크를 지나는 데이터를 거의 절반으로 줄이고, 순차 단계 수도 $2(GK-1)=30$에서 $2(G-1)+2(K-1)=16$으로 줄인다. 대신 서버 내부 단계(1·3단계)가 NVLink에서 약 4.18ms 걸린다. 두 구간을 순서대로 실행하면 합이 약 6.86ms이므로, 실제 구현은 메시지를 Chunk로 나누어 한 Chunk의 서버 간 단계와 다음 Chunk의 서버 내부 단계를 겹친다. 이렇게 파이프라이닝하면 전체 시간은 두 구간 중 긴 쪽에 가까워진다.
+
+$K$가 커지면 GPU당 NIC 송신량은 평면 Ring 8개($2\frac{GK-1}{GK}\frac{M}{G}$)와 계층적 방식($2\frac{K-1}{K}\frac{M}{G}$) 모두 $2\frac{M}{G}$에 가까워진다. 서버가 많을 때 계층적 방식의 이점은 송신량보다 순차 단계 수에서 나온다. 평면 Ring은 $2(GK-1)$단계지만 계층적 방식은 $2(G-1)+2(K-1)$단계다. 또 두 방식 모두 서버 간 송신량이 서버당 GPU 수 $G$로 나뉘므로, GPU마다 NIC를 하나씩 두어 $G$개의 NIC가 동시에 일하게 하는 구성이 서버 간 통신 시간을 정한다.
+
+### 8.6 In-network Reduction
+
+#### Ring의 송신량은 왜 더 줄일 수 없는가
+
+7.5절의 $2\frac{N-1}{N}M$은 GPU만 덧셈을 할 수 있다는 조건에서의 하한이다. Tensor의 원소 하나를 생각해 보자. 이 원소의 합은 결국 어떤 GPU 하나에서 완성되어야 하고, 그러려면 나머지 $N-1$개 GPU의 값이 (중간에 부분합으로 묶이더라도) 최소 $N-1$번의 전송으로 그 GPU에 모여야 한다. 완성된 합을 나머지 $N-1$개 GPU에 알리는 데 다시 최소 $N-1$번의 전송이 필요하다. 원소마다 최소 $2(N-1)$번 전송되므로 전체 Rank의 송신량 합은 $2(N-1)M$ 이상이고, Rank당으로 나누면 $2\frac{N-1}{N}M$이다. Ring은 이 하한을 달성한다.
+
+이 논증은 덧셈을 GPU가 한다는 가정에 기대고 있다. 네트워크 Switch가 덧셈을 하면 하한이 달라진다. 각 GPU는 자기 값을 Switch로 한 번 보내고 합을 한 번 받으면 되므로, GPU당 송신량과 수신량이 각각 약 $M$으로 줄어든다. 이처럼 Switch가 Reduction을 수행하는 방식을 **In-network Reduction**이라고 한다.
+
+#### NVLS (NVLink SHARP)
+
+Hopper 세대의 3세대 NVSwitch부터 NVSwitch가 Reduction 연산과 Multicast를 지원한다. NVIDIA는 이 기능을 NVLink SHARP라고 부르고, NCCL은 이를 쓰는 All-Reduce Algorithm을 NVLS라고 부른다.
+
+```{mermaid}
+flowchart LR
+  subgraph P1["1단계: Switch에서 합산"]
+    direction LR
+    x0["GPU 0"] & x1["GPU 1"] & x2["GPU 2"] & x3["GPU 3"] -->|"Chunk j"| SW1["NVSwitch<br/>(합산)"]
+    SW1 -->|"합산된 Chunk j"| y["Chunk j 담당 GPU"]
+  end
+  subgraph P2["2단계: Switch에서 복제"]
+    direction LR
+    z["Chunk j 담당 GPU"] -->|"Chunk j 결과"| SW2["NVSwitch<br/>(Multicast)"]
+    SW2 --> w0["GPU 0"] & w1["GPU 1"] & w2["GPU 2"] & w3["GPU 3"]
+  end
+  P1 ~~~ P2
+```
+
+NCCL의 NVLS All-Reduce는 Reduce-Scatter와 All-Gather에 해당하는 두 단계로 동작한다.
+
+1. GPU $j$가 Chunk $j$에 대해 Reduction 읽기(`multimem.ld_reduce` 명령)를 요청한다. NVSwitch가 모든 GPU에서 Chunk $j$를 읽어 합산한 뒤 GPU $j$에 돌려준다.
+2. GPU $j$가 합산된 Chunk $j$를 Multicast 주소에 쓰면(`multimem.st` 명령) NVSwitch가 이를 복제해 모든 GPU에 전달한다.
+
+GPU 하나의 NVLink에서 Switch 방향으로 나가는 데이터는 1단계에서 Switch가 읽어 가는 자기 Tensor 전체 $M$과 2단계에서 보내는 Chunk $M/N$을 합한 값이다. 들어오는 데이터도 1단계의 $M/N$과 2단계의 $M$을 합해 같다.
+
+$$ V_{\text{NVLS}}\approx\frac{N+1}{N}M $$
+
+| $N$ | Ring ($2\frac{N-1}{N}M$) | NVLS ($\frac{N+1}{N}M$) | Ring / NVLS |
+| --- | --- | --- | --- |
+| 4 | $1.5M$ | $1.25M$ | 1.2 |
+| 8 | $1.75M$ | $1.125M$ | 약 1.56 |
+| 72 | 약 $1.97M$ | 약 $1.01M$ | 약 1.95 |
+
+순차 단계도 $N$에 비례하지 않는 두 단계뿐이다. 또 덧셈을 Switch가 하므로 GPU의 SM이 Reduction에 쓰이지 않고, 통신 Kernel이 차지하는 SM 수도 줄어든다.
+
+이 차이는 nccl-tests 결과를 읽을 때 드러난다. 14.3절의 `busbw`는 All-Reduce가 Ring처럼 $2\frac{N-1}{N}M$을 보낸다고 가정하고 계산한 값이다. 이상적인 NVLS에서 링크 대역폭이 $B$이면 $\text{algbw}=\frac{N}{N+1}B$이므로
+
+$$ \text{busbw}=\frac{N}{N+1}B\times2\frac{N-1}{N}=\frac{2(N-1)}{N+1}B $$
+
+가 된다. $N=8$이면 $\text{busbw}\approx1.56B$로, NVLink의 단방향 대역폭보다 큰 `busbw`가 나올 수 있다. 측정 결과가 링크 속도를 넘는다고 측정이 잘못된 것은 아니다. Ring 기준으로 정규화한 수치에 In-network Reduction의 이득이 섞여 있을 뿐이다.
+
+NVLS를 쓰려면 다음 조건이 필요하다.
+
+- 3세대 이상의 NVSwitch로 연결된 시스템(HGX H100/H200, HGX B200, GB200/GB300 NVL72 등)
+- CUDA Multicast Object를 지원하는 드라이버와 CUDA
+- NCCL 2.17 이상(NVLS), 2.18 이상(NVLSTree)
+
+`NCCL_NVLS_ENABLE`의 기본값(2)은 지원되는 하드웨어에서 NVLS를 켜고, 0으로 두면 NVLS 자원을 할당하지 않는다. NVLS는 Multicast용 Buffer 등 추가 GPU 메모리를 쓰므로, NVIDIA 문서는 NCCL의 메모리 사용량이 문제가 되는 환경에서 NVLS를 끄는 방법을 안내한다([NCCL Environment Variables](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html), [GB200 NVL Multi-Node Tuning Guide](https://docs.nvidia.com/multi-node-nvlink-systems/multi-node-tuning-guide/nccl.html)).
+
+#### InfiniBand SHARP와 CollNet
+
+서버 사이에서도 같은 일을 할 수 있다. SHARP(Scalable Hierarchical Aggregation and Reduction Protocol)를 지원하는 InfiniBand Switch는 여러 서버에서 올라온 데이터를 Switch 안에서 합산하고, 결과를 다시 서버들로 내려보낸다. 8.5절의 계층적 All-Reduce에서 2단계를 SHARP로 바꾸면 GPU당 NIC 송신량이 $2\frac{K-1}{K}\frac{M}{G}$에서 약 $\frac{M}{G}$로 줄어든다. 서버가 많을수록 절반에 가까워진다.
+
+NCCL은 SHARP를 CollNet이라는 Algorithm으로 노출한다. NCCL 자체가 아니라 NCCL-RDMA-SHARP Plugin을 통해 동작하며, `NCCL_COLLNET_ENABLE=1`로 켠다. Switch가 동시에 처리할 수 있는 Aggregation 작업 수에 제한이 있으므로 모든 Communicator가 SHARP를 쓸 수 있는 것은 아니다.
+
+| NCCL Algorithm | 서버 내부 | 서버 사이 | 필요한 하드웨어 |
+| --- | --- | --- | --- |
+| Ring, Tree | GPU가 Reduction | GPU가 Reduction | 일반 NVLink·NIC |
+| NVLS | NVSwitch가 Reduction | 해당 없음 (NVLink 도메인 안) | 3세대 이상 NVSwitch |
+| NVLSTree | NVSwitch가 Reduction | Tree (GPU가 Reduction) | 3세대 이상 NVSwitch + 네트워크 |
+| CollNetDirect, CollNetChain | GPU가 Reduction (서버 내부 연결 방식에 따라 두 종류) | InfiniBand Switch가 Reduction | SHARP 지원 InfiniBand Switch + Plugin |
+
+`NCCL_ALGO`에 이 이름들을 지정하면 특정 Algorithm을 강제하거나(`NCCL_ALGO=NVLS`), 앞에 `^`를 붙여 제외할 수 있다(`NCCL_ALGO=^NVLS`). 성능 비교 실험(14.6절)에서 어떤 Algorithm이 선택되었는지 확인할 때 쓴다.
 
 ## Part 9. NCCL 내부 아키텍처
 
@@ -1400,7 +1630,7 @@ NCCL에서 Algorithm과 Protocol은 서로 다른 개념이다.
 
 NCCL은 메시지 크기와 하드웨어 구성에 따라 적절한 조합을 선택한다.
 
-현대 NCCL에는 Ring과 Tree 외에도 NVLink 기반의 In-network Reduction 및 다양한 하드웨어 특화 경로가 존재한다.
+현대 NCCL에는 Ring과 Tree 외에도 Switch가 Reduction을 수행하는 NVLS, NVLSTree, CollNet 같은 하드웨어 특화 경로가 존재한다. 각 Algorithm의 동작과 지원 조건은 8.6절에서 다루었다.
 
 ### 9.7 NCCL은 GPU Kernel인가?
 
@@ -1428,7 +1658,7 @@ for (int step = 0; step < num_steps; step++) {
 
 따라서 NCCL Kernel도 GPU의 SM, 메모리 대역폭 등의 자원을 사용할 수 있다.
 
-다만 모든 현대 NCCL 경로가 반드시 SM에서 동일한 방식으로 실행되는 것은 아니다. 지원되는 환경에서는 Copy Engine, NVSwitch의 Reduction 기능 등을 활용할 수도 있다.
+다만 모든 현대 NCCL 경로가 반드시 SM에서 동일한 방식으로 실행되는 것은 아니다. 지원되는 환경에서는 Copy Engine, NVSwitch의 Reduction 기능(8.6절의 NVLS) 등을 활용할 수도 있다.
 
 ### 9.8 Proxy Thread
 
@@ -2172,7 +2402,7 @@ viewof calc_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Effective B
 }
 ```
 
-All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
+All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 7.7절 표와 같다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
 
 ### 14.2 nccl-tests
 
@@ -2811,6 +3041,10 @@ Ring All-Reduce 실행 시간
 
 $$ T=2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} $$
 
+Ring All-Gather·Reduce-Scatter 실행 시간 (Collective별 식은 7.7절 표)
+
+$$ T=(N-1)\alpha+\frac{N-1}{N}\frac{M}{B} $$
+
 Collective의 수학적 관계
 
 $$ \text{All-Reduce}=\text{RS}+\text{AG} $$
@@ -2843,7 +3077,7 @@ $$ E_N=\frac{T_1}{NT_N} $$
 
 ::: {.band}
 [**Algorithm**\
-[Collective를 실제로 수행하는 절차]{.desc}]{.band-name} [[Ring]{.chip} [Tree]{.chip} [Recursive Doubling]{.chip} [Hierarchical]{.chip}]{.band-items}
+[Collective를 실제로 수행하는 절차]{.desc}]{.band-name} [[Ring]{.chip} [Tree]{.chip} [Recursive Doubling]{.chip} [Hierarchical]{.chip} [NVLS]{.chip}]{.band-items}
 :::
 
 ::: {.band}

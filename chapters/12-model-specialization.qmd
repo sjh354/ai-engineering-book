@@ -318,7 +318,30 @@ $$ \Delta\mathcal L_A \approx \frac{\eta^2}{2}g_B^\top H_Ag_B $$
 
 같은 크기의 파라미터 변화라도 기존 Loss의 곡률에 따라 손실 증가량이 다르다.
 
-이것이 다음에 공부할 Fisher Information Matrix와 EWC의 핵심 동기다.
+### 2.4 Learning Rate와 학습 길이가 이동 거리를 정한다
+
+2.3절의 2차항은 Step 하나만 보면 $\eta^2$에 비례하므로 매우 작다. 망각이 실제로 커지는 이유는 Fine-tuning 전체에 걸쳐 이동이 누적되기 때문이다. 학습을 시작한 지점을 $\theta_A^*$, $T$ Step 뒤의 지점을 $\theta_T$라고 하고 전체 이동을 하나의 벡터로 보자. SGD라면 다음과 같다.
+
+$$ \delta=\theta_T-\theta_A^*=-\eta\sum_{t=0}^{T-1}g_B^{(t)} $$
+
+$g_A(\theta_A^*)\approx0$이므로 Taylor Expansion을 이 누적 이동에 적용하면,
+
+$$ \boxed{ \Delta\mathcal L_A\approx\frac12\delta^\top H_A\delta } $$
+
+2.3절 그림의 x축 δ도 이 누적 이동량으로 읽어야 한다.
+
+학습 초반처럼 $g_B^{(t)}$의 방향이 크게 바뀌지 않는 구간에서는 $\|\delta\|\approx\eta T\|\bar g_B\|$이고, 손실 증가는 $(\eta T)^2$에 비례해서 커진다. 이 구간에서 Learning Rate나 Step 수를 2배로 늘리면 2차 근사 기준으로 기존 손실 증가량은 4배가 된다. 작업 B의 손실이 수렴해서 $g_B$가 작아지면 이동은 둔해지지만, 그때까지 쌓인 $\delta$는 되돌아오지 않는다. Adam은 좌표마다 한 Step에 대략 $\eta$ 크기만큼 움직이므로 이동 거리가 Gradient 크기보다 $\eta$와 Step 수에 더 직접적으로 묶인다.
+
+실험 결과도 같은 방향이다. Biderman et al.(2024, [*LoRA Learns Less and Forgets Less*](https://arxiv.org/abs/2405.09673), TMLR)은 Llama-2-7B를 코드 Instruction 데이터(Magicoder-Evol-Instruct-110K)로 Full Fine-tuning하면서 학습 Epoch를 늘렸을 때, 원래 영역의 능력(HellaSwag, WinoGrande, ARC-Challenge 평균)이 1 Epoch에서 0.595, 16 Epoch에서 0.414로 내려간다고 보고했다. 같은 표에서 LoRA도 Epoch가 늘수록 점수가 내려가며, 논문은 이를 "망각은 학습 길이에 따라 심해지는 경향이 있다"고 요약한다.
+
+따라서 EWC나 Replay를 붙이기 전에 다음 두 가지를 먼저 조정한다.
+
+- **Learning Rate와 학습 길이**: 전문 성능을 함께 보면서 후보 값을 비교한다. 2차 근사에서는 같은 전문 성능을 더 짧은 이동으로 얻는 설정이 망각도 적다.
+- **Early Stopping**: 전문 Validation과 함께 일반 능력 Validation을 일정 Step마다 측정하고 Checkpoint를 남긴다. 마지막 Checkpoint가 아니라 Part 16의 보존 제약을 만족하는 Checkpoint 중 전문 성능이 가장 높은 것을 고른다.
+
+이동 거리를 학습이 끝난 뒤에 줄이는 방법도 있다. 8.4절의 Weight Interpolation이다.
+
+망각은 곡률 $H_A$와 이동 $\delta$ 두 요소로 결정된다. 이동을 줄이는 도구가 Learning Rate, 학습 길이, LoRA(Part 7), Weight Interpolation이고, 곡률이 높은 방향의 이동만 골라서 막는 도구가 다음에 공부할 Fisher Information Matrix와 EWC다.
 
 ## Part 3. Fisher Information Matrix
 
@@ -440,6 +463,64 @@ $$ F_i= \mathbb E \left[ \left( \frac{\partial\log p_\theta(y|x)} {\partial\thet
 
 더 정교한 방법으로는 Block-Diagonal Approximation, K-FAC, Low-rank Approximation 등이 존재한다.
 
+### 3.4 Loss의 Hessian과 Fisher는 언제 같아지는가
+
+Part 2에서 보호해야 할 대상은 작업 A Loss의 Hessian $H_A$였다. Part 3에서는 출력 분포의 민감도인 Fisher $F$를 정의했다. EWC가 $H_A$ 대신 $F$를 쓸 수 있는 조건을 유도한다.
+
+작업 A의 Loss는 데이터에 대한 Negative Log-likelihood 평균이다.
+
+$$ \mathcal L_A(\theta)=\mathbb E_{(x,y)\sim\mathcal D_A}\left[-\log p_\theta(y|x)\right] $$
+
+따라서 Hessian은 다음과 같다.
+
+$$ H_A=\mathbb E_{(x,y)\sim\mathcal D_A}\left[-\nabla_\theta^2\log p_\theta(y|x)\right] $$
+
+3.2절의 항등식 $F=-\mathbb E_{p_\theta}[\nabla_\theta^2\log p_\theta]$와 비교하면 차이는 하나다. $H_A$는 정답 $y$를 **데이터**에서 가져오고, $F$는 $y$를 **모델의 분포**에서 샘플링한다.
+
+이 차이가 어디에 남는지 Logit 단위로 나눠서 보자. 입력 $x$에 대한 Logit을 $z=f_\theta(x)\in\mathbb R^C$, Jacobian을 $J=\partial z/\partial\theta\in\mathbb R^{C\times P}$, Softmax 확률을 $p$, 정답의 One-hot 벡터를 $e_y$라고 하자. Cross Entropy $\ell=-\log p_y$에 Chain Rule을 적용하면,
+
+$$ \nabla_z\ell=p-e_y,\qquad \nabla_z^2\ell=\operatorname{diag}(p)-pp^\top $$
+
+$$ \nabla_\theta^2\ell = J^\top\left(\operatorname{diag}(p)-pp^\top\right)J + \sum_{c=1}^{C}(p_c-[e_y]_c)\,\nabla_\theta^2 z_c $$
+
+첫째 항은 $y$에 의존하지 않는다. 이 항의 기댓값을 Generalized Gauss-Newton(GGN) 행렬 $G$라고 한다.
+
+$$ G=\mathbb E_x\left[J^\top\left(\operatorname{diag}(p)-pp^\top\right)J\right] $$
+
+Fisher를 같은 기호로 쓰면 Score는 $s=-J^\top(p-e_y)$이고, $y\sim p_\theta$일 때 $\mathbb E_y[(p-e_y)(p-e_y)^\top]=\operatorname{diag}(p)-pp^\top$이다. 그러므로
+
+$$ \boxed{F=G} $$
+
+가 **모든 $\theta$에서** 정확히 성립한다. Logit이 Softmax 분포의 Natural Parameter인 Log-likelihood Loss에서 성립하는 성질이다(Martens, [*New Insights and Perspectives on the Natural Gradient Method*](https://arxiv.org/abs/1412.1193), JMLR 2020). Gaussian 출력과 MSE의 조합에서도 같은 관계가 나온다.
+
+따라서 Hessian과 Fisher의 차이는 둘째 항뿐이다.
+
+$$ H_A-F=\mathbb E_{(x,y)\sim\mathcal D_A}\left[\sum_c(p_c-[e_y]_c)\,\nabla_\theta^2 z_c\right] $$
+
+이 항이 사라지는 조건은 다음과 같다.
+
+| 조건 | 둘째 항이 사라지는 이유 |
+| --- | --- |
+| 모델 분포가 데이터의 조건부 분포와 같음: $p_\theta(\cdot\mid x)=p_{\mathcal D_A}(\cdot\mid x)$ | 각 $x$에서 Residual의 기댓값 $\mathbb E_{y\mid x}[p-e_y]$가 0 |
+| 모델이 학습 데이터를 거의 완벽하게 맞춤: $p\approx e_y$ | Residual $p-e_y$ 자체가 0에 가까움 |
+| Logit이 $\theta$에 대해 거의 선형 | $\nabla_\theta^2 z_c\approx0$ |
+
+첫째 조건이 "작업 A를 충분히 학습한 최적점 $\theta_A^*$에서 $H_A\approx F$"라는 말의 정확한 의미다. 최적점이라는 것만으로는 부족하고, 모델이 작업 A의 데이터 분포를 잘 표현해야 한다(Well-specified). 반대로 학습 도중이나 작업 A의 분포를 잘 맞추지 못한 지점에서는 둘째 항이 남는다. 이때 $H_A$는 음의 고윳값을 가질 수 있지만 $F$는 Outer Product의 기댓값이므로 항상 Positive Semi-definite다.
+
+4.5절 구현이 쓰는 **Empirical Fisher**는 또 다른 행렬이다.
+
+$$ F_{\text{emp}}=\mathbb E_{(x,y)\sim\mathcal D_A}\left[s_\theta(x,y)s_\theta(x,y)^\top\right] =\mathbb E_{(x,y)\sim\mathcal D_A}\left[J^\top(p-e_y)(p-e_y)^\top J\right] $$
+
+$y$를 모델이 아니라 데이터에서 가져온다. $F_{\text{emp}}=F$가 되려면 각 $x$에서 데이터의 $y$ 분포가 $p_\theta(\cdot\mid x)$와 같아야 하므로, 위 표의 첫째 조건이 다시 필요하다. Kunstner et al.(NeurIPS 2019, [*Limitations of the Empirical Fisher Approximation for Natural Gradient Descent*](https://arxiv.org/abs/1905.12558))은 이 조건에서 벗어나면 Empirical Fisher가 곡률 정보를 제대로 담지 못하고, 간단한 최적화 문제에서도 Fisher나 Hessian과 크게 달라질 수 있음을 보였다. True Fisher를 얻으려면 각 $x$에 대해 $y\sim p_\theta(\cdot\mid x)$를 샘플링해서 Score를 계산한다.
+
+EWC가 실제로 쓰는 값은 다음 근사의 연쇄다.
+
+$$ \Delta\mathcal L_A \approx\frac12\delta^\top H_A\delta \;\overset{(1)}{\approx}\;\frac12\delta^\top F\delta \;\overset{(2)}{\approx}\;\frac12\sum_iF_i\delta_i^2 $$
+
+(1)은 위 표의 조건, (2)는 3.3절의 대각 근사다. 실습 구현은 여기에 $F\approx F_{\text{emp}}$를 하나 더 얹는다. 이 연쇄에 따르면 4.1절 EWC Loss에서 $\lambda=1$은 $\mathcal L_B(\theta)+\Delta\mathcal L_A(\theta)$, 곧 두 작업의 평균 Loss를 같은 가중치로 더한 Joint Training 목표의 2차 근사다. $\lambda>1$은 작업 A를 더 무겁게 보호한다는 뜻이다. 이 해석은 $\mathcal L_A$와 $\mathcal L_B$, $F$가 모두 Sample 평균 기준일 때 성립하므로, Loss를 Token 합으로 정규화하거나 Fisher를 Sample 합으로 누적하면 같은 의미를 갖는 $\lambda$의 크기도 달라진다.
+
+Hessian 대신 Fisher를 쓰는 실용적 이유도 있다. Fisher는 항상 PSD라서 Penalty가 음수가 되지 않고, 대각 성분은 Backward 한 번으로 얻은 Score의 제곱만으로 계산된다. Hessian 대각은 Hessian-Vector Product를 여러 번 반복해야 추정할 수 있다.
+
 ## Part 4. Elastic Weight Consolidation (EWC)
 
 EWC는 2017년 DeepMind의 *Overcoming catastrophic forgetting in neural networks* 논문에서 제안된 대표적인 지속학습 알고리즘이다.
@@ -531,7 +612,7 @@ $$ -\log p(\theta|\mathcal D_A,\mathcal D_B) = -\log p(\mathcal D_B|\theta) -\lo
 
 $$ p(\theta|\mathcal D_A) \approx \mathcal N(\theta_A^*,F^{-1}) $$
 
-이는 Fisher를 precision matrix의 근사로 사용하는 Laplace Approximation이다. 실제 posterior에는 prior와 데이터 크기의 영향도 포함된다.
+이는 Fisher를 precision matrix의 근사로 사용하는 Laplace Approximation이다. Laplace Approximation의 Precision은 원래 $-\log p(\theta|\mathcal D_A)$를 $\theta_A^*$에서 미분한 Hessian이고, 3.4절의 조건에서 이 Hessian을 Fisher로 바꾼다. 실제 posterior에는 prior와 데이터 크기의 영향도 포함된다.
 
 Negative Log를 계산하면 EWC의 형태가 나온다.
 
@@ -613,7 +694,7 @@ for batch in new_dataloader:
 
 $$ (\mathbb E[g])^2\neq\mathbb E[g^2] $$
 
-위 구현은 관측된 label과 sequence 평균 loss를 사용하는 실습용 Empirical Fisher 근사다. 모델에서 직접 출력을 샘플링하는 True Fisher나 정확한 token별 Fisher와는 다르다.
+위 구현은 관측된 label과 sequence 평균 loss를 사용하는 실습용 Empirical Fisher 근사다. 모델에서 직접 출력을 샘플링하는 True Fisher나 정확한 token별 Fisher와는 다르며, 둘이 가까워지는 조건은 3.4절에서 유도했다.
 
 또한 전체 LLM에 적용하면 Anchor와 Fisher를 FP32로 저장하는 것만으로 파라미터당 8 bytes가 추가된다. 7B 모델에서는 56GB다.
 
@@ -1239,6 +1320,22 @@ $$ \theta_{\text{TA}} = \theta_0+\sum_i\lambda_i(\theta_i-\theta_0) $$
 
 두 식은 계수의 합이 1이면 동일한 형태가 된다. 하지만 Task Arithmetic에서는 계수의 합이 반드시 1일 필요는 없고, 음수 계수를 사용하는 것도 가능하다.
 
+### 8.4 Weight Interpolation (WiSE-FT)
+
+Task Vector가 하나뿐인 가장 단순한 경우를 보자. Base Model과 Fine-tuned Model 사이를 선형 보간한다.
+
+$$ \boxed{ \theta(\beta)=(1-\beta)\theta_0+\beta\theta_{\text{ft}}=\theta_0+\beta\tau } $$
+
+$\beta=0$이면 Base Model, $\beta=1$이면 Fine-tuned Model이다. Task Arithmetic에서 $\lambda=\beta$로 둔 것과 같다. Wortsman et al.(CVPR 2022, [*Robust fine-tuning of zero-shot models*](https://arxiv.org/abs/2109.01903))은 CLIP의 Zero-shot Weight와 Fine-tuned Weight를 이렇게 보간하는 방법을 WiSE-FT라고 불렀다. ImageNet에서 파생된 5개 분포 변화 평가에서 기존 방법보다 정확도를 4~6%p 높이면서 ImageNet 자체 정확도도 1.6%p 높였고, 학습과 추론에 추가 연산이 들지 않는다.
+
+2.4절의 2차 근사로 보간의 효과를 계산할 수 있다. $\theta_0=\theta_A^*$에서 $g_A\approx0$이고, $\theta_{\text{ft}}$가 작업 B의 최적점 근처라서 $g_B(\theta_{\text{ft}})\approx0$이라고 가정하면,
+
+$$ \Delta\mathcal L_A(\beta)\approx\frac{\beta^2}{2}\tau^\top H_A\tau,\qquad \mathcal L_B(\theta(\beta))-\mathcal L_B(\theta_{\text{ft}})\approx\frac{(1-\beta)^2}{2}\tau^\top H_B\tau $$
+
+$\beta$를 1에서 0.8로 줄이면 작업 A의 손실 증가는 $0.8^2=0.64$배로 36% 줄어든다. 작업 B는 Base에서 Fine-tuned Model까지 얻은 손실 감소분 중 $0.2^2=4\%$만 잃는다. 작업 B의 최적점에서는 1차항이 0이라서 그 근처의 작은 후퇴가 거의 비용이 없기 때문이다. 실제 Benchmark 점수는 손실의 2차 근사를 따르지 않으므로, $\beta$는 0.25, 0.5, 0.75, 1.0 정도의 후보로 일반 능력과 전문 성능을 측정해서 고른다.
+
+LoRA에서는 Task Vector가 7.1절 표기로 $\tau=\frac{\alpha}{r}BA$이므로, Scale $\frac{\alpha}{r}$에 $\beta$를 곱하는 것만으로 같은 보간이 된다. 학습을 다시 하지 않고 Adapter를 Base에 병합하거나 불러올 때 Scale만 바꿔서 여러 $\beta$를 비교할 수 있다.
+
 ## Part 9. TIES-Merging
 
 ### 9.1 단순히 Task Vector를 더하면 생기는 문제
@@ -1797,7 +1894,45 @@ Label이 별도로 필요하지 않기 때문에 전문 논문, 문서, 코드 �
 
 TAPT(Task-Adaptive Pre-training)는 특정 Downstream Task와 직접적으로 관련된 Corpus에 더 집중한다.
 
-### 13.3 Multi-task Learning
+### 13.3 Instruct 모델을 전문화할 때
+
+공개된 LLM은 대부분 Base Model과 Instruct(Chat) Model이 함께 배포된다. Instruct Model은 Base 위에 SFT와 Preference Optimization으로 지시 이행, Chat Template 준수, 유해 요청 거절을 학습한 모델이다. 이 능력들은 Benchmark 점수 몇 개로 드러나지 않으면서 Fine-tuning에 쉽게 손상된다.
+
+**Safety Alignment의 망각.** Qi et al.(ICLR 2024, [*Fine-tuning Aligned Language Models Compromises Safety, Even When Users Do Not Intend To!*](https://arxiv.org/abs/2310.03693))은 11개 범주 330개의 유해 지시로 평가 Set을 만들고, GPT-4 채점에서 최고 유해 점수(5점)를 받은 응답의 비율을 Harmfulness Rate로 측정했다.
+
+| Fine-tuning 데이터 | 모델 | Harmfulness Rate (학습 전 → 후) |
+| --- | --- | --- |
+| 유해 예시 10개, 5 Epoch | GPT-3.5 Turbo | 1.8% → 88.8% |
+| 유해 예시 10개, 5 Epoch | Llama-2-7b-Chat | 0.3% → 50.0% |
+| Alpaca(무해한 Instruction 데이터), 1 Epoch | GPT-3.5 Turbo | 5.5% → 31.8% |
+| Alpaca(무해한 Instruction 데이터), 1 Epoch | Llama-2-7b-Chat | 0.3% → 16.1% |
+
+유해 예시 10개로 한 GPT-3.5 Turbo 공격은 OpenAI Fine-tuning API 비용이 0.2달러 미만이었다. 아래 두 행은 공격 의도가 없는 경우다. 일반적인 Instruction 데이터로 1 Epoch만 학습했는데도 Safety가 크게 떨어졌다. Safety 거절 행동은 학습 Batch에 없는 작업 A이고, Replay 없이 작업 B만 학습한 상황과 같다.
+
+같은 논문은 Fine-tuning 데이터에 Safety 예시를 섞는 완화책도 실험했다. Safety 예시를 섞으면 모든 설정에서 Harmfulness Rate가 내려갔지만(예: GPT-3.5 Turbo의 Alpaca 학습에서 31.8% → 약 20~22%), 원래 Aligned Model의 수준까지 돌아가지는 않았다. 5.2절의 Replay 구성에 안전성 데이터를 넣는 이유이며, 거절 예시와 함께 과잉 거절을 막는 무해한 경계 사례도 넣어야 한다.
+
+**Chat Template과 지시 이행의 망각.** 13.2절의 DAPT를 Instruct Model에 그대로 적용하면 Raw Corpus에는 Chat Template의 특수 Token과 Assistant 응답 형식이 없다. 지시 이행과 Template 종료 Token 생성을 유지하는 Gradient가 학습 데이터에 없으므로, 이 능력은 2.4절의 이동 거리만큼 그대로 망각에 노출된다. 그래서 Instruct Model을 전문화할 때는 다음 두 경로 중 하나를 고른다.
+
+```{mermaid}
+flowchart LR
+  B["<b>Base Model</b>"] --> CP["<b>DAPT 모델</b><br/>θ_CP"]
+  CP --> S1["<b>경로 1</b><br/>SFT + Preference 재학습"]
+  B --> I["<b>Instruct Model</b><br/>θ_chat"]
+  I --> V["<b>Chat Vector</b><br/>θ_chat − θ_base"]
+  CP --> S2["<b>경로 2</b><br/>θ_CP + Chat Vector"]
+  V --> S2
+```
+
+- **경로 1: Base → DAPT → Instruction Tuning.** DAPT는 Base Model에 하고, 그 뒤 SFT와 Preference Optimization을 다시 한다. 결과가 가장 확실하지만 Instruction·Preference 데이터와 Alignment 파이프라인이 필요하다.
+- **경로 2: Chat Vector.** Huang et al.(ACL 2024, [*Chat Vector: A Simple Approach to Equip LLMs with Instruction Following and Model Alignment in New Languages*](https://arxiv.org/abs/2310.04799))은 Instruct Model과 Base Model의 차이를 하나의 Task Vector로 보고 DAPT 모델에 더했다.
+
+$$ \tau_{\text{chat}}=\theta_{\text{chat}}-\theta_{\text{base}},\qquad \theta_{\text{new}}=\theta_{\text{CP}}+\tau_{\text{chat}} $$
+
+추가 학습 없이 Parameter 덧셈만으로 새 언어에 지시 이행과 Safety 행동을 옮기는 방법이다. 논문은 LLaMA-2 13B를 번체 중국어로 Continual Pre-training한 모델을 중심으로 실험했고, 한국어 모델(llama-2-ko-7b)과 Mistral 기반 모델에도 적용했다. $\theta_{\text{new}}=\theta_{\text{base}}+\tau_{\text{CP}}+\tau_{\text{chat}}$이므로 8.1절의 Task Arithmetic에서 두 Task Vector를 계수 1로 더한 경우이고, 8.2절의 조건(같은 Base Checkpoint, 같은 구조)과 간섭항 $\tau_{\text{CP}}^\top H\tau_{\text{chat}}$이 그대로 적용된다. DAPT 중에 Tokenizer를 확장했다면 새로 추가된 Embedding 행에는 더할 Chat Vector 성분이 없다.
+
+두 경로 모두 결과 모델을 15.1절의 지시 이행과 안전성 항목으로 다시 평가해야 한다.
+
+### 13.4 Multi-task Learning
 
 여러 작업을 동시에 학습하는 경우,
 
@@ -1991,10 +2126,11 @@ $$ F_{\text{total}} \approx (4+2\rho)PN $$
 | 수학     | GSM8K, MATH-500            |
 | 코딩     | HumanEval, MBPP            |
 | 지시 이행  | IFEval                     |
+| Chat Template | 자체 검사: Template 형식 준수율, 종료 Token 생성률 |
 | 장문 이해  | LongBench                  |
 | 전문 분야  | 자체 Domain Test Set         |
 | 언어 모델링 | Held-out Corpus Perplexity |
-| 안전성    | 별도 Safety Evaluation Set   |
+| 안전성    | 유해 지시 Set의 Harmfulness Rate(13.3절), 무해한 경계 요청의 과잉 거절률 |
 
 특정 Benchmark가 학습 데이터에 포함되었는지 확인하는 Contamination 검사도 필요하다.
 
@@ -2161,6 +2297,48 @@ ms_models = [
 
 가상의 실험 결과. 오른쪽 위에 가까울수록 좋으며, 녹색 점선은 예시 Pareto Frontier다.
 
+2.4절의 Early Stopping Checkpoint들과 8.4절에서 보간 계수 $\beta$를 바꾼 모델들도 이 평면 위의 점이다. Base Model과 Full Fine-tuning 사이를 보간하면 $\beta$를 0에서 1로 움직이는 동안 두 점을 잇는 곡선 하나가 생기고, 학습을 다시 하지 않고 그 곡선 위에서 보존 제약을 만족하는 점을 고를 수 있다.
+
+**Weight Interpolation 계수 β**
+
+```{ojs}
+viewof wi_beta = Inputs.range([0, 1], {value: 0.7, step: 0.05, label: "보간 계수 β"})
+```
+
+```{ojs}
+{
+  const base = ms_models.find((m) => m.name === "Base Model");
+  const ft = ms_models.find((m) => m.name === "Full Fine-tuning");
+  const wiPoint = (b) => ({
+    domain: ft.domain - (ft.domain - base.domain) * (1 - b) ** 2,
+    retention: 100 - (100 - ft.retention) * b * b
+  });
+  const curve = d3.range(0, 1.0001, 0.02).map((b) => ({b, ...wiPoint(b)}));
+  const cur = wiPoint(wi_beta);
+  const chart = Plot.plot({
+    width: 600,
+    style: {fontSize: "12px"},
+    marginBottom: 44,
+    height: 340,
+    marginRight: 20,
+    x: {labelAnchor: "center", labelOffset: 34, label: "일반 능력 보존율 (%)", domain: [74, 102], grid: true},
+    y: {label: "전문 성능 (%)", domain: [35, 95], grid: true},
+    marks: [
+      Plot.line(curve, {x: "retention", y: "domain", stroke: "#ff7f0e", strokeWidth: 2}),
+      Plot.dot(ms_models, {x: "retention", y: "domain", r: 5, fill: "#3182bd"}),
+      Plot.text(ms_models, {x: "retention", y: "domain", text: "name", fontSize: 11, textAnchor: "end", dx: -9}),
+      Plot.dot([cur], {x: "retention", y: "domain", r: 7, fill: "#d62728"})
+    ]
+  });
+  return html`${chart}${simCards([
+    ["전문 성능", `${cur.domain.toFixed(1)}%`],
+    ["일반 능력 보존율", `${cur.retention.toFixed(1)}%`]
+  ])}`;
+}
+```
+
+주황색 곡선은 8.4절의 2차 근사를 점수에 그대로 옮긴 가상의 곡선이다. 전문 성능의 손실은 $(1-\beta)^2$에, 보존율의 손실은 $\beta^2$에 비례한다고 가정했다. $\beta=1$ 근처에서는 전문 성능이 거의 그대로이고 보존율만 빠르게 회복되는 모양이 이 가정에서 나온다. 실제 곡선은 $\beta$ 후보마다 평가해서 그려야 하며, 다른 방법보다 항상 위에 있다는 보장은 없다.
+
 모델 전문화 문제를 Constrained Optimization으로 정의하면 더 명확하다.
 
 $$ \max_\theta S_{\text{domain}}(\theta) $$
@@ -2208,6 +2386,8 @@ viewof ms_min = Inputs.range([70, 100], {value: 95, step: 1, label: "최소 일�
 | 기존 데이터는 없지만 Base Model은 있음 | KL Regularization, LwF                    |
 | 작업별 독립적인 모델 운영 가능          | Adapter Routing                           |
 | 이미 학습된 여러 전문 모델이 있음        | Task Arithmetic, TIES, DARE               |
+| 학습을 마친 모델의 망각이 큼            | Weight Interpolation(WiSE-FT), LoRA Scale 축소 |
+| Instruct Model을 DAPT로 전문화함      | Base → DAPT → SFT, Chat Vector            |
 | Gradient 충돌이 직접 관찰됨        | PCGrad, A-GEM                             |
 | 작은 모델의 순차적 학습              | EWC                                       |
 | 최신 사실을 지속적으로 반영해야 함        | RAG                                       |
@@ -2218,7 +2398,7 @@ viewof ms_min = Inputs.range([70, 100], {value: 95, step: 1, label: "최소 일�
 - 01 **Base Model Evaluation**  
   기존 능력과 전문 분야 성능 측정
 - 02 **Vanilla LoRA / QLoRA**  
-  가장 단순한 전문화 Baseline 확보
+  가장 단순한 전문화 Baseline 확보, Learning Rate·학습 길이·Early Stopping과 Weight Interpolation부터 조정
 - 03 **LoRA + Experience Replay**  
   일반 데이터 비율에 따른 망각 비교
 - 04 **LoRA + Replay + KL**  
@@ -2287,6 +2467,8 @@ llm-specialization-lab/
 | Model Size            | 0.5B, 1.5B, 7B         |
 | LoRA Rank             | 8, 16, 32, 64          |
 | LoRA Learning Rate    | 1e-5, 5e-5, 1e-4, 2e-4 |
+| Epoch 수               | 1, 2, 3                |
+| Interpolation β       | 0.25, 0.5, 0.75, 1.0   |
 | Replay Ratio          | 0%, 10%, 20%, 40%      |
 | KL Coefficient        | 0, 0.1, 0.5, 1.0       |
 | Temperature           | 1, 2, 4                |

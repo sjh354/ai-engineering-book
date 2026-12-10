@@ -102,6 +102,8 @@ flowchart LR
 
 실제 엔진에서는 메모리 부족으로 요청이 일시 중단되는 Preemption, KV Cache 재계산, 요청 취소 등의 상태가 추가된다.
 
+Prefix Caching을 쓰는 엔진에서 Finished 단계의 "KV Cache 해제"는 Block의 내용을 지우는 것이 아니라 Block의 Reference Count를 내리는 것이다. 다른 요청이 다시 쓸 수 있도록 내용은 남겨 두고, 새 Block이 필요할 때 오래된 것부터 덮어쓴다(6.3절).
+
 일반적인 autoregressive LLM에서는 다음 토큰을 생성하기 전까지 그다음 토큰을 확정할 수 없다.
 
 $$ P(x_{1:T})=\prod_{t=1}^{T}P(x_t\mid x_{<t}) $$
@@ -878,6 +880,42 @@ Remaining budget   = 1984
 
 나머지 1,984개의 토큰을 Prefill에 사용할 수 있다.
 
+#### Token Budget을 Roofline으로 정하기
+
+Budget의 크기는 2.3절의 Roofline으로 정할 수 있다. 한 iteration에서 처리하는 토큰 수를 $N$(Decode 토큰과 Prefill Chunk 토큰의 합), 실행 중인 Decode 요청 수를 $D$, 요청 하나의 KV Cache 크기를 $M_{KV}$라고 하면 iteration 시간은 근사적으로 다음과 같다.
+
+$$ T_{\text{iter}}(N)\approx\max\left(\frac{Pb+D\,M_{KV}}{BW},\ \frac{2PN}{P_{\text{peak}}}\right) $$
+
+첫 항은 가중치와 Decode 요청의 KV Cache를 읽는 시간이고, 둘째 항은 가중치 관련 연산 시간이다. Decode의 Arithmetic Intensity 일반식과 KV Cache 트래픽은 Chapter 1의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다. 여기서는 Attention 연산은 무시하고, Prefill Chunk가 앞선 Chunk의 KV를 읽는 비용은 아래에서 따로 다룬다.
+
+4.3절과 같은 가정(7B, BF16, A100 80GB, Decode 요청의 Context 2,048)에 Decode 요청 64개를 두면, 메모리 항은 가중치 14 GB와 KV Cache 17.2 GB를 읽는 15.3 ms다. 연산 항은 토큰당 $2\times7\times10^9/(312\times10^{12})\approx0.045$ ms다.
+
+| Token Budget $N$ | 메모리 항 | 연산 항 | iteration 시간 |
+| ---------------- | -------- | -------- | ------------- |
+| 64 (Decode만)      | 15.3 ms  | 2.9 ms   | 15.3 ms       |
+| 256              | 15.3 ms  | 11.5 ms  | 15.3 ms       |
+| 512              | 15.3 ms  | 23.0 ms  | 23.0 ms       |
+| 2,048            | 15.3 ms  | 91.9 ms  | 91.9 ms       |
+| 8,192            | 15.3 ms  | 367.6 ms | 367.6 ms      |
+
+이 표에서 Chunked Prefill이 성립하는 이유와 Budget의 기준을 함께 읽을 수 있다.
+
+- **Decode 토큰은 Prefill Chunk에 거의 공짜로 올라탄다.** Decode 64개만 있는 iteration은 연산 항이 2.9 ms라서 15.3 ms 중 대부분 Tensor Core가 논다. 연산 항이 메모리 항과 같아지는 $N\approx341$까지는 Prefill 토큰을 더 넣어도 iteration 시간이 늘지 않는다. Budget 2,048에서 Decode 64개와 Prefill 1,984개를 한 iteration에 넣으면 91.9 ms인데, 따로 실행하면 Decode 15.3 ms와 Prefill 89.0 ms를 더한 104.3 ms다. 섞으면 Decode 토큰이 Prefill이 읽는 가중치를 함께 쓰므로 Decode 쪽의 메모리 시간이 연산 시간 뒤에 숨는다. Sarathi-Serve(2024)는 이렇게 Decode 토큰을 Prefill Chunk에 얹는(piggyback) Batch 구성을 제안했다.
+- **연산 항이 메모리 항을 넘으면 토큰당 비용은 일정하다.** Compute-bound 구간에서는 토큰 하나가 약 0.045 ms이므로, Prefill을 512토큰으로 나누든 8,192토큰으로 나누든 토큰당 효율은 이론상 같다. Budget을 키우면 iteration 시간만 선형으로 늘어난다. 실제 GEMM Kernel은 행 수가 작을수록 효율이 떨어지므로, 실무에서는 이론적 경계보다 넉넉히 큰 수백~수천 토큰에서 Budget을 고른다.
+- **Budget의 상한은 ITL 목표가 정한다.** 기존 Decode 사용자는 iteration마다 토큰 하나를 받으므로 iteration 시간이 곧 그 사용자의 ITL이다. Compute-bound 구간에서 ITL 목표가 $T_{\text{ITL}}$이면 $N\le T_{\text{ITL}}P_{\text{peak}}/(2P)$이고, 50 ms라면 약 1,114토큰이다.
+
+Chunking에도 비용이 있다. $j$번째 Chunk는 앞선 $jC$개 토큰의 KV Cache를 다시 읽으므로, 길이 $T$인 Prompt를 Chunk 크기 $C$로 나누면 다시 읽는 KV는 대략 $T^2/(2C)$토큰 분량이다. Chunk가 작을수록 이 양이 커지고, Budget이 너무 작아 iteration이 Memory-bound가 되면 15.3 ms마다 Prefill 토큰을 조금씩만 처리한다. 위 가정에서 16,384토큰 Prompt 하나가 들어왔을 때 긴 요청의 TTFT(대기 시간 제외)와 기존 사용자의 ITL은 다음과 같다.
+
+| Token Budget         | Chunk 수 | 다시 읽는 KV | 기존 사용자 ITL | 새 요청 TTFT |
+| -------------------- | ------- | -------- | ---------- | -------- |
+| Chunking 없음          | 1       | 0 GB     | 738.1 ms   | 738.1 ms |
+| 8,192                | 3       | 3.2 GB   | 367.6 ms   | 751.5 ms |
+| 2,048                | 9       | 9.4 GB   | 91.9 ms    | 761.0 ms |
+| 512                  | 37      | 39.1 GB  | 23.0 ms    | 843.4 ms |
+| 256                  | 86      | 92.0 GB  | 15.3 ms    | 1,360.2 ms |
+
+Chunking 없음은 Decode 64개와 Prompt 16,384토큰을 한 iteration에 넣은 경우다. ITL은 첫 iteration 기준이다. Budget을 줄이면 기존 사용자의 ITL은 보호되지만 긴 요청 자신의 TTFT가 늘어난다. Budget 512 → 2,048 구간에서는 TTFT가 10%가량만 줄고 ITL은 4배가 되므로, 이 가정에서는 ITL 목표를 만족하는 가장 큰 Budget을 고르는 것이 합리적이다.
+
 #### Token Budget Scheduler
 
 ```{ojs}
@@ -891,6 +929,17 @@ viewof budget_prompt = Inputs.range([1024, 131072], {value: 16384, step: 1024, l
   const decode = Math.min(budget_decode, budget_total);
   const prefill = budget_total - decode;
   const iters = prefill > 0 ? Math.ceil(budget_prompt / prefill) : Infinity;
+  const P = 7e9, W = 14e9, BW = 2.039e12, peak = 312e12, kvTok = 131072, kvReq = kvTok * 2048;
+  const tIter = (n, done) => Math.max((W + decode * kvReq + done * kvTok) / BW, (2 * P * n) / peak);
+  let ttft = Infinity;
+  if (Number.isFinite(iters)) {
+    ttft = 0;
+    for (let done = 0; done < budget_prompt; done += prefill) {
+      ttft += tIter(decode + Math.min(prefill, budget_prompt - done), done);
+    }
+  }
+  const itl = tIter(budget_total, 0);
+  const memBound = (W + decode * kvReq) / BW >= (2 * P * budget_total) / peak;
   const bar = Plot.plot({
     height: 70,
     marginLeft: 10,
@@ -903,13 +952,18 @@ viewof budget_prompt = Inputs.range([1024, 131072], {value: 16384, step: 1024, l
   });
   return html`${bar}
   <p>Decode: ${decode} tokens<br>Prefill: ${prefill} tokens</p>
-  ${simCards([["Prefill 완료에 필요한 최소 iteration 수", Number.isFinite(iters) ? `${iters}` : "Prefill 불가"]])}`;
+  ${simCards([
+    ["Prefill 완료에 필요한 최소 iteration 수", Number.isFinite(iters) ? `${iters}` : "Prefill 불가"],
+    ["기존 사용자 ITL (첫 iteration)", `${(itl * 1e3).toFixed(1)} ms`],
+    ["새 요청 TTFT (대기 제외)", Number.isFinite(ttft) ? `${(ttft * 1e3).toLocaleString("en-US", {maximumFractionDigits: 1})} ms` : "Prefill 불가"],
+    ["iteration 병목", memBound ? "Memory Bandwidth" : "Compute"]
+  ])}`;
 }
 ```
 
-Decode 요청 수와 예산이 일정하고 별도의 메모리 제한이 없다고 가정한다.
+Decode 요청 수와 예산이 일정하다고 가정한다. 시간은 위 식의 이상적 모델(7B BF16, A100 80GB, Decode 요청의 Context 2,048로 고정, Attention 연산 무시)로 계산하며, Decode 요청이 약 245개를 넘으면 A100 80GB 한 장에 KV Cache가 들어가지 않는다는 메모리 한계는 반영하지 않는다.
 
-Token Budget이 작으면 Decode latency를 보호하기 쉽지만 Prefill이 오래 걸린다. 반대로 크게 설정하면 Prefill 효율이 높아질 수 있지만 Decode의 지연이 증가한다.
+Budget을 512에서 8,192까지 바꿔 보면 ITL과 긴 요청의 TTFT가 서로 교환되는 것을 확인할 수 있다. 14.4절의 Chunked Prefill 실험은 이 교환을 실제 엔진에서 측정하는 실험이다.
 
 vLLM에서도 Chunked Prefill과 토큰 단위 스케줄링을 결합하여 이러한 문제를 다룬다.
 
@@ -1012,6 +1066,57 @@ Request B: [I hate] [machine learning]
 따라서 이전 Prefix의 정보까지 Hash에 포함해야 한다.
 
 실제 시스템에서는 모델, LoRA adapter, 멀티모달 입력, cache namespace 등의 일치 여부도 고려해야 한다.
+
+#### Block의 수명: Reference Count와 Eviction
+
+Prefix Cache가 동작하려면 요청이 끝난 뒤에도 Block의 내용을 바로 지우지 않아야 한다. 그래서 Physical Block마다 Reference Count(이 Block을 Block Table에 가진 실행 중인 요청 수)와 Block Hash를 둔다. vLLM의 Prefix Caching은 다음 규칙으로 Block을 관리한다.
+
+- **Hit:** 새 요청이 들어오면 Prompt의 완성된 Block마다 Hash를 계산해 Hash Table에서 찾는다. 찾은 Block은 Reference Count를 1 올리고 Block Table에 넣는다. 처음으로 일치하지 않는 Block부터는 새 Block을 할당해 계산한다.
+- **반환:** 요청이 끝나면 그 요청이 쓰던 Block의 Reference Count를 1씩 내린다. 0이 된 Block은 KV와 Hash를 그대로 둔 채 Free Block Queue의 끝에 넣는다. 요청 하나의 Block은 뒤쪽 Block부터 Queue에 넣는다. 뒤쪽 Block은 더 긴 Prefix를 Hash에 담고 있어 다시 Hit될 가능성이 낮기 때문이다.
+- **재사용:** Reference Count가 0인 Block이 다시 Hit되면 Free Block Queue에서 빼내고 Reference Count를 1로 올린다.
+- **Eviction:** 새 Block이 필요하면 Free Block Queue의 앞에서 꺼낸다. 꺼낸 Block에 Hash가 남아 있으면 Hash Table에서 지운 뒤 새 내용을 쓴다. 가장 오래전에 Reference Count가 0이 된 Block부터 나가므로 LRU 순서가 된다.
+
+```{mermaid}
+flowchart LR
+  F["Free<br/>Hash 없음"] -->|"할당 · KV 계산"| U["사용 중<br/>Ref ≥ 1"]
+  U -->|"다른 요청이 Hit<br/>Ref + 1"| U
+  U -->|"요청 종료로 Ref = 0<br/>Free Queue 끝에 추가"| C["Cached<br/>Ref 0 · KV와 Hash 유지"]
+  C -->|"Prefix Hit<br/>Queue에서 빼고 Ref = 1"| U
+  C -->|"Queue 앞에서 꺼내 Hash 삭제<br/>(Eviction 후 새 내용으로 할당)"| U
+```
+
+Reference Count가 0인 Block은 Scheduler 입장에서 빈 Block과 똑같이 셈한다. 따라서 캐시를 남겨 둬도 올릴 수 있는 요청 수는 줄지 않고, 메모리가 남는 동안에만 캐시가 유지된다. 1.2절 생명주기의 "KV Cache 해제"는 이 반환 단계다.
+
+Hash는 가득 찬 Block에만 붙으므로 Hit도 Block 단위로 일어난다. Block Size가 16이고 System Prompt가 2,010토큰이면, 125번째 Block까지의 2,000토큰만 Hit 대상이다. 126번째 Block에는 System Prompt의 나머지 10토큰과 질문의 앞 6토큰이 함께 들어가 요청마다 Hash가 달라지므로, 그 10토큰은 매번 다시 계산한다. Prompt 전체가 Hit되더라도 첫 출력 토큰의 Logit을 얻으려면 마지막 토큰의 Hidden State가 필요하므로 마지막 토큰 하나는 다시 계산한다.
+
+#### Block 공유와 Copy-on-Write
+
+같은 Reference Count 구조로 요청 하나 안의 여러 Sequence도 Block을 공유할 수 있다. PagedAttention 논문(Kwon et al., 2023)은 한 Prompt에서 출력 $n$개를 뽑는 Parallel Sampling과 Beam Search를 대표 사례로 든다.
+
+Block Size 4, Prompt 6토큰, $n=2$인 요청을 생각해 보자. Prefill은 한 번만 하고, 두 Sequence의 Block Table이 같은 Physical Block을 가리킨다. 7번 Block에는 토큰 1~4가 가득 차 있고, 3번 Block에는 토큰 5~6만 들어 있다. 두 Block 모두 Reference Count는 2다.
+
+첫 Decode에서 Sequence 1이 일곱 번째 토큰의 KV를 3번 Block의 빈 Slot에 쓰려고 하면, Reference Count가 2이므로 그대로 쓰면 Sequence 2가 보는 내용까지 바뀐다. 그래서 새 Block(1번)을 할당해 토큰 5~6의 KV를 복사한 뒤 거기에 쓰고, Sequence 1의 Block Table을 갱신하고 3번 Block의 Reference Count를 1로 내린다. 이렇게 Reference Count가 1보다 큰 Block에 쓰기가 생길 때만 복사하는 방식이 Copy-on-Write다. Sequence 2는 3번 Block의 Reference Count가 이제 1이므로 복사 없이 바로 쓴다.
+
+```{mermaid}
+flowchart LR
+  subgraph BEFORE["Prefill 직후"]
+    direction TB
+    S1a["Seq 1 Block Table<br/>[7, 3]"] --> B7a["Block 7<br/>t1–t4 · Ref 2"]
+    S1a --> B3a["Block 3<br/>t5–t6 · Ref 2"]
+    S2a["Seq 2 Block Table<br/>[7, 3]"] --> B7a
+    S2a --> B3a
+  end
+  subgraph AFTER["첫 Decode 후"]
+    direction TB
+    S1b["Seq 1 Block Table<br/>[7, 1]"] --> B7b["Block 7<br/>t1–t4 · Ref 2"]
+    S1b --> B1b["Block 1 (복사본)<br/>t5–t6 + Seq 1의 t7 · Ref 1"]
+    S2b["Seq 2 Block Table<br/>[7, 3]"] --> B7b
+    S2b --> B3b["Block 3<br/>t5–t6 + Seq 2의 t7 · Ref 1"]
+  end
+  BEFORE --> AFTER
+```
+
+가득 찬 7번 Block은 끝까지 공유되므로, 공유하지 않을 때 4개가 필요한 Block을 3개로 처리한다. Prompt가 길수록 절약량은 $(n-1)$개 Sequence가 공유하는 Prompt Block 수만큼 커진다. Prefix Cache가 공유하는 Block은 모두 가득 찬 Block이라 다시 쓰이지 않으므로 Copy-on-Write가 일어나지 않는다. Copy-on-Write가 필요한 곳은 아직 덜 찬 마지막 Block뿐이다.
 
 ### 6.4 SGLang의 RadixAttention
 
@@ -1257,7 +1362,25 @@ $$ a(x)=\min\left(1,\frac{p(x)}{q(x)}\right) $$
 
 $$ r(x)= \frac{\max(0,p(x)-q(x))} {\sum_y\max(0,p(y)-q(y))} $$
 
-이 과정을 따르면 최종 출력 분포는 원래 Target Model의 분포와 일치한다.
+이 과정을 따르면 최종 출력 분포가 Target Model의 분포 $p$와 정확히 같아진다. Draft와 Target이 겹치는 확률 질량을 다음과 같이 두자.
+
+$$ \beta=\sum_x\min(p(x),q(x)) $$
+
+토큰 $x$가 출력되는 경로는 두 가지다. Draft가 $x$를 뽑고 채택되는 경로의 확률은 $q(x)\min\left(1,\frac{p(x)}{q(x)}\right)=\min(p(x),q(x))$다. 이 값을 모든 토큰에 대해 더하면 $\beta$이므로, 후보가 거절될 확률은 $1-\beta$다. 거절된 뒤에는 $r$에서 $x$를 뽑는데, $r$의 분모는
+
+$$ \sum_y\max(0,p(y)-q(y))=\sum_y\bigl(p(y)-\min(p(y),q(y))\bigr)=1-\beta $$
+
+이다. 두 경로를 더하면
+
+$$ P(\text{출력}=x)=\min(p(x),q(x))+(1-\beta)\cdot\frac{\max(0,p(x)-q(x))}{1-\beta}=p(x) $$
+
+이고, 마지막 등호는 $\min(p,q)+\max(0,p-q)=p$에서 나온다.
+
+$\beta$는 후보 하나가 채택될 확률이다. Total Variation 거리 $\mathrm{TV}(p,q)=\frac12\sum_x|p(x)-q(x)|$를 쓰면 $\min(p,q)=\frac{p+q-|p-q|}{2}$이므로 다음이 성립한다.
+
+$$ \beta=1-\mathrm{TV}(p,q) $$
+
+Draft 분포가 Target 분포에 가까울수록 채택률이 높아진다.
 
 예를 들어:
 
@@ -1268,6 +1391,10 @@ $$ r(x)= \frac{\max(0,p(x)-q(x))} {\sum_y\max(0,p(y)-q(y))} $$
 | C     | 0.1            | 0.3           | 0.333 |
 
 Draft가 C를 지나치게 자주 생성하므로 C를 일부 거절하고 A, B의 부족한 확률을 보정한다.
+
+이 예시에서 $\beta=0.5+0.2+0.1=0.8$이므로 후보의 80%가 채택된다. 거절되면 $\max(0,p-q)=(0.1,\,0.1,\,0)$을 정규화한 $r=(0.5,\,0.5,\,0)$에서 다시 뽑는다. A가 출력될 확률을 확인하면 $0.5+0.2\times0.5=0.6$으로 $p(A)$와 같다.
+
+Temperature 0(Greedy Decoding)에서는 $p$가 Target의 argmax 토큰에 확률 1을 두는 분포다. Draft도 Greedy로 후보를 만들면 $q$도 한 토큰에 확률 1을 두므로, 채택 조건은 "Draft 토큰이 Target의 argmax와 같은가"가 된다. 이때 $\beta$는 위치마다 1 또는 0이고, 여러 위치에 걸친 평균은 두 모델의 argmax가 일치하는 비율이다.
 
 이것이 단순히 작은 모델의 예측을 큰 모델로 검사하는 것과 Lossless Speculative Sampling의 차이다.
 
@@ -1306,7 +1433,7 @@ def verify_token(p, q, draft_token):
 
 ### 8.5 예상 Speedup 계산
 
-Draft 후보 개수를 $k$, 각 후보의 조건부 채택 확률을 단순화하여 $\alpha$라고 하자.
+Draft 후보 개수를 $k$라고 하자. 8.3절의 채택 확률 $\beta$는 Context마다 다르지만, 여기서는 모든 위치에서 같은 값 $\alpha$를 갖고 위치별 채택이 서로 독립이라고 단순화한다. $i$번째 후보는 앞의 후보가 모두 채택되어야 검증되므로, $i$번째 후보까지 채택될 확률은 $\alpha^i$다.
 
 한 번의 검증 과정에서 생성되는 기대 토큰 수는:
 
@@ -1318,33 +1445,66 @@ Target의 일반 Decode step 비용을 $T_t$, Draft step 비용을 $T_d$, 후보
 
 $$ Speedup= \frac{E[N]T_t}{kT_d+T_v(k)} $$
 
+#### 검증 비용의 Roofline 해석
+
+이 식이 1보다 커지려면 $T_v(k)$가 $T_t$에 가까워야 한다. 검증 forward는 Batch의 요청마다 $k+1$개 위치(마지막으로 확정된 토큰과 Draft 후보 $k$개)를 한 번에 처리하므로, 토큰 수가 $k+1$배인 만큼 비용도 $k+1$배라고 생각하기 쉽다. 그러나 Decode에서는 그렇지 않다. 2.2절에서 본 것처럼 가중치 기준 Arithmetic Intensity는 한 forward에서 처리하는 토큰 수 $N$과 같고, Batch $B$의 일반 Decode는 $N=B$라서 Ridge Point(A100에서 약 153)보다 작은 경우가 많다. 이때 시간을 정하는 것은 가중치와 KV Cache를 읽는 시간이고, 이 읽기는 $k+1$개 위치가 함께 쓴다. Batch $B$, 요청 하나의 KV Cache 크기 $M_{KV}$로 두 비용을 쓰면 다음과 같다.
+
+$$ T_t\approx\max\left(\frac{Pb+B\,M_{KV}}{BW},\ \frac{2PB}{P_{\text{peak}}}\right) $$
+
+$$ T_v(k)\approx\max\left(\frac{Pb+B\,M_{KV}}{BW},\ \frac{2PB(k+1)}{P_{\text{peak}}}\right) $$
+
+메모리 항이 같으므로, 연산 항이 메모리 항보다 작은 동안은 $T_v(k)\approx T_t$다. KV Cache를 무시하면 이 조건은 $B(k+1)\lesssim AI_{\text{ridge}}\approx153$이다. Decode가 Compute-bound로 바뀌는 Batch Size의 일반식은 Chapter 1의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다.
+
+4.3절과 같은 가정(7B, BF16, A100 80GB)에서 $k=4$일 때 $T_v/T_t$는 다음과 같다. 가운데 열은 KV Cache를 무시한 경우이고, 오른쪽 열은 모든 요청의 Context가 2,048인 경우다.
+
+| Batch $B$ | $B(k+1)$ | $T_v/T_t$ (가중치만) | $T_v/T_t$ (Context 2,048) |
+| --------- | -------- | --------------- | ---------------------- |
+| 1         | 5        | 1.00            | 1.00                   |
+| 16        | 80       | 1.00            | 1.00                   |
+| 32        | 160      | 1.05            | 1.00                   |
+| 64        | 320      | 2.09            | 1.00                   |
+| 128       | 640      | 4.18            | 1.21                   |
+| 245       | 1,225    | 5.00            | 1.41                   |
+
+가중치만 보면 $B(k+1)$이 Ridge Point를 넘는 Batch 32 부근부터 검증 비용이 늘고, Batch 245에서는 일반 Decode도 Compute-bound라서 $k+1=5$배가 된다. $\alpha=0.8$, Draft 비용 $T_d=0.1T_t$로 두면 Speedup은 Batch 1에서 2.40배지만 Batch 128에서는 0.73배로 일반 Decode보다 느리다. Compute-bound 구간에서는 거절될 후보를 검증하는 데 쓴 연산이 그대로 낭비되기 때문이다.
+
+Context가 길면 KV Cache 읽기가 메모리 항을 키우므로, 같은 Batch에서도 검증 비용이 더 늦게 늘어난다. Context 2,048에서 Batch 128의 Speedup은 2.09배다. 긴 Context에서는 큰 Batch에서도 Speculative Decoding이 이득일 수 있다는 MagicDec(2024)의 관찰이 이 효과에서 나온다.
+
 #### Speculative Decoding Simulator
 
 ```{ojs}
 viewof spec_k = Inputs.range([1, 16], {value: 5, step: 1, label: "Draft Length (tokens)"})
 viewof spec_alpha = Inputs.range([0, 99], {value: 80, step: 1, label: "Acceptance Rate (%)"})
 viewof spec_draft = Inputs.range([0, 100], {value: 10, step: 1, label: "Draft step 비용 (Target 대비, %)"})
-viewof spec_verify = Inputs.range([100, 300], {value: 120, step: 5, label: "전체 Verification 비용 (Target 대비, %)"})
+viewof spec_batch = Inputs.range([1, 256], {value: 1, step: 1, label: "현재 Batch Size"})
+viewof spec_ctx = Inputs.range([0, 32768], {value: 2048, step: 256, label: "요청당 Context Length"})
 ```
 
 ```{ojs}
 {
+  const P = 7e9, W = 14e9, BW = 2.039e12, peak = 312e12, kvTok = 131072;
   const a = spec_alpha / 100;
   const en = (1 - a ** (spec_k + 1)) / (1 - a);
-  const speedup = en / (spec_k * spec_draft / 100 + spec_verify / 100);
+  const kvBytes = spec_batch * spec_ctx * kvTok;
+  const mem = (W + kvBytes) / BW;
+  const tT = Math.max(mem, (2 * P * spec_batch) / peak);
+  const tV = Math.max(mem, (2 * P * spec_batch * (spec_k + 1)) / peak);
+  const ratio = tV / tT;
+  const speedup = en / (spec_k * spec_draft / 100 + ratio);
   return html`${simCards([
     ["검증당 기대 출력 토큰", en.toFixed(2)],
+    ["일반 Decode step T_t", `${(tT * 1e3).toFixed(2)} ms`],
+    ["검증 step T_v(k)", `${(tV * 1e3).toFixed(2)} ms`],
+    ["T_v / T_t", ratio.toFixed(2)],
     ["이론적 Speedup", `${speedup.toFixed(2)}×`]
   ])}
-  <p>${speedup >= 1 ? "현재 가정에서는 일반 Decode보다 빠르다." : "현재 가정에서는 일반 Decode보다 느리다."}</p>`;
+  <p>${speedup >= 1 ? "현재 가정에서는 일반 Decode보다 빠르다." : "현재 가정에서는 일반 Decode보다 느리다."}${W + kvBytes > 80e9 ? "<br>가중치와 KV Cache의 합이 80 GB를 넘어 A100 80GB 한 장에 올라가지 않는다." : ""}</p>`;
 }
 ```
 
-현재 가정에서는 일반 Decode보다 빠르다. 채택 확률이 일정하고 독립적이라고 단순화한 모델이며 실제로는 후보 길이에 따라 검증 비용도 변한다.
+7B BF16 모델과 A100 80GB의 이상적 Roofline 모델로 $T_t$와 $T_v(k)$를 계산한다. 채택 확률이 위치마다 같고 독립이라고 단순화했고, Attention 연산과 Draft Model의 메모리는 생략한다. Batch Size를 키우거나 Context Length를 0으로 줄여 보면 검증 비용이 $k+1$배에 가까워지는 구간을 확인할 수 있다.
 
 Speculative Decoding이 항상 빠른 것은 아니다. Draft Model의 비용, Target Model과의 분포 차이, GPU의 기존 Batch Size, KV Cache 사용량에 따라 달라진다.
-
-특히 GPU가 이미 큰 Batch로 Compute-bound 상태라면 Speculative Decoding의 이점이 작아질 수 있다.
 
 ### 8.6 Speculative Decoding의 발전 방향
 
@@ -1357,7 +1517,7 @@ Speculative Decoding이 항상 빠른 것은 아니다. Draft Model의 비용, T
 | Tree speculation       | 여러 후보 경로를 트리 형태로 검증           |
 | Multi-token prediction | 학습 단계부터 미래 토큰 예측 능력 부여        |
 
-이 기술은 Chapter 11의 Knowledge Distillation과도 연결된다. Target Model과 유사한 분포를 가지면서 훨씬 저렴한 Draft Model을 만들 수 있다면 Speculative Decoding의 효율을 높일 수 있기 때문이다.
+이 기술은 Chapter 11의 Knowledge Distillation과도 연결된다. Target Model과 유사한 분포를 가지면서 훨씬 저렴한 Draft Model을 만들 수 있다면 Speculative Decoding의 효율을 높일 수 있기 때문이다. 8.3절의 $\beta=1-\mathrm{TV}(p,q)$에 Pinsker 부등식 $\mathrm{TV}(p,q)\le\sqrt{\mathrm{KL}(p\Vert q)/2}$를 적용하면 $\beta\ge1-\sqrt{\mathrm{KL}(p\Vert q)/2}$이므로, Distillation으로 Target과 Draft 사이의 KL Divergence를 줄이면 채택률의 하한이 올라간다.
 
 ## Part 9. Prefill-Decode Disaggregation
 
@@ -1828,7 +1988,7 @@ class BlockManager:
 
 이 구현만으로도 Paged KV Cache의 기본적인 메모리 관리 원리를 확인할 수 있다.
 
-다만 아직 Prefix Sharing, Reference Counting, Copy-on-Write는 지원하지 않는다.
+다만 아직 Prefix Sharing, Reference Counting, Copy-on-Write는 지원하지 않는다. 6.3절의 Block 수명 규칙을 넣으려면 Block마다 `ref_count`와 `block_hash`를 두고, `free`에서는 Reference Count만 내린 뒤 0이 된 Block을 `free_blocks`의 끝에 넣고, `allocate`에서 `free_blocks`의 앞에서 꺼낸 Block에 Hash가 남아 있으면 Hash Table에서 지우도록 바꾸면 된다. 이 확장은 연습 과제로 남긴다.
 
 ### 13.3 Request State
 
