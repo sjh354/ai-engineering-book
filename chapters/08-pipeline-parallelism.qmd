@@ -1,0 +1,2261 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 8. Pipeline Parallelism
+
+이번 챕터에서는 모델을 레이어 단위로 분할하는 Pipeline Parallelism(PP)과 이를 효율적으로 실행하기 위한 스케줄링 알고리즘을 공부한다.
+
+Chapter 1\~7에서 GPU 자체의 연산 성능, Transformer 내부 구조, GPU 간 통신, Parameter 및 Tensor 분할을 공부했다면, 이번에는 **분산된 연산을 시간적으로 어떻게 배치해야 하는가**에 집중한다.
+
+Pipeline Parallelism을 제대로 이해하려면 세 가지 관점에서 접근해야 한다.
+
+- **공간적 분할:** 어떤 GPU에 어떤 레이어를 배치할 것인가?
+- **시간적 스케줄링:** Forward와 Backward를 어떤 순서로 실행할 것인가?
+- **리소스 관리:** Activation Memory와 통신 비용을 어떻게 최소화할 것인가?
+
+## 1. Pipeline Parallelism의 기본 구조
+
+```{mermaid}
+flowchart TB
+  G0["GPU 0<br/>Block 0–7"]
+  G1["GPU 1<br/>Block 8–15"]
+  G2["GPU 2<br/>Block 16–23"]
+  G3["GPU 3<br/>Block 24–31"]
+  G0 -->|Forward Activation| G1
+  G1 -->|Forward Activation| G2
+  G2 -->|Forward Activation| G3
+  G3 -.->|Backward Gradient| G2
+  G2 -.->|Backward Gradient| G1
+  G1 -.->|Backward Gradient| G0
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 범례 문구(Forward Activation, Backward Gradient)만 남아 있어 바로 아래 본문(32개 Block을 GPU 4개에 8개씩 분할)에 맞춰 Stage 사이를 오가는 Activation과 Gradient 흐름도로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+32개의 Transformer Block을 GPU 4개에 분할하면 각 GPU는 8개의 Block을 담당한다.
+
+| Parallelism | 분할 대상         | 주요 통신                      |
+| ----------- | ------------- | -------------------------- |
+| DP          | 데이터           | All-Reduce                 |
+| FSDP        | Model State   | All-Gather, Reduce-Scatter |
+| TP          | 레이어 내부 Tensor | All-Reduce 등               |
+| PP          | 레이어 집합        | Send, Recv                 |
+| EP          | Expert        | All-to-All                 |
+
+TP에서는 여러 GPU가 하나의 레이어를 동시에 계산한다. 반면 PP에서는 서로 다른 GPU가 서로 다른 레이어를 계산한다.
+
+전체 모델을 함수의 합성으로 표현하면,
+
+$$ f(x)=f_{p-1}\circ\cdots\circ f_1\circ f_0(x) $$
+
+각 Stage의 Forward는
+
+$$ h_{i+1}=f_i(h_i;\theta_i) $$
+
+Backward는 Chain Rule에 의해
+
+$$ g_i= \left(\frac{\partial f_i}{\partial h_i}\right)^T g_{i+1} $$
+
+$$ \nabla_{\theta_i}\mathcal L= \left(\frac{\partial f_i}{\partial\theta_i}\right)^T g_{i+1} $$
+
+가 된다.
+
+Stage 사이에서 전달해야 하는 것은 전체 Parameter가 아니라 Hidden State와 그 Gradient다.
+
+일반적인 Transformer Stage 경계의 Tensor Shape은 다음과 같다.
+
+| Tensor               | Shape              |
+| -------------------- | ------------------ |
+| Forward 입력           | $[B_\mu,S,H]$ |
+| Forward 출력           | $[B_\mu,S,H]$ |
+| Backward 입력 Gradient | $[B_\mu,S,H]$ |
+| Backward 출력 Gradient | $[B_\mu,S,H]$ |
+
+여기서 $B_\mu$는 Microbatch Size, $S$는 Sequence Length, $H$는 Hidden Dimension이다.
+
+## 2. Microbatch와 Pipeline Bubble
+
+### 2.1 단순히 모델만 분할하면 발생하는 문제
+
+GPU 4개에 모델을 분할하고 Batch 하나를 처리한다고 가정하자.
+
+```{=html}
+<style>
+form[class^="oi-"] { --label-width: 150px; }
+</style>
+```
+
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+
+ppPalette = ({
+  "Forward": "#4C78A8",
+  "Backward": "#F58518",
+  "Idle": "#E6E9EE",
+  "Input Backward": "#F58518",
+  "Weight Backward": "#B279A2",
+  "NCCL": "#54A24B",
+  "Compute": "#4C78A8",
+  "Bubble": "#BAB0AC",
+  "Comm.": "#54A24B",
+  "Communication": "#54A24B",
+  "GPipe": "#BAB0AC",
+  "1F1B": "#4C78A8"
+})
+
+ppColor = (kinds) => ({domain: kinds, range: kinds.map((k) => ppPalette[k]), legend: true})
+
+ppSimulate = (p, m, schedule, tf = 1, tb = 1, comm = 0) => {
+  const queues = d3.range(p).map((i) => {
+    if (schedule === "gpipe") {
+      return [...d3.range(m).map((j) => ["F", j]), ...d3.range(m).map((j) => ["B", j])];
+    }
+    const warmup = Math.min(m, p - i - 1);
+    const remaining = m - warmup;
+    const ops = d3.range(warmup).map((j) => ["F", j]);
+    for (let j = 0; j < remaining; j++) {
+      ops.push(["F", warmup + j]);
+      ops.push(["B", j]);
+    }
+    for (let j = remaining; j < m; j++) ops.push(["B", j]);
+    return ops;
+  });
+  const finished = new Map();
+  const available = new Array(p).fill(0);
+  const ops = [];
+  while (queues.some((q) => q.length)) {
+    let best = null;
+    for (let i = 0; i < p; i++) {
+      if (!queues[i].length) continue;
+      const [kind, j] = queues[i][0];
+      const dep = kind === "F"
+        ? (i > 0 ? `${i - 1}:F:${j}` : null)
+        : (i < p - 1 ? `${i + 1}:B:${j}` : `${i}:F:${j}`);
+      if (dep !== null && !finished.has(dep)) continue;
+      const start = Math.max(available[i], dep === null ? 0 : finished.get(dep));
+      if (best === null || start < best.start) best = {start, i};
+    }
+    if (best === null) throw new Error("deadlock");
+    const {start, i} = best;
+    const [kind, j] = queues[i].shift();
+    const end = start + (kind === "F" ? tf : tb);
+    const sends = kind === "F" ? i < p - 1 : i > 0;
+    const done = end + (sends ? comm : 0);
+    finished.set(`${i}:${kind}:${j}`, done);
+    available[i] = done;
+    ops.push({gpu: i, kind, mb: j, start, end});
+    if (sends && comm > 0) ops.push({gpu: i, kind: "NCCL", mb: j, start: end, end: done});
+  }
+  const makespan = d3.max(available);
+  const peaks = d3.range(p).map((i) => {
+    let alive = 0, peak = 0;
+    for (const o of ops.filter((o) => o.gpu === i && o.kind !== "NCCL")) {
+      alive += o.kind === "F" ? 1 : -1;
+      peak = Math.max(peak, alive);
+    }
+    return peak;
+  });
+  return {p, m, ops, makespan, peaks, efficiency: m * (tf + tb) / makespan};
+}
+
+ppTimeline = (r, {kinds = ["Forward", "Backward", "Idle"], xLabel = "시간 (Slot)", labels = true} = {}) => {
+  const names = {F: "Forward", B: "Backward", NCCL: "NCCL"};
+  const gpus = d3.range(r.p).map((i) => `GPU ${i}`);
+  const rows = r.ops.map((o) => ({...o, gpu: `GPU ${o.gpu}`, kind: names[o.kind], label: o.kind === "NCCL" ? "" : `${o.mb + 1}`}));
+  const idle = gpus.map((g) => ({gpu: g, start: 0, end: r.makespan}));
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 50 + 32 * r.p,
+    marginLeft: 50,
+    x: {label: xLabel, domain: [0, r.makespan]},
+    y: {domain: gpus, label: null},
+    color: ppColor(kinds),
+    marks: [
+      Plot.barX(idle, {x1: "start", x2: "end", y: "gpu", fill: ppPalette["Idle"]}),
+      Plot.barX(rows, {x1: "start", x2: "end", y: "gpu", fill: "kind", inset: 1}),
+      labels ? Plot.text(rows.filter((d) => d.label), {x: (d) => (d.start + d.end) / 2, y: "gpu", text: "label", fill: "white", fontWeight: 700}) : null
+    ]
+  });
+}
+```
+
+```{ojs}
+{
+  const r = ppSimulate(4, 1, "gpipe");
+  return html`${ppTimeline(r)}${simCards([
+    ["GPU 활용률", `${(100 * r.efficiency).toFixed(0)}%`],
+    ["Pipeline Bubble", `${(100 * (1 - r.efficiency)).toFixed(0)}%`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 범례(Forward, Backward, Idle)와 결과 숫자(GPU 활용률 25%, Pipeline Bubble 75%)만 남아 있어 아래 의존성 수식($F_0\rightarrow\cdots\rightarrow B_0$)대로 GPU 4개가 Batch 1개를 처리하는 타임라인을 다시 그렸습니다. Forward와 Backward 시간은 같다고 두었으며 원본 그림과 다를 수 있습니다.
+:::
+
+GPU 4개를 사용하고 있지만 동시에 하나의 GPU만 연산하고 있다.
+
+Stage 사이에 데이터 의존성이 존재하기 때문이다.
+
+$$ F_0\rightarrow F_1\rightarrow F_2\rightarrow F_3 \rightarrow B_3\rightarrow B_2\rightarrow B_1\rightarrow B_0 $$
+
+이렇게 GPU가 연산할 수 있는 작업을 기다리면서 놀고 있는 구간을 **Pipeline Bubble**이라고 한다.
+
+### 2.2 Microbatching
+
+Batch를 여러 개의 작은 Batch로 분할하면 어떨까?
+
+### Microbatch 6개의 Forward Pipeline
+
+```{ojs}
+{
+  const full = ppSimulate(4, 6, "gpipe");
+  const ops = full.ops.filter((o) => o.kind === "F");
+  return ppTimeline({p: 4, ops, makespan: d3.max(ops, (o) => o.end)}, {kinds: ["Forward", "Idle"]});
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 통째로 사라져 제목(Microbatch 6개의 Forward Pipeline)과 바로 아래 본문(GPU 0이 Microbatch 2를 계산하는 동안 GPU 1은 Microbatch 1을 계산)에 맞춰 GPU 4개의 Forward 타임라인을 새로 그렸습니다. 칸 안의 숫자는 Microbatch 번호입니다. 원본 그림과 다를 수 있습니다.
+:::
+
+GPU 0이 Microbatch 2를 계산하는 동안 GPU 1은 Microbatch 1을 계산할 수 있다.
+
+Pipeline이 충분히 채워지면 모든 GPU가 동시에 연산한다.
+
+Global Batch Size와 Microbatch의 관계는 다음과 같다.
+
+$$ \boxed{B_{\text{global}}=d\times m\times B_\mu} $$
+
+| 기호           | 의미                       |
+| ------------ | ------------------------ |
+| $d$      | Data Parallel Degree     |
+| $m$      | Microbatch 개수            |
+| $B_\mu$ | Microbatch Size          |
+| $p$      | Pipeline Parallel Degree |
+
+예를 들어 Global Batch Size=128, DP=4, Microbatch Size=2라면,
+
+$$ m=\frac{128}{4\times2}=16 $$
+
+이다.
+
+TP와 PP는 하나의 모델 Replica를 구성하므로 Global Batch Size 계산에 직접 곱하지 않는다.
+
+## 3. Pipeline Bubble의 수학적 원리
+
+각 Stage의 Forward 연산 시간이 $t_f$, Backward 연산 시간이 $t_b$라고 가정하자.
+
+Stage가 $p$개, Microbatch가 $m$개라면 GPipe 방식의 Forward 소요 시간은
+
+$$ T_F=(m+p-1)t_f $$
+
+Backward 소요 시간은
+
+$$ T_B=(m+p-1)t_b $$
+
+전체 Step Time은
+
+$$ T_{\text{step}}=(m+p-1)(t_f+t_b) $$
+
+각 GPU의 실제 연산 시간은
+
+$$ T_{\text{compute}}=m(t_f+t_b) $$
+
+따라서 이상적인 Pipeline Efficiency는
+
+$$ \boxed{\eta=\frac{m}{m+p-1}} $$
+
+Pipeline Bubble 비율은
+
+$$ \boxed{\beta=\frac{p-1}{m+p-1}} $$
+
+이다.
+
+일부 논문에서는 Bubble Overhead를 실제 연산 시간 대비 유휴 시간인 $(p-1)/m$으로 표현하기도 한다. 분모가 다르므로 구분해야 한다.
+
+### Pipeline Efficiency 시뮬레이터
+
+```{ojs}
+viewof eff_p = Inputs.radio([2, 4, 8, 16, 32], {value: 8, label: "Pipeline Parallel Degree"})
+viewof eff_m = Inputs.range([1, 128], {value: 16, step: 1, label: "Microbatch 개수"})
+viewof eff_v = Inputs.radio([1, 2, 4, 8], {value: 1, label: "Virtual Pipeline Degree (뒤에서 설명)"})
+```
+
+```{ojs}
+{
+  const eta = eff_m / (eff_m + (eff_p - 1) / eff_v);
+  return simCards([
+    ["Pipeline Efficiency", `${(100 * eta).toFixed(2)}%`],
+    ["Bubble", `${(100 * (1 - eta)).toFixed(2)}%`]
+  ]);
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 이름, 선택지(PP 2~32, VPP 1~8), Microbatch 기본값 16과 결과 숫자(69.57%, 30.43%)만 남아 있어 위 $\eta$ 식과 6.2절의 Interleaved 식 $\eta=m/(m+(p-1)/v)$로 다시 구현했습니다. 선택된 PP=8과 VPP=1은 결과 숫자를 재현하도록 역산한 값이고, Microbatch 범위(1~128)는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+Stage 균등 분할, 통신 비용 무시, 이상적인 스케줄 기준.
+
+### Microbatch는 많을수록 좋을까?
+
+PP=8일 때 Bubble을 5% 이하로 만들려면,
+
+$$ \frac{7}{m+7}\leq0.05 $$
+
+$$ m\geq133 $$
+
+이어야 한다.
+
+하지만 Global Batch Size가 고정되어 있다면 Microbatch 수를 늘릴수록 Microbatch Size는 작아진다.
+
+$$ B_\mu=\frac{B_{\text{global}}}{dm} $$
+
+Chapter 1\~2에서 배웠듯이 GEMM 크기가 너무 작아지면 Tensor Core 활용률, Arithmetic Intensity, Kernel Launch Overhead 등의 문제가 발생할 수 있다.
+
+따라서 실제 목표는 Bubble 최소화가 아니라,
+
+$$ m^*=\arg\min_m T_{\text{step}}(m) $$
+
+이다.
+
+## 4. GPipe
+
+GPipe는 모든 Microbatch의 Forward를 먼저 실행하고, 이후 모든 Backward를 실행하는 Fill-drain 방식이다.
+
+### 4.1 실행 타임라인
+
+### GPipe — PP=4, Microbatch=4
+
+```{ojs}
+ppTimeline(ppSimulate(4, 4, "gpipe"))
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 타임라인 그림이 통째로 사라져 제목(PP=4, Microbatch=4)과 Fill-drain 방식 설명에 맞춰 14번 절의 Simulator와 같은 규칙으로 새로 그렸습니다. 칸 안의 숫자는 Microbatch 번호입니다. 원본 그림과 다를 수 있습니다.
+:::
+
+시각화를 위해 Forward와 Backward 시간이 동일하다고 가정했다.
+
+GPipe는 구현하기 쉽고 Gradient Accumulation과 자연스럽게 결합된다.
+
+Microbatch별 Loss를 $\mathcal L_j$라고 하면,
+
+$$ \mathcal L=\frac1m\sum_{j=1}^m\mathcal L_j $$
+
+$$ \nabla_\theta\mathcal L= \frac1m\sum_{j=1}^m\nabla_\theta\mathcal L_j $$
+
+모든 Microbatch의 Gradient를 누적한 뒤 Optimizer Step을 수행하면 된다.
+
+단, Microbatch별 유효 Token 수가 다르면 단순 평균이 아닌 전체 유효 Token 수 기준으로 Loss를 정규화해야 한다.
+
+### 4.2 GPipe의 문제: Activation Memory
+
+Forward에서 생성한 Activation은 Backward가 실행될 때까지 저장해야 한다.
+
+GPipe에서는 모든 Forward가 끝날 때까지 Backward가 시작되지 않는다.
+
+### Activation Lifetime
+
+```{ojs}
+{
+  const r = ppSimulate(4, 4, "gpipe");
+  const rows = d3.range(4).flatMap((i) => d3.range(4).map((j) => {
+    const f = r.ops.find((o) => o.gpu === i && o.kind === "F" && o.mb === j);
+    const b = r.ops.find((o) => o.gpu === i && o.kind === "B" && o.mb === j);
+    return {gpu: `GPU ${i}`, mb: `Microbatch ${j + 1}`, created: f.start, freed: b.end};
+  }));
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 400,
+    marginLeft: 90,
+    marginRight: 60,
+    x: {label: "시간 (Slot)", domain: [0, r.makespan], grid: true},
+    y: {label: null},
+    fy: {label: null},
+    marks: [
+      Plot.ruleY(rows, {fy: "gpu", y: "mb", x1: "created", x2: "freed", stroke: "#9aa5b1", strokeWidth: 2}),
+      Plot.dot(rows, {fy: "gpu", y: "mb", x: "created", fill: ppPalette["Forward"], r: 5}),
+      Plot.dot(rows, {fy: "gpu", y: "mb", x: "freed", fill: ppPalette["Backward"], r: 5})
+    ]
+  });
+}
+```
+
+파란 점: Forward에서 생성 / 주황 점: Backward에서 해제
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 제목과 범례 문구만 남아 있어 위 GPipe(PP=4, Microbatch=4) 타임라인에서 각 Microbatch의 Activation이 Forward 시작 시점에 생성되고 Backward 종료 시점에 해제된다고 보고 GPU별 보관 구간을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+Microbatch 하나에 필요한 Activation Memory가 $A_i$라면,
+
+$$ \boxed{M_{\text{GPipe},i}\approx mA_i} $$
+
+이다.
+
+Microbatch 수에 따라 Activation Memory가 증가하는 문제가 있다. Microbatch Size가 고정된 경우 특히 심각하다.
+
+## 5. 1F1B — One Forward One Backward
+
+1F1B는 Pipeline을 채운 후 Forward와 Backward를 번갈아 실행하는 스케줄이다.
+
+핵심은 Backward를 가능한 일찍 실행해서 Activation을 해제하는 것이다.
+
+### 5.1 GPipe와 1F1B 비교
+
+```{ojs}
+viewof cmp_schedule = Inputs.radio(["GPipe", "1F1B"], {value: "1F1B", label: "Schedule"})
+```
+
+```{ojs}
+{
+  const r = ppSimulate(4, 4, cmp_schedule === "GPipe" ? "gpipe" : "1f1b");
+  return html`${ppTimeline(r)}
+    <p style="margin: 0.6rem 0 0;">GPU별 최대 동시 저장 Microbatch 수</p>
+    ${simCards(r.peaks.map((n, i) => [`GPU ${i}`, `${n}`]))}
+    ${simCards([
+      ["총 실행 슬롯", `${r.makespan}`],
+      ["Pipeline Efficiency", `${(100 * r.efficiency).toFixed(2)}%`]
+    ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 GPipe와 1F1B 선택 버튼, 범례, 결과 숫자(GPU별 최대 동시 저장 4·3·2·1, 총 실행 슬롯 14, Pipeline Efficiency 57.14%)만 남아 있어 14번 절의 Simulator와 같은 규칙으로 다시 구현했습니다. 원문에 남은 숫자가 1F1B의 결과이므로 1F1B를 기본 선택으로 두었고, PP=4, Microbatch=4, Forward와 Backward 시간이 같다는 조건은 결과 숫자를 재현하도록 역산한 값이라 원본과 다를 수 있습니다.
+:::
+
+여기서 굉장히 중요한 사실이 있다.
+
+**일반적인 1F1B는 GPipe의 이상적인 Bubble 비율 자체를 개선하지 않는다. Activation Memory를 개선한다.**
+
+### 5.2 Warmup, Steady State, Cooldown
+
+Stage Index가 $i$일 때 Warmup Forward 개수는
+
+$$ w_i=\min(m,p-i-1) $$
+
+이다.
+
+그 이후에는 Forward 하나와 Backward 하나를 반복하고, 마지막에 남은 Backward를 처리한다.
+
+Stage별 최대 Outstanding Microbatch 수는
+
+$$ n_i=\min(m,p-i) $$
+
+따라서
+
+$$ \boxed{ M_{\text{1F1B},i}\approx \min(m,p-i)A_i } $$
+
+이다.
+
+### 5.3 Activation Memory 시뮬레이터
+
+```{ojs}
+viewof mem_p = Inputs.radio([2, 4, 8, 16], {value: 8, label: "Pipeline Stage 수"})
+viewof mem_m = Inputs.range([1, 64], {value: 32, step: 1, label: "Microbatch 개수"})
+viewof mem_a = Inputs.range([0.05, 2], {value: 0.5, step: 0.05, label: "Microbatch당 Stage Activation (GiB)"})
+```
+
+```{ojs}
+{
+  const rows = d3.range(mem_p).flatMap((i) => [
+    {gpu: `GPU ${i}`, schedule: "GPipe", mem: mem_m * mem_a},
+    {gpu: `GPU ${i}`, schedule: "1F1B", mem: Math.min(mem_m, mem_p - i) * mem_a}
+  ]);
+  const chart = Plot.plot({
+    width: Math.min(width, 760),
+    height: 40 + 34 * mem_p,
+    marginLeft: 60,
+    marginRight: 80,
+    x: {label: "Activation Memory (GiB)", grid: true},
+    y: {label: null, axis: null},
+    fy: {label: null, axis: "left"},
+    color: ppColor(["GPipe", "1F1B"]),
+    marks: [
+      Plot.barX(rows, {fy: "gpu", y: "schedule", x: "mem", fill: "schedule"}),
+      Plot.text(rows.filter((d) => d.schedule === "1F1B"), {fy: "gpu", y: "schedule", x: "mem", text: (d) => `${d.mem.toFixed(2)} GiB`, textAnchor: "start", dx: 4})
+    ]
+  });
+  return html`${chart}${simCards([
+    ["GPipe Peak Activation", `${(mem_m * mem_a).toFixed(2)} GiB`],
+    ["1F1B Peak Activation", `${(Math.min(mem_m, mem_p) * mem_a).toFixed(2)} GiB`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 기본값(Stage 8개, Microbatch 32개, 0.50 GiB), GPU별 1F1B 값(4.00~0.50 GiB)과 결과 숫자(16.00 GiB, 4.00 GiB)만 남아 있어 4.2절의 $M_{\text{GPipe},i}\approx mA_i$와 5.2절의 $M_{\text{1F1B},i}\approx\min(m,p-i)A_i$로 다시 구현했습니다. 선택된 Stage 수 8은 GPU 목록(GPU 0~7)에서 역산했고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+Activation만 계산하며 Parameter, Optimizer State, 통신 버퍼는 제외한다.
+
+GPipe의 Activation Memory 복잡도는 $O(mA)$인 반면, 1F1B는 $O(\min(m,p)A)$다.
+
+Microbatch 수가 Pipeline Stage 수보다 충분히 크다면 1F1B의 메모리 절약 효과가 매우 커진다.
+
+### 5.4 Weight Staleness
+
+1F1B를 사용한다고 해서 Backward 하나가 끝날 때마다 Optimizer Step을 실행하는 것은 아니다.
+
+현대적인 동기식 1F1B는 모든 Microbatch의 Gradient가 누적된 이후 Parameter를 업데이트한다.
+
+초기 PipeDream의 비동기식 Pipeline에서는 서로 다른 Microbatch가 서로 다른 Weight Version을 사용할 수 있었으며, 이를 해결하기 위한 Weight Stashing 등의 기법이 필요했다.
+
+## 6. Interleaved Pipeline Parallelism
+
+1F1B는 Activation Memory 문제를 해결하지만 Bubble은 여전히 존재한다.
+
+이를 줄이는 방법 중 하나가 Interleaved Pipeline이다.
+
+### 6.1 Virtual Pipeline Stage
+
+32개의 Transformer Block과 GPU 4개를 가정하자.
+
+**일반 Pipeline — PP=4, VPP=1**
+
+```{ojs}
+//| output: false
+ppBlockMap = (v) => {
+  const p = 4, layers = 32, size = layers / (p * v);
+  const chunks = d3.range(p * v).map((k) => ({stage: k, gpu: `GPU ${k % p}`, start: k * size, end: (k + 1) * size}));
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 110,
+    marginLeft: 20,
+    marginRight: 20,
+    x: {label: "Transformer Block 번호", domain: [0, layers], ticks: d3.range(0, layers + 1, 4)},
+    y: {axis: null},
+    color: {domain: d3.range(p).map((i) => `GPU ${i}`), range: ["#4C78A8", "#F58518", "#54A24B", "#B279A2"], legend: true},
+    marks: [
+      Plot.rectX(chunks, {x1: "start", x2: "end", y1: 0, y2: 1, fill: "gpu", stroke: "white", strokeWidth: 2}),
+      Plot.text(chunks, {x: (d) => (d.start + d.end) / 2, y: 0.5, text: (d) => `Stage ${d.stage}`, fill: "white", fontWeight: 700})
+    ]
+  });
+}
+```
+
+```{ojs}
+ppBlockMap(1)
+```
+
+**Interleaved Pipeline — PP=4, VPP=2**
+
+```{ojs}
+ppBlockMap(2)
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 두 그림의 제목만 남아 있어 본문(32개 Block, GPU 4개, 논리적 Stage 8개, 6.3절의 Round-robin 배치)에 맞춰 GPU별 Block 배치도를 새로 그렸습니다. Block 번호 구간은 균등 분할을 가정해 계산한 값이며 원본 그림과 다를 수 있습니다.
+:::
+
+물리적인 GPU는 4개지만 논리적인 Stage는 8개다.
+
+GPU 하나가 여러 개의 Model Chunk를 담당한다.
+
+Virtual Pipeline Degree를 $v$라고 하면,
+
+$$ p_{\text{logical}}=pv $$
+
+$$ L_{\text{chunk}}=\frac{L}{pv} $$
+
+GPU당 Parameter 수는 변하지 않는다.
+
+### 6.2 Bubble 감소 원리
+
+Stage를 더 작은 Chunk로 나누면 각 Chunk의 연산 시간은 이상적으로 기존의 $1/v$가 된다.
+
+적절한 Interleaved Schedule에서는 Bubble 시간도 다음과 같이 감소한다.
+
+$$ T_{\text{bubble}} \approx\frac{p-1}{v}(t_f+t_b) $$
+
+따라서
+
+$$ \boxed{ \eta_{\text{interleaved}} =\frac{m}{m+(p-1)/v} } $$
+
+### PP=8, Microbatch=16에서의 효율
+
+```{ojs}
+{
+  const rows = [1, 2, 4, 8].map((v) => ({vpp: `VPP=${v}`, eta: 16 / (16 + 7 / v)}));
+  return Plot.plot({
+    width: Math.min(width, 640),
+    height: 260,
+    marginTop: 24,
+    x: {label: null, domain: rows.map((d) => d.vpp)},
+    y: {label: "Pipeline Efficiency (%)", domain: [0, 100], grid: true},
+    marks: [
+      Plot.barY(rows, {x: "vpp", y: (d) => 100 * d.eta, fill: ppPalette["Forward"]}),
+      Plot.text(rows, {x: "vpp", y: (d) => 100 * d.eta, text: (d) => `${(100 * d.eta).toFixed(1)}%`, dy: -8}),
+      Plot.ruleY([0])
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 남은 VPP별 효율 숫자(69.6%, 82.1%, 90.1%, 94.8%)를 위 $\eta_{\text{interleaved}}$ 식($p=8$, $m=16$)으로 다시 계산해 막대 차트로 그렸습니다. 차트 모양은 새로 만든 것이라 원본과 다를 수 있습니다.
+:::
+
+균등한 Stage와 이상적인 Interleaved Schedule을 가정한다.
+
+### 6.3 Interleaving의 단점
+
+일반적인 PP에서는 Microbatch가 $p-1$개의 경계를 통과한다.
+
+Round-robin Interleaved PP에서는 $pv-1$개의 경계를 통과한다.
+
+$$ \boxed{ \frac{V_{\text{interleaved}}}{V_{\text{normal}}} =\frac{pv-1}{p-1} } $$
+
+PP=4일 때,
+
+| VPP | 논리적 Stage | 경계 수 | 통신량 배율 |
+| --- | --------- | ---- | ------ |
+| 1   | 4         | 3    | 1.00배  |
+| 2   | 8         | 7    | 2.33배  |
+| 4   | 16        | 15   | 5.00배  |
+| 8   | 32        | 31   | 10.33배 |
+
+Interleaving은 결국 **추가적인 통신 비용을 지불하고 Bubble을 줄이는 기술**이다.
+
+GPU 간 통신이 느리다면 오히려 전체 학습 속도가 감소할 수 있다.
+
+## 7. Zero Bubble Pipeline Parallelism
+
+이번 챕터에서 가장 중요한 심화 개념이다.
+
+기존 Pipeline Schedule은 Forward와 Backward를 각각 하나의 연산 단위로 취급했다.
+
+그런데 Backward를 반드시 하나의 연산으로 취급해야 할까?
+
+### 7.1 Linear Layer의 Backward 다시 보기
+
+$$ Y=XW $$
+
+Tensor Shape은 다음과 같다.
+
+$$ X\in\mathbb R^{N\times H} $$
+
+$$ W\in\mathbb R^{H\times K} $$
+
+$$ Y\in\mathbb R^{N\times K} $$
+
+여기서 $N=B_\mu S$다.
+
+Output Gradient를 $G_Y$라고 하면,
+
+$$ \boxed{G_X=G_YW^T} $$
+
+$$ \boxed{G_W=X^TG_Y} $$
+
+이다.
+
+각각의 FLOPs를 계산하면,
+
+| 연산              | GEMM         | FLOPs      |
+| --------------- | ------------ | ---------- |
+| Forward         | $XW$     | $2NHK$ |
+| Input Backward  | $G_YW^T$ | $2NHK$ |
+| Weight Backward | $X^TG_Y$ | $2NHK$ |
+
+Linear Layer의 Backward가 Forward보다 약 두 배의 연산량을 갖는 이유이기도 하다.
+
+### 7.2 Critical Path를 줄이는 방법
+
+이전 Stage가 Backward를 수행하기 위해 필요한 것은 Input Gradient인 $G_X$다.
+
+Weight Gradient인 $G_W$는 이전 Stage의 Backward 실행과 직접적인 의존성이 없다.
+
+그렇다면 $G_X$를 먼저 계산해 전송하고, $G_W$는 나중에 GPU가 놀고 있을 때 계산할 수 있다.
+
+```{ojs}
+{
+  const combined = "Input과 Weight Backward를 함께 실행";
+  const split = "Input Backward를 먼저 실행하고 전송";
+  const rows = [3, 2, 1, 0].flatMap((s) => {
+    const k = 3 - s;
+    return [
+      {case: combined, stage: `Stage ${s}`, kind: "Input Backward", start: 2 * k, end: 2 * k + 1},
+      {case: combined, stage: `Stage ${s}`, kind: "Weight Backward", start: 2 * k + 1, end: 2 * k + 2},
+      {case: split, stage: `Stage ${s}`, kind: "Input Backward", start: k, end: k + 1},
+      {case: split, stage: `Stage ${s}`, kind: "Weight Backward", start: k + 1, end: k + 2}
+    ];
+  });
+  const chart = (name, legend) => {
+    const data = rows.filter((d) => d.case === name);
+    return Plot.plot({
+      width: Math.min(width, 760),
+      height: 170,
+      marginLeft: 60,
+      x: {label: "시간 (Slot)", domain: [0, 8], grid: true},
+      y: {label: null, domain: ["Stage 0", "Stage 1", "Stage 2", "Stage 3"]},
+      color: {...ppColor(["Input Backward", "Weight Backward"]), legend},
+      marks: [
+        Plot.barX(data, {x1: "start", x2: "end", y: "stage", fill: "kind", inset: 1}),
+        Plot.text(data, {x: (d) => (d.start + d.end) / 2, y: "stage", text: (d) => d.kind === "Input Backward" ? "I" : "W", fill: "white", fontWeight: 700})
+      ]
+    });
+  };
+  return html`<p style="margin: 0.4rem 0 0;">${combined}</p>${chart(combined, true)}
+    <p style="margin: 0.8rem 0 0;">${split}</p>${chart(split, false)}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 범례(Input Backward, Weight Backward)와 아래 설명 문구만 남아 있어 본문(이전 Stage에 필요한 것은 $G_X$뿐이고 $G_W$는 나중에 계산)에 맞춰 Microbatch 1개의 Backward가 Stage 3에서 Stage 0까지 전달되는 부분 타임라인을 새로 그렸습니다. Input Backward와 Weight Backward 시간은 같다고 두었으며 원본 그림과 다를 수 있습니다.
+:::
+
+전체 스케줄이 아닌 Backward 의존성 단축을 설명하기 위한 부분 타임라인.
+
+이것이 Zero Bubble Pipeline Parallelism의 핵심 아이디어다.
+
+FLOPs를 줄인 것이 아니다. 동일한 FLOPs를 더 효율적인 순서로 재배치한 것이다.
+
+### 7.3 스케줄링을 최적화 문제로 표현하기
+
+각 연산을 다음과 같이 정의하자.
+
+$$ F_{i,j},\quad I_{i,j},\quad W_{i,j} $$
+
+$i$는 Stage, $j$는 Microbatch다.
+
+Forward 의존성:
+
+$$ F_{i,j}\rightarrow F_{i+1,j} $$
+
+Input Backward 의존성:
+
+$$ I_{i+1,j}\rightarrow I_{i,j} $$
+
+Weight Backward는 필요한 Activation과 Output Gradient가 준비되면 실행할 수 있다.
+
+각 연산의 시작 시간을 $s_o$, 실행 시간을 $t_o$라고 하면 모든 의존성 $u\rightarrow v$에 대해,
+
+$$ s_v\geq s_u+t_u $$
+
+가 성립해야 한다.
+
+스케줄러의 목적은
+
+$$ \min \max_o(s_o+t_o) $$
+
+이다.
+
+단, 동일 GPU에서의 연산 충돌, 메모리 제한, 통신 의존성, Optimizer Step 이전 Gradient 완료 등의 제약도 만족해야 한다.
+
+### 7.4 ZB1P, ZB2P, ZB-V
+
+| 방식   | 핵심 특징                                 |
+| ---- | ------------------------------------- |
+| ZB1P | Activation Memory 증가를 제한하면서 Bubble 감소 |
+| ZB2P | 더 많은 Activation을 보관하면서 Bubble을 추가로 감소 |
+| ZB-V | GPU마다 두 개의 Stage를 V자 형태로 배치           |
+
+### ZB-V의 V자형 Stage 배치
+
+```{ojs}
+{
+  const rows = d3.range(8).map((s) => ({stage: s, gpu: `GPU ${s < 4 ? s : 7 - s}`}));
+  return Plot.plot({
+    width: Math.min(width, 640),
+    height: 230,
+    marginLeft: 60,
+    marginTop: 30,
+    x: {label: "Stage 실행 순서", domain: [-0.5, 7.5], ticks: d3.range(8)},
+    y: {label: null, domain: ["GPU 0", "GPU 1", "GPU 2", "GPU 3"], grid: true},
+    marks: [
+      Plot.line(rows, {x: "stage", y: "gpu", stroke: "#9aa5b1", strokeWidth: 2}),
+      Plot.dot(rows, {x: "stage", y: "gpu", r: 14, fill: (d) => d.stage < 4 ? ppPalette["Forward"] : ppPalette["Backward"]}),
+      Plot.text(rows, {x: "stage", y: "gpu", text: (d) => `${d.stage}`, fill: "white", fontWeight: 700})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 아래 설명 문구만 남아 있어 그 내용(Stage 0→7, Stage 3과 4가 같은 GPU)과 ZB-V 논문의 V자 배치(GPU $i$가 Stage $i$와 Stage $2p-1-i$를 담당)에 맞춰 GPU 4개의 배치도를 새로 그렸습니다. 원 안의 숫자는 Stage 번호이고, 앞쪽 Stage 0~3과 뒤쪽 Stage 4~7을 다른 색으로 표시했습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+Stage 0→1→2→3→4→5→6→7. Stage 3과 4는 같은 GPU에 위치한다.
+
+ZB-V가 이상적으로 Bubble을 제거하려면 Forward, Input Backward, Weight Backward 시간이 동일한 조건 등이 필요하다.
+
+실제 Transformer에서는 Attention Backward, TP Collective, Activation Recomputation 등의 영향으로 시간이 서로 다르다.
+
+또한 Weight Backward를 지연시키면 필요한 Activation을 더 오래 보관해야 한다.
+
+PyTorch의 `ScheduleInterleavedZeroBubble`과 `ScheduleZBVZeroBubble`은 이러한 계열의 스케줄을 구현한다.
+
+## 8. Activation Memory의 정량적 분석
+
+### 8.1 Model State Memory
+
+전체 Parameter 수가 $P$이고 BF16 Mixed Precision Adam 학습을 한다고 가정하자.
+
+| 항목                 | Bytes/Parameter |
+| ------------------ | --------------- |
+| BF16 Weight        | 2               |
+| BF16 Gradient      | 2               |
+| FP32 Master Weight | 4               |
+| Adam First Moment  | 4               |
+| Adam Second Moment | 4               |
+| 합계                 | 16              |
+
+균등하게 PP를 적용하면,
+
+$$ M_{\text{states}}=\frac{16P}{p} $$
+
+TP까지 적용하면,
+
+$$ M_{\text{states}}=\frac{16P}{pt} $$
+
+FSDP Full Sharding까지 적용하면,
+
+$$ \boxed{ M_{\text{persistent}}\approx\frac{16P}{dpt} } $$
+
+이다.
+
+이는 특정 Mixed Precision 구성에 대한 근사식이다. 실제 Optimizer 및 Gradient Dtype에 따라 달라진다.
+
+### 8.2 Transformer Activation
+
+Transformer Block에서 저장할 수 있는 Tensor는 다음과 같다.
+
+| Tensor                  | 대표 Shape                     |
+| ----------------------- | ---------------------------- |
+| Residual                | $[B_\mu,S,H]$           |
+| Q                       | $[B_\mu,h_q,S,d_h]$     |
+| K, V                    | $[B_\mu,h_{kv},S,d_h]$ |
+| Attention Score         | $[B_\mu,h_q,S,S]$       |
+| SwiGLU Gate             | $[B_\mu,S,I]$           |
+| SwiGLU Up               | $[B_\mu,S,I]$           |
+| Normalization 관련 Tensor | 구현에 따라 다름                    |
+
+FlashAttention을 사용하면 $S^2$ 크기의 Attention Score 전체를 HBM에 저장할 필요가 없어진다.
+
+따라서 현대적인 Transformer의 Activation Memory를 단순화하면,
+
+$$ A_i\approx cB_\mu SHbL_i $$
+
+로 표현할 수 있다.
+
+- $c$: 저장되는 Activation의 유효 크기 계수
+- $b$: Dtype당 Bytes
+- $L_i$: 해당 Stage의 레이어 수
+
+GPipe와 1F1B에 각각 적용하면,
+
+$$ M_{\text{GPipe},i}\approx mcB_\mu SHbL_i $$
+
+$$ M_{\text{1F1B},i} \approx\min(m,p-i)cB_\mu SHbL_i $$
+
+이다.
+
+### 8.3 Activation Checkpointing
+
+```{ojs}
+{
+  const saved = "저장된 Activation", recomp = "Backward 시 재계산";
+  const rows = d3.range(9).map((k) => ({
+    name: k === 0 ? "Stage\n입력" : `Layer ${k}\n출력`,
+    kind: k % 4 === 0 ? saved : recomp
+  }));
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 120,
+    marginLeft: 10,
+    marginRight: 10,
+    x: {axis: null, domain: rows.map((d) => d.name), padding: 0.12},
+    y: {axis: null},
+    color: {domain: [saved, recomp], range: ["#4C78A8", "#E3EAF3"], legend: true},
+    marks: [
+      Plot.cell(rows.filter((d) => d.kind === saved), {x: "name", fill: "kind", stroke: "#4C78A8", rx: 4}),
+      Plot.cell(rows.filter((d) => d.kind === recomp), {x: "name", fill: "kind", stroke: "#4C78A8", strokeDasharray: "4,3", rx: 4}),
+      Plot.text(rows.filter((d) => d.kind === saved), {x: "name", text: "name", fill: "white", fontWeight: 600, lineHeight: 1.2}),
+      Plot.text(rows.filter((d) => d.kind === recomp), {x: "name", text: "name", fill: "#1f2933", fontWeight: 600, lineHeight: 1.2})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 범례 문구(저장된 Activation, Backward 시 재계산)만 남아 있어 아래 본문 설명에 맞춰 Stage 하나(Layer 8개)에서 Layer 4개마다 Checkpoint만 저장하고 나머지는 Backward에서 재계산하는 모식도를 새로 그렸습니다. Checkpoint 간격은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+Activation Checkpointing은 중간 Activation을 저장하지 않고 Backward에서 Forward를 재실행하는 방식이다.
+
+Dense Transformer의 학습 FLOPs를
+
+$$ F_{\text{train}}\approx6PN $$
+
+으로 근사하면 전체 Forward 재계산 비용은
+
+$$ F_{\text{recompute}}\approx2PN $$
+
+이다.
+
+전체 Block을 재계산한다면 약 33%의 추가 FLOPs가 발생할 수 있다.
+
+PP에서는 초기 Stage의 Activation Memory가 더 크므로 Stage마다 다른 Checkpointing 정책을 적용하는 것도 가능하다.
+
+## 9. Point-to-Point Communication
+
+Chapter 5\~7에서 배운 Collective Communication과 달리 PP는 기본적으로 P2P 통신을 사용한다.
+
+### 9.1 통신량 계산
+
+Forward Activation의 Shape이 $[B_\mu,S,H]$라면,
+
+$$ Q=B_\mu SHb $$
+
+BF16 기준으로,
+
+$$ B_\mu=2,\quad S=4096,\quad H=4096 $$
+
+일 때,
+
+$$ Q=2\times4096\times4096\times2 $$
+
+$$ Q=64\text{ MiB} $$
+
+Forward에서 64 MiB, Backward에서 64 MiB가 전송된다.
+
+Microbatch $m$개에 대한 전체 Pipeline 통신량은
+
+$$ \boxed{ V_{\text{PP}}=2m(p-1)B_\mu SHb } $$
+
+이다.
+
+### 9.2 Alpha-Beta 통신 비용 모델
+
+$$ T_{\text{comm}}=\alpha+\frac{Q}{BW} $$
+
+Chapter 5에서 배운 Latency와 Bandwidth 모델을 그대로 적용할 수 있다.
+
+### PP 통신 비용 계산기
+
+```{ojs}
+viewof comm_b = Inputs.range([1, 16], {value: 2, step: 1, label: "Microbatch Size"})
+viewof comm_s = Inputs.range([512, 32768], {value: 4096, step: 512, label: "Sequence Length"})
+viewof comm_h = Inputs.range([1024, 16384], {value: 4096, step: 256, label: "Hidden Dimension"})
+viewof comm_p = Inputs.range([2, 16], {value: 4, step: 1, label: "PP Degree"})
+viewof comm_v = Inputs.radio([1, 2, 4, 8], {value: 1, label: "Virtual Pipeline Degree"})
+viewof comm_m = Inputs.range([1, 64], {value: 16, step: 1, label: "Microbatch 개수"})
+viewof comm_bw = Inputs.radio(
+  new Map([
+    ["3 GB/s — 저속 연결", 3],
+    ["25 GB/s — PCIe급", 25],
+    ["50 GB/s — 고속 네트워크급", 50],
+    ["200 GB/s — 고속 GPU Interconnect급", 200]
+  ]),
+  {value: 25, label: "Effective Bandwidth (가정값)"}
+)
+```
+
+```{ojs}
+{
+  const q = comm_b * comm_s * comm_h * 2;
+  const boundaries = comm_p * comm_v - 1;
+  const total = 2 * comm_m * boundaries * q;
+  return simCards([
+    ["1회 전송량", `${(q / 2 ** 20).toFixed(1)} MiB`],
+    ["1회 전송 시간", `${(1000 * q / (comm_bw * 1e9)).toFixed(3)} ms`],
+    ["논리적 경계 수", `${boundaries}`],
+    ["전체 전송량", `${(total / 2 ** 30).toFixed(2)} GiB`]
+  ]);
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 기본값(Microbatch Size 2, Sequence 4096, Hidden 4096, PP 4, Microbatch 16), 선택지와 결과 숫자(64.0 MiB, 2.684 ms, 3, 6.00 GiB)만 남아 있어 9.1절의 $Q=B_\mu SHb$($b=2$), $T=Q/BW$, 6.3절의 경계 수 $pv-1$과 $V=2m(pv-1)Q$로 다시 구현했습니다. 선택된 VPP=1과 25 GB/s(1 GB = $10^9$ Bytes)는 결과 숫자를 재현하도록 역산한 값이고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+BF16, Round-robin 배치, 전체 Hidden State 전송 기준. Latency와 통신 중첩은 제외했다.
+
+### 9.3 PP는 왜 노드 사이에 배치하기 좋은가?
+
+일반적인 Megatron TP는 Transformer Block마다 여러 번의 Collective를 수행한다.
+
+반면 PP는 여러 Transformer Block을 연속적으로 계산한 뒤 Stage 경계에서만 통신한다.
+
+즉, TP는 통신 빈도가 높고 PP는 상대적으로 낮다.
+
+이 때문에 대규모 GPU Cluster에서는 TP를 NVLink/NVSwitch가 연결된 노드 내부에 배치하고 PP를 노드 사이에 배치하는 전략이 자주 사용된다.
+
+## 10. Communication-Computation Overlap
+
+비동기 P2P 통신을 사용하면 GPU 연산과 통신을 중첩할 수 있다.
+
+```{ojs}
+viewof ovl_mode = Inputs.radio(["Serial", "Overlapped"], {value: "Overlapped", label: "실행 방식"})
+viewof ovl_c = Inputs.range([1, 30], {value: 10, step: 1, label: "Compute Time (ms)"})
+viewof ovl_k = Inputs.range([0, 30], {value: 4, step: 1, label: "Communication Time (ms)"})
+```
+
+```{ojs}
+{
+  const n = 4;
+  const rows = [];
+  let computeEnd = 0, commEnd = 0;
+  for (let j = 0; j < n; j++) {
+    const cs = ovl_mode === "Serial" ? commEnd : computeEnd;
+    computeEnd = cs + ovl_c;
+    const ks = Math.max(computeEnd, commEnd);
+    commEnd = ks + ovl_k;
+    rows.push({lane: "Compute", kind: "Compute", start: cs, end: computeEnd, label: `${j + 1}`});
+    if (ovl_k > 0) rows.push({lane: "Communication", kind: "Communication", start: ks, end: commEnd, label: `${j + 1}`});
+  }
+  const total = Math.max(computeEnd, commEnd);
+  const serial = n * (ovl_c + ovl_k);
+  const chart = Plot.plot({
+    width: Math.min(width, 760),
+    height: 130,
+    marginLeft: 110,
+    x: {label: "시간 (ms)", domain: [0, serial], grid: true},
+    y: {label: null, domain: ["Compute", "Communication"]},
+    color: ppColor(["Compute", "Communication"]),
+    marks: [
+      Plot.barX(rows, {x1: "start", x2: "end", y: "lane", fill: "kind", inset: 1}),
+      Plot.text(rows, {x: (d) => (d.start + d.end) / 2, y: "lane", text: "label", fill: "white", fontWeight: 700})
+    ]
+  });
+  return html`${chart}${simCards([
+    ["전체 실행 시간", `${total} ms`],
+    ["Serial 대비 Speedup", `${(serial / total).toFixed(2)}×`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Serial·Overlapped 선택 버튼, 기본값(Compute 10 ms, Communication 4 ms)과 결과 숫자(44 ms, 1.27×)만 남아 있어 아래 설명대로 Compute와 통신이 독립적으로 실행되는 2단계 Pipeline 모델로 다시 구현했습니다. 원문에 남지 않은 작업 개수 4개와 기본 선택 Overlapped는 결과 숫자(Serial 56 ms, Overlapped 44 ms)를 재현하도록 역산한 값이라 원본과 다를 수 있습니다.
+:::
+
+Compute와 통신이 독립적으로 실행 가능한 이상적인 2단계 Pipeline 모델이다.
+
+통신과 연산이 순차적으로 실행되면,
+
+$$ T=T_{\text{compute}}+T_{\text{comm}} $$
+
+완전히 중첩되는 정상상태에서는,
+
+$$ T\approx\max(T_{\text{compute}},T_{\text{comm}}) $$
+
+까지 감소할 수 있다.
+
+하지만 NCCL Kernel도 GPU 리소스와 메모리 대역폭을 사용하므로 실제 중첩 효과는 이보다 작을 수 있다.
+
+## 11. TP + PP + FSDP: 3D Parallelism
+
+이제 Chapter 6\~8에서 배운 Parallelism을 결합해 보자.
+
+$$ \boxed{N_{\text{GPU}}=dpt} $$
+
+GPU 16개에서 TP=4, PP=2, FSDP=2를 적용한다고 가정하자.
+
+같은 Stage 내부에서 TP를 수행하고, 같은 모델 조각을 가진 Replica 사이에서 FSDP를 수행한다.
+
+### 11.1 Rank Mapping
+
+Global Rank를 다음과 같이 정의할 수 있다.
+
+$$ r=(d_i p+p_i)t+t_i $$
+
+GPU 0을 기준으로 Process Group은 다음과 같다.
+
+| Group      | 구성 Rank    |
+| ---------- | ---------- |
+| TP Group   | 0, 1, 2, 3 |
+| PP Group   | 0, 4       |
+| FSDP Group | 0, 8       |
+
+각 GPU는 동시에 세 가지 Process Group에 속한다.
+
+### 11.2 TP와 PP 사이의 Tensor Layout
+
+TP=4일 때 Row Parallel Linear의 All-Reduce 이후 Hidden State는 각 GPU에 복제되어 있을 수 있다.
+
+$$ [B_\mu,S,H] $$
+
+이를 다음 Pipeline Stage로 그대로 전송하면 동일한 Activation이 네 번 전송될 수 있다.
+
+Sequence Parallelism을 사용해 Stage 경계의 Tensor를 분할된 상태로 유지한다면,
+
+$$ [B_\mu,S/4,H] $$
+
+만 전송하면 된다.
+
+**Replicated Activation**
+
+```{mermaid}
+flowchart LR
+  subgraph A["Stage i (TP=4)"]
+    direction TB
+    a0["TP Rank 0<br/>[B_μ, S, H]"]
+    a1["TP Rank 1<br/>[B_μ, S, H]"]
+    a2["TP Rank 2<br/>[B_μ, S, H]"]
+    a3["TP Rank 3<br/>[B_μ, S, H]"]
+  end
+  subgraph B["Stage i+1 (TP=4)"]
+    direction TB
+    b0["TP Rank 0"]
+    b1["TP Rank 1"]
+    b2["TP Rank 2"]
+    b3["TP Rank 3"]
+  end
+  a0 -->|Q| b0
+  a1 -->|Q| b1
+  a2 -->|Q| b2
+  a3 -->|Q| b3
+```
+
+전체 경계 전송량: 4Q
+
+**Sequence-sharded Activation**
+
+```{mermaid}
+flowchart LR
+  subgraph A["Stage i (TP=4)"]
+    direction TB
+    a0["TP Rank 0<br/>[B_μ, S/4, H]"]
+    a1["TP Rank 1<br/>[B_μ, S/4, H]"]
+    a2["TP Rank 2<br/>[B_μ, S/4, H]"]
+    a3["TP Rank 3<br/>[B_μ, S/4, H]"]
+  end
+  subgraph B["Stage i+1 (TP=4)"]
+    direction TB
+    b0["TP Rank 0"]
+    b1["TP Rank 1"]
+    b2["TP Rank 2"]
+    b3["TP Rank 3"]
+  end
+  a0 -->|Q/4| b0
+  a1 -->|Q/4| b1
+  a2 -->|Q/4| b2
+  a3 -->|Q/4| b3
+```
+
+전체 경계 전송량: Q
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 두 그림의 제목과 전체 경계 전송량(4Q, Q)만 남아 있어 위 본문(복제된 $[B_\mu,S,H]$를 그대로 전송하는 경우와 $[B_\mu,S/4,H]$만 전송하는 경우)에 맞춰 TP Rank 사이의 전송 그림을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+단순히 TP와 PP를 결합하는 것뿐 아니라 Tensor Layout까지 설계해야 효율적인 통신이 가능하다.
+
+### 11.3 FSDP와 PP 사이의 충돌
+
+FSDP는 Forward 및 Backward에서 필요한 Parameter를 All-Gather한다.
+
+1F1B는 Forward와 Backward를 계속 번갈아 실행한다.
+
+따라서 단순하게 결합하면 다음과 같은 문제가 발생할 수 있다.
+
+```text
+Microbatch 1 Forward
+  ├─ Parameter All-Gather
+  ├─ Compute
+  └─ Reshard
+
+Microbatch 2 Forward
+  ├─ Parameter All-Gather
+  ├─ Compute
+  └─ Reshard
+
+Microbatch 1 Backward
+  ├─ Parameter All-Gather
+  ├─ Compute
+  └─ Reduce-Scatter
+```
+
+동일한 Parameter를 Microbatch마다 반복해서 All-Gather하는 것이다.
+
+해결 방향은 Unsharded Parameter를 여러 Microbatch에서 재사용하거나 Prefetch, Reshard 정책을 조정하는 것이다.
+
+Looped BFS와 같은 Breadth-first Pipeline Schedule도 같은 Stage의 준비된 Microbatch를 연속적으로 실행하여 Parameter 재사용 기회를 제공한다.
+
+## 12. 대규모 모델 메모리 계산 실습
+
+### 3D Parallelism Memory Calculator
+
+```{ojs}
+viewof mc_model = Inputs.radio(["7B", "13B", "32B", "70B", "405B"], {value: "70B", label: "Model Parameter 수"})
+viewof mc_tp = Inputs.range([1, 8], {value: 4, step: 1, label: "TP"})
+viewof mc_pp = Inputs.range([1, 16], {value: 4, step: 1, label: "PP"})
+viewof mc_dp = Inputs.range([1, 64], {value: 4, step: 1, label: "DP"})
+viewof mc_shard = Inputs.radio(["DDP", "FSDP Full Shard"], {value: "FSDP Full Shard", label: "Data Parallel 방식"})
+viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 GiB", 80], ["141 GiB", 141]]), {value: 80, label: "GPU당 Memory Budget"})
+```
+
+```{ojs}
+{
+  const P = parseFloat(mc_model) * 1e9;
+  const gpus = mc_tp * mc_pp * mc_dp;
+  const shards = mc_tp * mc_pp * (mc_shard === "DDP" ? 1 : mc_dp);
+  const parts = [["Weight", 2], ["Gradient", 2], ["Master Weight", 4], ["Adam M", 4], ["Adam V", 4]]
+    .map(([name, bytes]) => ({gpu: "GPU당", name, gib: P * bytes / shards / 2 ** 30}));
+  const persistent = d3.sum(parts, (d) => d.gib);
+  const remain = mc_budget - persistent;
+  const names = parts.map((d) => d.name);
+  const chart = Plot.plot({
+    width: Math.min(width, 760),
+    height: 130,
+    marginLeft: 50,
+    marginTop: 26,
+    x: {label: "GiB", domain: [0, Math.max(mc_budget, persistent) * 1.05], grid: true},
+    y: {label: null},
+    color: {domain: names, range: ["#4C78A8", "#F58518", "#54A24B", "#B279A2", "#E45756"], legend: true},
+    marks: [
+      Plot.barX(parts, Plot.stackX({x: "gib", y: "gpu", fill: "name", order: names})),
+      Plot.ruleX([mc_budget], {stroke: "#1f2933", strokeWidth: 2, strokeDasharray: "4,3"}),
+      Plot.text([mc_budget], {x: (d) => d, frameAnchor: "top", text: () => "Memory Budget", dy: -12, textAnchor: "end"})
+    ]
+  });
+  return html`${simCards([
+    ["필요 GPU 수", `${gpus}`],
+    ["GPU당 Persistent State", `${persistent.toFixed(2)} GiB`]
+  ])}${chart}${simCards([
+    ["남은 메모리 예산", `${remain.toFixed(2)} GiB`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 선택지, 범례와 결과 숫자(필요 GPU 64개, GPU당 16.30 GiB, 남은 예산 63.70 GiB)만 남아 있어 8.1절의 16 Bytes/Parameter 표와 $M_{\text{persistent}}\approx 16P/(dpt)$(DDP는 $16P/(pt)$)로 다시 구현했습니다. 선택된 70B, FSDP Full Shard, 80 GiB는 결과 숫자를 재현하도록 역산한 값이고, TP·PP·DP 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+16 Bytes/Parameter, 균등 Full Sharding 가정. Activation과 일시적인 All-Gather Memory는 제외했다.
+
+실제 Peak Memory는 다음과 같이 계산해야 한다.
+
+$$ \begin{aligned} M_{\text{peak}}\approx{}& M_{\text{persistent}}\\ &+M_{\text{unsharded}}\\ &+M_{\text{activation}}\\ &+M_{\text{comm buffers}}\\ &+M_{\text{workspace}} \end{aligned} $$
+
+Persistent State가 GPU 메모리에 들어간다고 해서 실제 학습이 가능한 것은 아니다.
+
+## 13. GPU Topology와 Parallelism 배치
+
+GPU 8개가 탑재된 서버 4대가 있다고 가정하자.
+
+TP=8, PP=4로 구성할 수 있다.
+
+```{mermaid}
+flowchart TB
+  subgraph N0["Node 0 · PP Stage 0"]
+    T0["GPU 0–7<br/>TP=8 Collective<br/>NVLink/NVSwitch"]
+  end
+  subgraph N1["Node 1 · PP Stage 1"]
+    T1["GPU 8–15<br/>TP=8 Collective<br/>NVLink/NVSwitch"]
+  end
+  subgraph N2["Node 2 · PP Stage 2"]
+    T2["GPU 16–23<br/>TP=8 Collective<br/>NVLink/NVSwitch"]
+  end
+  subgraph N3["Node 3 · PP Stage 3"]
+    T3["GPU 24–31<br/>TP=8 Collective<br/>NVLink/NVSwitch"]
+  end
+  N0 <-->|PP P2P| N1
+  N1 <-->|PP P2P| N2
+  N2 <-->|PP P2P| N3
+```
+
+노드 내부 TP Collective, 노드 사이 PP P2P 통신.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 그림 아래 설명 문구만 남아 있어 그 내용과 본문(GPU 8개 서버 4대, TP=8, PP=4)에 맞춰 노드별 TP Group과 노드 사이 PP 통신 구성도를 새로 그렸습니다. GPU 번호 배정은 연속 배치를 가정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+| Parallelism | 통신 빈도 및 특성       | 우선 고려할 배치 |
+| ----------- | ---------------- | --------- |
+| TP          | 레이어마다 Collective | 노드 내부     |
+| PP          | Stage 경계마다 P2P   | 노드 사이 가능  |
+| DDP         | Gradient 동기화     | 노드 사이 가능  |
+| FSDP        | 반복적인 All-Gather  | 고속 연결 우선  |
+| EP          | Token All-to-All | 고속 연결 우선  |
+
+GPU Topology는 다음 명령으로 확인한다.
+
+```bash
+nvidia-smi topo -m
+```
+
+NCCL Tests의 `sendrecv_perf`, `all_reduce_perf` 등을 통해 실제 통신 성능도 측정해야 한다.
+
+단순히 GPU 개수만 보고 TP와 PP Degree를 결정하는 것은 좋은 설계 방법이 아니다.
+
+## 14. PyTorch 직접 구현 — Pipeline Simulator
+
+GPU가 여러 개 없어도 Pipeline Schedule 자체는 CPU에서 구현하고 분석할 수 있다.
+
+다음 코드는 각 GPU의 실행 순서와 Stage 간 의존성을 기반으로 GPipe와 1F1B의 타임라인을 생성한다.
+
+```python
+# simulator.py
+def simulate(p, m, schedule, tf=1, tb=1):
+    queues = []
+    for i in range(p):
+        if schedule == "gpipe":
+            ops = (
+                [("F", j) for j in range(m)]
+                + [("B", j) for j in range(m)]
+            )
+        else:
+            warmup = min(m, p - i - 1)
+            remaining = m - warmup
+            ops = [
+                ("F", j) for j in range(warmup)
+            ]
+            for j in range(remaining):
+                ops.append(("F", warmup + j))
+                ops.append(("B", j))
+            ops += [
+                ("B", j)
+                for j in range(remaining, m)
+            ]
+        queues.append(ops)
+
+    finished = {}
+    available = [0] * p
+    timeline = [[] for _ in range(p)]
+
+    while any(queues):
+        candidates = []
+        # ---- 여기부터 복원한 코드 ----
+        for i in range(p):
+            if not queues[i]:
+                continue
+            kind, j = queues[i][0]
+            if kind == "F":
+                dep = (i - 1, "F", j) if i > 0 else None
+            else:
+                dep = (i + 1, "B", j) if i < p - 1 else (i, "F", j)
+            if dep is not None and dep not in finished:
+                continue
+            ready = finished[dep] if dep is not None else 0
+            candidates.append((max(available[i], ready), i))
+
+        if not candidates:
+            raise RuntimeError("deadlock: no runnable operation")
+
+        start, i = min(candidates)
+        kind, j = queues[i].pop(0)
+        end = start + (tf if kind == "F" else tb)
+        finished[(i, kind, j)] = end
+        available[i] = end
+        timeline[i].append((start, end, kind, j))
+
+    makespan = max(available)
+    efficiency = m * (tf + tb) / makespan
+    return timeline, makespan, efficiency
+
+
+if __name__ == "__main__":
+    for schedule in ("gpipe", "1f1b"):
+        timeline, makespan, efficiency = simulate(4, 8, schedule)
+        print(f"{schedule}: makespan={makespan}, efficiency={efficiency:.2%}")
+        for i, ops in enumerate(timeline):
+            order = " ".join(f"{kind}{j}" for _, _, kind, j in ops)
+            print(f"  GPU {i}: {order}")
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `candidates = []` 줄에서 잘려 있어, 표시한 지점 뒤의 후보 선택, 의존성 검사, 타임라인 기록과 실행 예시를 본문 설명(각 GPU의 실행 순서와 Stage 간 의존성으로 GPipe와 1F1B 타임라인 생성)에 맞춰 1차 복원했습니다. 원본 코드와 다를 수 있습니다.
+:::
+
+이 Simulator에 다음 기능을 추가하면 실제 Pipeline 연구를 위한 좋은 출발점이 된다.
+
+- Stage마다 다른 Forward/Backward 실행 시간
+- P2P 통신 Latency 및 Bandwidth
+- Activation 생성 및 해제 이벤트
+- Virtual Stage 및 GPU Mapping
+- Input Backward와 Weight Backward 분리
+- 메모리 제약 기반 Schedule 탐색
+
+특히 Zero Bubble을 공부하려면 각 연산을 DAG의 Node로 표현하고, GPU별 실행 가능 작업 중 Critical Path에 있는 작업을 우선 실행하는 Scheduler를 구현해 보는 것이 좋다.
+
+## 15. PyTorch 직접 구현 — Low-level P2P
+
+이번에는 실제 GPU 두 개에 모델을 분할해 보자.
+
+`dist.send()`와 `dist.recv()`를 사용하여 Forward Activation과 Backward Gradient를 직접 전달한다.
+
+```python
+# manual_pp.py
+import os
+import torch
+import torch.nn as nn
+import torch.distributed as dist
+
+
+def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group("nccl")
+    rank = dist.get_rank()
+    device = torch.device("cuda", local_rank)
+    assert dist.get_world_size() == 2
+
+    torch.manual_seed(42 + rank)
+    hidden = 1024
+    batch_size = 8
+    m = 4
+    micro_size = batch_size // m
+
+    if rank == 0:
+        model = nn.Sequential(
+            nn.Linear(hidden, hidden),
+            nn.GELU(),
+        ).to(device)
+    else:
+        model = nn.Linear(
+            hidden, hidden
+        ).to(device)
+    # ---- 여기부터 복원한 코드 ----
+
+    optimizer = torch.optim.SGD(model.parameters(), lr=1e-2)
+    optimizer.zero_grad()
+
+    if rank == 0:
+        x = torch.randn(batch_size, hidden, device=device)
+        outputs = []
+        for micro_x in x.chunk(m):
+            h = model(micro_x)
+            dist.send(h.detach(), dst=1)
+            outputs.append(h)
+
+        for h in outputs:
+            gradient = torch.empty_like(h)
+            dist.recv(gradient, src=1)
+            h.backward(gradient)
+    else:
+        target = torch.randn(batch_size, hidden, device=device)
+        received = []
+        losses = []
+        for micro_target in target.chunk(m):
+            h = torch.empty(micro_size, hidden, device=device)
+            dist.recv(h, src=0)
+            h.requires_grad_(True)
+            out = model(h)
+            loss = nn.functional.mse_loss(out, micro_target) / m
+            received.append(h)
+            losses.append(loss)
+
+        for h, loss in zip(received, losses):
+            loss.backward()
+            gradient = h.grad
+            dist.send(gradient, dst=0)
+
+        total = sum(loss.item() for loss in losses)
+        print(f"loss = {total:.4f}")
+
+    optimizer.step()
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 Stage별 모델을 만드는 부분에서 잘려 있어, 표시한 지점 뒤의 Microbatch Forward·Backward와 `dist.send()`/`dist.recv()` 교환 부분을 15.1절의 설명(`h.detach()` 전송, `requires_grad_(True)`, `h.grad` 회신, `h.backward(gradient)`)에 맞춰 1차 복원했습니다. 실행 검증은 하지 않았고 원본 코드와 다를 수 있습니다.
+:::
+
+실행:
+
+```bash
+torchrun --standalone \
+  --nproc_per_node=2 \
+  manual_pp.py
+```
+
+### 15.1 Autograd는 어떻게 연결되는가?
+
+가장 중요한 부분은 다음 코드다.
+
+```python
+dist.send(h.detach(), dst=1)
+```
+
+일반적인 `dist.send()`는 서로 다른 Process의 Autograd Graph를 자동으로 연결하지 않는다.
+
+따라서 수신한 Activation을 새로운 Leaf Tensor로 설정한다.
+
+```python
+h.requires_grad_(True)
+```
+
+Backward를 실행하면 수신한 Activation의 Gradient가 생성된다.
+
+```python
+loss.backward()
+gradient = h.grad
+```
+
+이 Gradient를 이전 GPU로 전송하고,
+
+```python
+h.backward(gradient)
+```
+
+를 실행하면 이전 Stage의 Backward가 진행된다.
+
+이것이 Pipeline Parallelism에서 분리된 Autograd Graph를 연결하는 기본 원리다.
+
+### 15.2 Deadlock 문제
+
+1F1B에서는 Forward Activation과 Backward Gradient를 동시에 교환해야 할 수 있다.
+
+두 GPU가 모두 Blocking Send부터 호출하면 Deadlock이 발생할 수 있다.
+
+따라서 실제 구현에서는 다음과 같은 API를 활용한다.
+
+```python
+ops = [
+    dist.P2POp(
+        dist.isend, activation, next_rank
+    ),
+    dist.P2POp(
+        dist.irecv, grad_buffer, next_rank
+    ),
+]
+requests = dist.batch_isend_irecv(ops)
+for request in requests:
+    request.wait()
+```
+
+상대 Rank에서도 대응되는 Send/Recv를 올바른 순서로 등록해야 한다.
+
+## 16. PyTorch Pipeline Runtime 구현
+
+PyTorch는 `torch.distributed.pipelining`이라는 Pipeline Runtime을 제공한다.
+
+모델 분할, Microbatching, P2P 통신, Activation Buffer, Backward 스케줄링 등을 처리할 수 있다. 공식 API는 아직 Alpha 상태이므로 버전에 따른 변경 가능성이 있다.
+
+다음은 Transformer Block을 분할하고 GPipe와 1F1B를 비교하는 예제다.
+
+```python
+# transformer_pp.py
+import argparse
+import os
+import time
+import torch
+import torch.nn as nn
+import torch.distributed as dist
+from torch.distributed.pipelining import (
+    PipelineStage,
+    ScheduleGPipe,
+    Schedule1F1B,
+)
+
+
+class Block(nn.Module):
+    def __init__(self, hidden, heads):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(hidden)
+        self.norm2 = nn.LayerNorm(hidden)
+        self.attn = nn.MultiheadAttention(
+            hidden,
+            heads,
+            batch_first=True,
+            dropout=0.0,
+        )
+        self.mlp = nn.Sequential(
+            nn.Linear(hidden, hidden * 4),
+            nn.GELU(),
+            nn.Linear(hidden * 4, hidden),
+        )
+    # ---- 여기부터 복원한 코드 ----
+
+    def forward(self, x):
+        h = self.norm1(x)
+        attn_out, _ = self.attn(h, h, h, need_weights=False)
+        x = x + attn_out
+        x = x + self.mlp(self.norm2(x))
+        return x
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--schedule", choices=["gpipe", "1f1b"], default="1f1b")
+    parser.add_argument("--microbatches", type=int, default=8)
+    parser.add_argument("--layers", type=int, default=16)
+    parser.add_argument("--hidden", type=int, default=1024)
+    parser.add_argument("--heads", type=int, default=16)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--seq-len", type=int, default=512)
+    parser.add_argument("--steps", type=int, default=20)
+    parser.add_argument("--warmup", type=int, default=5)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group("nccl")
+    rank = dist.get_rank()
+    world_size = dist.get_world_size()
+    device = torch.device("cuda", local_rank)
+
+    assert args.layers % world_size == 0
+    assert args.batch_size % args.microbatches == 0
+    layers_per_stage = args.layers // world_size
+
+    torch.manual_seed(0)
+    stage_module = nn.Sequential(
+        *[Block(args.hidden, args.heads) for _ in range(layers_per_stage)]
+    ).to(device)
+
+    stage = PipelineStage(
+        stage_module,
+        stage_index=rank,
+        num_stages=world_size,
+        device=device,
+    )
+
+    def loss_fn(output, target):
+        return nn.functional.mse_loss(output, target)
+
+    schedule_cls = ScheduleGPipe if args.schedule == "gpipe" else Schedule1F1B
+    schedule = schedule_cls(
+        stage,
+        n_microbatches=args.microbatches,
+        loss_fn=loss_fn,
+    )
+    optimizer = torch.optim.AdamW(stage_module.parameters(), lr=1e-4)
+
+    x = torch.randn(args.batch_size, args.seq_len, args.hidden, device=device)
+    target = torch.randn_like(x)
+
+    times = []
+    for step in range(args.steps):
+        optimizer.zero_grad(set_to_none=True)
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+
+        if rank == 0:
+            schedule.step(x)
+        elif rank == world_size - 1:
+            losses = []
+            schedule.step(target=target, losses=losses)
+        else:
+            schedule.step()
+
+        optimizer.step()
+        torch.cuda.synchronize()
+        if step >= args.warmup:
+            times.append(time.perf_counter() - start)
+
+    step_ms = 1000 * sum(times) / len(times)
+    peak_gib = torch.cuda.max_memory_allocated(device) / 2**30
+    print(
+        f"rank {rank} | schedule={args.schedule} "
+        f"| microbatches={args.microbatches} "
+        f"| step time={step_ms:.1f} ms | peak memory={peak_gib:.2f} GiB"
+    )
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `Block.__init__`의 MLP 정의에서 잘려 있어, 표시한 지점 뒤의 `forward`, 인자 처리, Stage 분할, `PipelineStage`와 `ScheduleGPipe`/`Schedule1F1B` 구성, Step Time 측정 부분을 아래 실행 명령(`--schedule`, `--microbatches`)과 본문 설명(일반 Attention과 MSE Loss)에 맞춰 1차 복원했습니다. 실행 검증은 하지 않았고 원본 코드와 다를 수 있습니다.
+:::
+
+실행:
+
+```bash
+torchrun --standalone --nproc_per_node=4 \
+  transformer_pp.py \
+  --schedule gpipe \
+  --microbatches 8
+```
+
+```bash
+torchrun --standalone --nproc_per_node=4 \
+  transformer_pp.py \
+  --schedule 1f1b \
+  --microbatches 8
+```
+
+이 코드는 언어 모델 학습 자체가 아닌 Pipeline Schedule 분석을 위해 Causal Mask와 LM Head 대신 일반 Attention과 MSE Loss를 사용했다.
+
+### 16.1 Advanced Schedule API
+
+| PyTorch Class                   | Schedule      |
+| ------------------------------- | ------------- |
+| `ScheduleGPipe`                 | GPipe         |
+| `Schedule1F1B`                  | 1F1B          |
+| `ScheduleInterleaved1F1B`       | Interleaved   |
+| `ScheduleLoopedBFS`             | Breadth-first |
+| `ScheduleInterleavedZeroBubble` | ZB1P 계열       |
+| `ScheduleZBVZeroBubble`         | ZB-V          |
+
+Virtual Stage를 사용하는 Schedule은 GPU마다 여러 `PipelineStage` 객체를 생성해 전달하는 구조다.
+
+## 17. Megatron-LM과 3D Parallelism 구현
+
+Megatron-LM에서는 다음과 같은 설정을 통해 TP, PP, Virtual PP를 결합할 수 있다.
+
+```bash
+--tensor-model-parallel-size 4
+--pipeline-model-parallel-size 4
+--num-layers-per-virtual-pipeline-stage 4
+--micro-batch-size 2
+--global-batch-size 128
+--sequence-parallel
+```
+
+32개의 Transformer Block과 GPU 64개를 가정하면,
+
+$$ DP=\frac{64}{4\times4}=4 $$
+
+$$ VPP=\frac{32}{4\times4}=2 $$
+
+$$ m=\frac{128}{4\times2}=16 $$
+
+이다.
+
+Non-interleaved Efficiency는
+
+$$ \eta=\frac{16}{16+3}=84.21\% $$
+
+Interleaved Efficiency는
+
+$$ \eta=\frac{16}{16+3/2}=91.43\% $$
+
+이다.
+
+물론 추가적인 통신 비용을 제외한 이론값이다.
+
+Megatron-LM 내부 구현을 공부할 때는 다음 파일을 중심으로 살펴보면 좋다.
+
+```text
+megatron/core/
+├── parallel_state.py
+├── pipeline_parallel/
+│   ├── schedules.py
+│   └── p2p_communication.py
+├── tensor_parallel/
+├── distributed/
+└── transformer/
+```
+
+특히 `schedules.py`에서 Warmup, Steady State, Cooldown을 어떻게 구현하는지 분석하면 이번 챕터의 내용이 실제 산업 수준 코드와 연결된다.
+
+### PyTorch DeviceMesh
+
+PyTorch Native 3D Parallelism에서는 다음과 같이 Mesh를 구성할 수 있다.
+
+```python
+from torch.distributed.device_mesh import (
+    init_device_mesh,
+)
+
+mesh = init_device_mesh(
+    "cuda",
+    mesh_shape=(2, 4, 4),
+    mesh_dim_names=("dp", "pp", "tp"),
+)
+
+dp_mesh = mesh["dp"]
+pp_mesh = mesh["pp"]
+tp_mesh = mesh["tp"]
+```
+
+총 GPU 수는 32개다.
+
+개념적인 모델 구성 순서는 다음과 같다.
+
+```python
+# 1. 현재 PP Rank의 레이어 생성
+model = build_local_stage(...)
+
+# 2. Tensor Parallelism 적용
+model = parallelize_module(
+    model,
+    tp_mesh,
+    parallelize_plan=tp_plan,
+)
+
+# 3. FSDP 적용
+for block in model.blocks:
+    fully_shard(block, mesh=dp_mesh)
+fully_shard(model, mesh=dp_mesh)
+
+# 4. Pipeline Runtime 구성
+stage = PipelineStage(
+    submodule=model,
+    stage_index=pp_mesh.get_local_rank(),
+    num_stages=pp_mesh.size(),
+    device=device,
+    group=pp_mesh.get_group(),
+)
+```
+
+실제 구현에서는 DTensor Placement, Stage 경계의 Tensor Metadata, FSDP Gradient Synchronization 정책 등을 추가로 구성해야 한다.
+
+[TorchTitan](https://github.com/pytorch/torchtitan)이 이러한 결합 구조를 공부하기 좋은 실제 프로젝트다.
+
+## 18. Pipeline Parallelism의 성능 최적화
+
+### 18.1 Stage Imbalance
+
+모든 Stage에 동일한 레이어 수를 배치하는 것이 항상 최적일까?
+
+Embedding과 LM Head가 존재하고, 레이어마다 연산량이 다르다면 그렇지 않다.
+
+### Stage Imbalance Simulator
+
+```{ojs}
+viewof imb_c2 = Inputs.range([5, 50], {value: 20, step: 1, label: "Stage 2 서비스 시간 (ms)"})
+```
+
+```{ojs}
+{
+  const rows = [10, 10, imb_c2, 10].map((c, i) => ({stage: `Stage ${i}`, c}));
+  const cmax = d3.max(rows, (d) => d.c);
+  const chart = Plot.plot({
+    width: Math.min(width, 640),
+    height: 190,
+    marginLeft: 60,
+    marginRight: 50,
+    x: {label: "Microbatch 서비스 시간 (ms)", domain: [0, 55], grid: true},
+    y: {label: null},
+    marks: [
+      Plot.barX(rows, {x: "c", y: "stage", fill: (d) => d.c === cmax ? ppPalette["Backward"] : ppPalette["Forward"]}),
+      Plot.text(rows, {x: "c", y: "stage", text: (d) => `${d.c} ms`, textAnchor: "start", dx: 4})
+    ]
+  });
+  return html`${chart}${simCards([
+    ["정상상태 처리량 상한 (Microbatches/s)", `${(1000 / cmax).toFixed(1)}`],
+    ["Load Balance Efficiency", `${(100 * d3.sum(rows, (d) => d.c) / (rows.length * cmax)).toFixed(1)}%`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Stage별 서비스 시간(10, 10, 20, 10 ms)과 결과 숫자(50.0 Microbatches/s, 62.5%)만 남아 있어 아래 $R\leq 1/\max_i c_i$와 $\eta_{\text{balance}}$ 식으로 다시 구현했습니다. Stage 2 입력 범위(5~50 ms)는 임의로 정한 값이고, 가장 느린 Stage를 다른 색으로 표시한 차트 모양은 새로 만든 것이라 원본과 다를 수 있습니다.
+:::
+
+Stage별 Microbatch 서비스 시간이 $c_i$라면 처리량은 가장 느린 Stage에 의해 제한된다.
+
+$$ R\leq\frac{1}{\max_i c_i} $$
+
+Load Balance Efficiency는
+
+$$ \eta_{\text{balance}} =\frac{\sum_i c_i}{p\max_i c_i} $$
+
+이다.
+
+따라서 모델 분할 자체도 최적화 문제다.
+
+$$ \min_{\text{partition}}\max_i c_i $$
+
+단, 각 GPU의 메모리 제약을 만족해야 한다.
+
+### 18.2 Virtual Pipeline 최적화
+
+전체 Step Time을 단순화하면,
+
+$$ T_{\text{step}}\approx T_{\text{compute}} +T_{\text{bubble}} +T_{\text{exposed comm}} $$
+
+이다.
+
+```{ojs}
+viewof vo_p = Inputs.radio([2, 4, 8, 16], {value: 8, label: "PP Degree"})
+viewof vo_m = Inputs.range([1, 64], {value: 16, step: 1, label: "Microbatch 개수"})
+viewof vo_c = Inputs.range([1, 50], {value: 20, step: 1, label: "Microbatch당 Stage Compute (ms)"})
+viewof vo_a = Inputs.range([0, 5], {value: 0.5, step: 0.1, label: "노출된 통신 비용 (ms)"})
+```
+
+```{ojs}
+{
+  const kinds = ["Compute", "Bubble", "Comm."];
+  const totals = [1, 2, 4, 8].map((v) => {
+    const compute = vo_m * vo_c;
+    const bubble = (vo_p - 1) * vo_c / v;
+    const comm = 2 * vo_m * v * vo_a;
+    return {vpp: `VPP=${v}`, compute, bubble, comm, total: compute + bubble + comm};
+  });
+  const rows = totals.flatMap((d) => [
+    {vpp: d.vpp, kind: "Compute", ms: d.compute},
+    {vpp: d.vpp, kind: "Bubble", ms: d.bubble},
+    {vpp: d.vpp, kind: "Comm.", ms: d.comm}
+  ]);
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 220,
+    marginLeft: 60,
+    marginRight: 80,
+    x: {label: "Step Time (ms)", grid: true, domain: [0, d3.max(totals, (d) => d.total) * 1.15]},
+    y: {label: null, domain: totals.map((d) => d.vpp)},
+    color: ppColor(kinds),
+    marks: [
+      Plot.barX(rows, Plot.stackX({x: "ms", y: "vpp", fill: "kind", order: kinds})),
+      Plot.text(totals, {x: "total", y: "vpp", text: (d) => `${d.total.toFixed(1)} ms`, textAnchor: "start", dx: 4})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 기본값(Microbatch 16, Stage Compute 20 ms, 통신 비용 0.5 ms), 범례와 VPP별 결과(476.0, 422.0, 419.0, 465.5 ms)만 남아 있어 위 $T_{\text{step}}$ 식을 $mc+(p-1)c/v+2mv\alpha$로 두고 다시 구현했습니다. 선택된 PP=8은 결과 숫자를 재현하도록 역산한 값이고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+노출된 통신 비용을 2mv에 비례한다고 가정한 교육용 근사 모델이다.
+
+통신 비용을 증가시켜 보면 VPP가 높을수록 항상 빠른 것은 아니라는 점을 확인할 수 있다.
+
+최적의 VPP는 Bubble 감소 효과와 추가 통신 비용이 균형을 이루는 지점이다.
+
+## 19. MFU — Model FLOPs Utilization
+
+Pipeline Efficiency와 GPU Utilization, MFU는 모두 다른 지표다.
+
+$$ \boxed{ MFU=\frac{F_{\text{model}}} {N_{\text{GPU}}P_{\text{peak}}T_{\text{step}}} } $$
+
+Dense Transformer 학습의 FLOPs를 $6PN$으로 근사하면,
+
+$$ MFU\approx \frac{6P R_{\text{tokens}}} {N_{\text{GPU}}P_{\text{peak}}} $$
+
+이다.
+
+### MFU Calculator
+
+```{ojs}
+viewof mfu_params = Inputs.range([1, 1000], {value: 70, step: 1, label: "Model Parameters (B)"})
+viewof mfu_gpus = Inputs.range([8, 1024], {value: 64, step: 8, label: "GPU 개수"})
+viewof mfu_peak = Inputs.range([100, 2500], {value: 989, step: 1, label: "GPU당 Dense Peak TFLOPS (가정값)"})
+viewof mfu_tps = Inputs.range([1000, 500000], {value: 50000, step: 1000, label: "학습 Throughput (tokens/s)"})
+```
+
+```{ojs}
+{
+  const mfu = 6 * mfu_params * 1e9 * mfu_tps / (mfu_gpus * mfu_peak * 1e12);
+  return simCards([["Model FLOPs Utilization", `${(100 * mfu).toFixed(2)}%`]]);
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 기본값(70B, GPU 64개, 989 TFLOPS, 50,000 tokens/s)과 결과 숫자(33.18%)만 남아 있어 위 $MFU\approx 6PR_{\text{tokens}}/(N_{\text{GPU}}P_{\text{peak}})$ 식으로 다시 구현했습니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+6P 근사식 기준. 긴 Sequence의 Attention FLOPs와 Embedding 등의 영향은 별도로 고려해야 한다.
+
+Pipeline Efficiency가 90%여도 MFU는 40%일 수 있다.
+
+Pipeline Bubble이 없더라도 Kernel 자체의 성능, TP Collective, FSDP All-Gather, HBM Bandwidth, Stage Imbalance 등이 병목으로 작용할 수 있기 때문이다.
+
+Chapter 1의 Roofline Model이 개별 연산의 성능을 분석하는 도구라면 MFU는 전체 분산 학습 시스템의 성능을 평가하는 도구다.
+
+## 20. Nsight Systems Profiling
+
+Pipeline Parallelism에서는 개별 Kernel뿐 아니라 GPU 전체의 실행 타임라인을 분석해야 한다.
+
+```bash
+nsys profile \
+  --trace=cuda,nvtx,osrt \
+  --output=pp_1f1b \
+  torchrun \
+    --standalone \
+    --nproc_per_node=4 \
+    transformer_pp.py \
+    --schedule 1f1b \
+    --microbatches 8
+```
+
+NVTX Range를 추가하면 분석하기 편리하다.
+
+```python
+with torch.cuda.nvtx.range("pipeline_step"):
+    schedule.step(...)
+```
+
+### GPU Timeline 분석 예시
+
+```{ojs}
+ppTimeline(ppSimulate(4, 6, "1f1b", 1, 2, 0.3), {kinds: ["Forward", "Backward", "NCCL"], xLabel: "시간 (상대 단위)"})
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 범례(Forward, Backward, NCCL)와 아래 설명 문구만 남아 있어 1F1B(PP=4, Microbatch 6개)에서 Backward를 Forward의 2배 시간으로 두고 Stage 경계 전송마다 NCCL 구간을 넣은 모식도를 새로 그렸습니다. 회색 구간은 Idle이며, 시간 값은 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+실제 측정 결과가 아닌 Profiling 분석용 모식도.
+
+| Profiling 결과      | 원인 후보                  | 해결 방향               |
+| ----------------- | ---------------------- | ------------------- |
+| 시작과 끝에 긴 Idle     | Pipeline Bubble        | Microbatch 증가       |
+| 특정 GPU만 계속 Busy   | Stage Imbalance        | 레이어 재분할             |
+| NCCL 이후 긴 대기      | P2P 병목                 | 통신 중첩, Topology     |
+| 작은 GEMM이 반복됨      | 작은 Microbatch          | Microbatch Size 조정  |
+| 초기 Stage에서 OOM    | Activation 누적          | 1F1B, Checkpointing |
+| 반복적인 All-Gather   | FSDP Reshard           | Parameter 재사용       |
+| Optimizer에서 전체 대기 | Global Synchronization | 동기화 비용 분석           |
+
+성능 실험에서는 반드시 Warmup 이후의 Step Time을 비교하고, Global Batch Size를 고정한 실험과 Microbatch Size를 고정한 실험을 구분해야 한다.
+
+## 21. LLM Serving에서의 Pipeline Parallelism
+
+학습뿐 아니라 Chapter 4에서 배운 Model Serving에도 PP를 적용할 수 있다.
+
+### Prefill
+
+여러 요청 또는 Chunked Prefill을 동시에 Pipeline에 투입하면 서로 다른 Stage가 서로 다른 요청을 처리할 수 있다.
+
+### Decode
+
+Autoregressive Decode에서는 다음 Token을 생성하기 위해 이전 Token의 전체 모델 Forward가 완료되어야 한다.
+
+단일 요청의 Token 1이 모든 Stage를 통과해야 Token 2를 처리할 수 있다.
+
+단일 요청의 Decode Latency는 PP를 적용한다고 반드시 감소하지 않는다.
+
+하지만 여러 독립적인 요청을 동시에 처리하면 Pipeline 활용률을 높일 수 있다.
+
+또한 KV Cache도 각 GPU가 담당하는 레이어만 저장하면 된다.
+
+$$ M_{\text{KV},i} =2L_iBSh_{\text{KV,local}}d_hb $$
+
+Serving에서 PP는 특히 모델 수용량과 다중 요청 처리량을 확장하는 데 유용하다.
+
+## 22. 전체 Pipeline Schedule 비교
+
+| 방식          | Bubble   | Activation          | 추가 통신 |
+| ----------- | -------- | ------------------- | ----- |
+| Naive PP    | 매우 큼     | 낮음                  | 없음    |
+| GPipe       | 기본       | $O(mA)$         | 없음    |
+| 1F1B        | 기본       | $O(\min(m,p)A)$ | 없음    |
+| Interleaved | 감소       | 스케줄 의존              | 증가    |
+| Looped BFS  | 스케줄 의존   | 스케줄 의존              | 증가 가능 |
+| Zero Bubble | 크게 감소 가능 | 증가 가능               | 구성 의존 |
+
+### Pipeline Parallelism의 기술 발전 과정
+
+1. **GPipe**
+
+   Microbatching으로 여러 GPU의 동시 실행을 가능하게 함.
+
+2. **1F1B**
+
+   Backward를 일찍 실행하여 Activation Memory 문제 해결.
+
+3. **Interleaved 1F1B**
+
+   Virtual Stage를 사용하여 Bubble 감소.
+
+4. **Zero Bubble**
+
+   Backward 자체를 분해하여 Critical Path 최적화.
+
+## 23. 이해도 검증 퀴즈
+
+**Chapter 8 Quiz**
+
+### Q1. PP=8, Microbatch=16일 때 이상적인 GPipe Bubble 비율은?
+
+- A. 12.5%
+- B. 30.43%
+- C. 43.75%
+- D. 50%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. 30.43%
+
+해설(3절): Bubble 비율은 $\beta=(p-1)/(m+p-1)$이므로 $7/(16+7)=7/23\approx30.43\%$다. A의 12.5%는 $1/p$, C의 43.75%는 분모를 $m$으로 둔 $(p-1)/m$이다.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 10문항 중 1번 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 나머지 9문항은 원문에 남아 있지 않아 복원하지 않았습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+## 24. 실습 프로젝트 — Mini Pipeline Engine
+
+이번 챕터에서는 작은 분산 학습 Runtime을 직접 구현하는 것을 추천한다.
+
+```text
+mini-pipeline/
+├── models/
+│   ├── transformer.py
+│   └── partition.py
+├── runtime/
+│   ├── stage.py
+│   ├── communication.py
+│   ├── activation_buffer.py
+│   └── process_groups.py
+├── schedules/
+│   ├── gpipe.py
+│   ├── one_f_one_b.py
+│   ├── interleaved.py
+│   └── zero_bubble.py
+├── simulator/
+│   ├── dependency_graph.py
+│   ├── scheduler.py
+│   └── timeline.py
+├── benchmarks/
+│   ├── throughput.py
+│   ├── memory.py
+│   └── communication.py
+└── tests/
+    ├── test_gradients.py
+    └── test_schedules.py
+```
+
+### 실습 체크리스트
+
+**Level 1 — CPU Simulator**
+
+- [ ] Forward/Backward DAG 구현
+- [ ] GPipe와 1F1B 타임라인 생성
+- [ ] Bubble 및 Activation Lifetime 계산
+
+**Level 2 — GPU Runtime**
+
+- [ ] P2P Send/Recv 구현
+- [ ] 단일 GPU와 Gradient 일치 검증
+- [ ] GPipe 및 1F1B 구현
+
+**Level 3 — Advanced Scheduling**
+
+- [ ] Virtual Pipeline Stage 구현
+- [ ] Interleaved Schedule 구현
+- [ ] Input/Weight Backward 분리
+
+**Level 4 — 3D Parallelism**
+
+- [ ] TP + PP Process Group 구성
+- [ ] FSDP 결합
+- [ ] Topology-aware Rank Mapping
+
+**Level 5 — Performance Engineering**
+
+- [ ] Nsight Systems Profiling
+- [ ] Microbatch 및 VPP Sweep
+- [ ] MFU 및 Peak Memory 분석
+
+GPU가 한 장뿐인 환경에서도 CPU 기반 Discrete-event Simulator를 먼저 구현하면 대부분의 스케줄링 알고리즘을 연구할 수 있다.
+
+이번 챕터의 코드는 실제 Multi-GPU 환경에서 실행 검증하지 않았다. PyTorch API 버전과 NCCL 환경에 따라 수정이 필요할 수 있다. 시뮬레이터의 성능 수치도 실제 벤치마크가 아닌 명시된 가정에 따른 이론값이다.
+
+## 25. 필수 논문 및 참고 자료
+
+**GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism**
+
+2018 공개 · NeurIPS 2019
+
+Microbatching, Fill-drain Pipeline, Activation Recomputation.\
+[논문 읽기](https://arxiv.org/abs/1811.06965)
+
+**PipeDream: Generalized Pipeline Parallelism for DNN Training**
+
+SOSP 2019
+
+1F1B 계열 스케줄, Weight Staleness, 비동기 학습.\
+[논문 읽기](https://arxiv.org/abs/1806.03377)
+
+::: {.callout-warning .fact-check title="사실 확인 필요"}
+링크한 arXiv 1806.03377은 SOSP 2019 논문이 아니라 2018년 6월에 공개된 이전 버전 "PipeDream: Fast and Efficient Pipeline Parallel DNN Training"(Harlap 외)입니다. 제목의 SOSP 2019 논문(Narayanan 외)은 ACM Digital Library(DOI 10.1145/3341301.3359646)에 실려 있어 링크와 제목이 서로 다른 자료를 가리킵니다. arXiv 초록 페이지와 Crossref의 DOI 정보에서 제목, 저자, 공개 시점을 확인했습니다.
+:::
+
+**Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM**
+
+SC21 · 2021
+
+TP, PP, DP 결합과 Interleaved 1F1B. 이번 챕터의 핵심 논문.\
+[논문 읽기](https://arxiv.org/abs/2104.04473)
+
+**Reducing Activation Recomputation in Large Transformer Models**
+
+2022
+
+Activation Memory와 Sequence Parallelism의 정량적 분석.\
+[논문 읽기](https://arxiv.org/abs/2205.05198)
+
+**Breadth-First Pipeline Parallelism**
+
+2022
+
+Pipeline Schedule과 FSDP의 결합, Parameter 재사용.\
+[논문 읽기](https://arxiv.org/abs/2211.05953)
+
+**Zero Bubble Pipeline Parallelism**
+
+ICLR 2024
+
+Input/Weight Backward 분리 및 Critical Path 기반 스케줄링.\
+[논문 읽기](https://arxiv.org/abs/2401.10241)
+
+실제 구현 자료:
+
+| 프로젝트                                                                                                                    | 학습할 내용                  |
+| ----------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)                                             | 산업 수준 Pipeline Schedule |
+| [PyTorch Pipeline Parallelism](https://docs.pytorch.org/docs/stable/distributed.pipelining.html) | Native Pipeline Runtime |
+| [PyTorch 공식 실습](https://docs.pytorch.org/tutorials/intermediate/pipelining_tutorial.html)        | Transformer 분할          |
+| [TorchTitan](https://github.com/pytorch/torchtitan)                                              | TP, PP, FSDP 결합         |
+| [NCCL Tests](https://github.com/NVIDIA/nccl-tests)                                               | 통신 성능 측정                |
+
+## 26. Chapter 8 핵심 수식 총정리
+
+Global Batch Size
+
+$$ B_{\text{global}}=dmB_\mu $$
+
+Pipeline Efficiency
+
+$$ \eta=\frac{m}{m+p-1} $$
+
+Pipeline Bubble
+
+$$ \beta=\frac{p-1}{m+p-1} $$
+
+Interleaved Pipeline Efficiency
+
+$$ \eta=\frac{m}{m+(p-1)/v} $$
+
+1F1B Activation Memory
+
+$$ M_i\approx\min(m,p-i)A_i $$
+
+PP Communication Volume
+
+$$ V=2m(p-1)B_\mu SHb $$
+
+Zero Bubble Backward 분해
+
+$$ G_X=G_YW^T,\quad G_W=X^TG_Y $$
+
+3D Parallelism
+
+$$ N_{\text{GPU}}=dpt $$
+
+Persistent Model State Memory
+
+$$ M\approx\frac{16P}{dpt} $$
+
+지금까지 배운 Parallelism을 하나의 관점으로 정리하면 다음과 같다.
+
+| Chapter | Parallelism                   | 핵심 최적화 대상         |
+| ------- | ----------------------------- | ----------------- |
+| 6       | DP, FSDP, ZeRO                | 데이터 및 Model State |
+| 7       | Tensor Parallelism            | 레이어 내부 Tensor     |
+| 8       | Pipeline Parallelism          | 레이어 분할 및 실행 시간    |
+| 9       | Expert Parallelism            | Token별 연산 경로      |
+| 10      | Multi-dimensional Parallelism | 전체 Cluster 구성     |
+
+**Pipeline Parallelism의 본질은 연산 의존성을 분석하고, 동일한 연산을 어떤 순서로 실행해야 전체 시스템이 가장 효율적으로 동작하는지 결정하는 것이다.**
+
+다음 Chapter 9에서는 모든 Token이 동일한 연산 경로를 통과한다는 기존 Transformer의 가정에서 벗어나 MoE와 Expert Parallelism을 공부한다.
+
+## 다음 학습 과정
+
+AI Engineer 학습 과정: **8 / 13 Chapters** (61.5%)
+
+**Chapter 9. MoE와 Expert Parallelism**
+
+Mixture of Experts, Router, Top-K Gating, Sparse Activation, Token Dispatch, All-to-All, Expert Capacity, Load Balancing Loss, Shared Expert, Grouped GEMM, DeepSeekMoE, EP·TP·PP·FSDP 결합

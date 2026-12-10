@@ -1,0 +1,2825 @@
+---
+execute:
+  echo: false
+---
+
+```{=html}
+<style>form[class^="oi-"] { --label-width: 150px; }</style>
+```
+
+# Chapter 9. Mixture of Experts와 Expert Parallelism
+
+Chapter 1\~8에서는 모든 Token이 기본적으로 동일한 Transformer Block의 Parameter를 사용한다고 가정했다.
+
+하지만 Mixture of Experts(MoE)는 이러한 가정 자체를 바꾼다. **모델 내부에 여러 개의 Expert를 배치하고, 입력 Token마다 필요한 Expert만 선택적으로 활성화한다.**
+
+이를 통해 전체 Parameter 수와 Token당 연산량을 어느 정도 분리할 수 있다. 다만 기존 Dense Transformer에는 없었던 Routing, Load Balancing, GPU 간 Token 이동이라는 새로운 시스템 문제가 발생한다.
+
+이번 챕터에서는 모델 아키텍처인 MoE와 분산 실행 방식인 Expert Parallelism(EP)을 구분해서 공부하고, 마지막에는 TP, PP, FSDP까지 결합한다.
+
+## 1. Dense Transformer와 MoE Transformer
+
+### Dense FFN vs Mixture of Experts
+
+**Dense FFN**
+
+```{mermaid}
+flowchart LR
+  A["Token A"] --> F["FFN<br/>모든 Token이 같은 Weight 사용"]
+  B["Token B"] --> F
+  F --> OA["Output A"]
+  F --> OB["Output B"]
+```
+
+**Mixture of Experts (Top-2)**
+
+```{mermaid}
+flowchart TB
+  A["Token A"] --> R["Router"]
+  B["Token B"] --> R
+  R -->|A| E0["Expert 0"]
+  R -->|A| E2["Expert 2"]
+  R -->|B| E1["Expert 1"]
+  R -->|B| E2
+  R -.-> E3["Expert 3<br/>선택 안 됨"]
+  E0 --> C["Combine<br/>Routing Weight 가중합"]
+  E1 --> C
+  E2 --> C
+  C --> O["Output A · B"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 통째로 사라지고 제목과 설명 문장("Expert 4개 중 2개를 선택하는 Top-2 Routing")만 남아 있어, 그 설명에 맞춰 Dense FFN과 Top-2 MoE를 비교하는 그림을 새로 그렸습니다. Token별로 선택된 Expert는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+MoE에서는 Token마다 선택되는 Expert가 다르다. 위 그림은 Expert 4개 중 2개를 선택하는 Top-2 Routing이다.
+
+Chapter 3에서 공부한 일반적인 Transformer Block은 다음과 같이 구성된다.
+
+$$ h=x+\operatorname{Attention}(\operatorname{Norm}(x)) $$
+
+$$ y=h+\operatorname{FFN}(\operatorname{Norm}(h)) $$
+
+MoE Transformer에서는 일반적으로 두 번째 FFN 부분을 MoE Layer로 교체한다.
+
+$$ y=h+\operatorname{MoE}(\operatorname{Norm}(h)) $$
+
+Attention, RoPE, RMSNorm, Residual Connection 등은 그대로 유지할 수 있다.
+
+### 1.1 Expert란 무엇인가?
+
+Expert는 일반적으로 독립적인 FFN이다. 각각의 Expert는 서로 다른 Weight를 가진다.
+
+Chapter 3에서 공부한 SwiGLU를 사용한다면 Expert $e$는 다음과 같다.
+
+$$ E_e(x)= \left[ \operatorname{SiLU}(xW_{g,e}) \odot(xW_{u,e}) \right]W_{d,e} $$
+
+Tensor Shape은 다음과 같다.
+
+| Parameter             | Shape         |
+| --------------------- | ------------- |
+| Gate Weight $W_g$ | $[H,I]$   |
+| Up Weight $W_u$   | $[H,I]$   |
+| Down Weight $W_d$ | $[I,H]$   |
+| Expert 입력             | $[N_e,H]$ |
+| Expert 중간 결과          | $[N_e,I]$ |
+| Expert 출력             | $[N_e,H]$ |
+
+여기서 $N_e$는 해당 Expert에 배정된 Token 수다.
+
+중요한 점은 Expert마다 $N_e$가 달라질 수 있다는 것이다. 이것이 이후 GPU Kernel 최적화와 Load Balancing 문제의 출발점이다.
+
+## 2. Router와 Top-K Gating
+
+전체 Token 수를 $N=BS$, Hidden Dimension을 $H$, Expert 수를 $E$라고 하자.
+
+Transformer의 입력 Tensor를 펼치면
+
+$$ X\in\mathbb R^{N\times H} $$
+
+가 된다.
+
+Router는 일반적으로 작은 Linear Layer다.
+
+$$ W_r\in\mathbb R^{H\times E} $$
+
+$$ Z=XW_r $$
+
+$$ Z\in\mathbb R^{N\times E} $$
+
+각 Token에 대해 Expert별 점수를 계산하는 것이다.
+
+Softmax 기반 Router에서는
+
+$$ p_{i,e}= \frac{\exp(z_{i,e})} {\sum_{j=1}^{E}\exp(z_{i,j})} $$
+
+로 Expert별 확률을 계산한다.
+
+이후 상위 $K$개의 Expert를 선택한다.
+
+$$ \mathcal S_i=\operatorname{TopK}(p_i,K) $$
+
+선택된 Expert의 가중치를 다시 정규화하는 구성이라면
+
+$$ g_{i,e}= \begin{cases} \frac{p_{i,e}}{\sum_{j\in\mathcal S_i}p_{i,j}} & e\in\mathcal S_i\\ 0 & \text{otherwise} \end{cases} $$
+
+최종 MoE 출력은
+
+$$ \boxed{ y_i=\sum_{e\in\mathcal S_i}g_{i,e}E_e(x_i) } $$
+
+이다.
+
+모든 MoE가 Softmax와 Top-K 재정규화를 사용하는 것은 아니다. Sigmoid Routing, Top-1 비정규화, Expert별 Bias를 이용한 Routing 등 다양한 변형이 존재한다.
+
+### 2.1 Router 시뮬레이터
+
+Expert별 Router Logit을 직접 조절해 보자.
+
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+```{ojs}
+viewof rt_k = Inputs.radio([1, 2, 4, 8], {value: 2, label: "활성화할 Expert 수 (Top-K)", format: (k) => `Top-${k}`})
+viewof rt_logits = Inputs.form(
+  [2.5, 1.2, -0.5, 0.8, 1.8, -1.0, 0.3, 0.1].map((v, i) =>
+    Inputs.range([-3, 3], {value: v, step: 0.1, label: `Expert ${i} Logit`})
+  )
+)
+```
+
+```{ojs}
+{
+  const mx = d3.max(rt_logits);
+  const ex = rt_logits.map((z) => Math.exp(z - mx));
+  const sum = d3.sum(ex);
+  const rows = ex.map((v, i) => ({expert: `E${i}`, logit: rt_logits[i], p: v / sum}));
+  const top = d3.sort(rows, (d) => -d.p).slice(0, rt_k);
+  const topSum = d3.sum(top, (d) => d.p);
+  const picked = new Set(top.map((d) => d.expert));
+  const chart = Plot.plot({
+    height: 240,
+    marginLeft: 50,
+    x: {label: null, domain: rows.map((d) => d.expert)},
+    marginTop: 30,
+    y: {label: "Router 확률 P (%)", grid: true, percent: true, nice: true, insetTop: 16},
+    color: {domain: ["선택됨", "선택 안 됨"], range: ["#1f77b4", "#c8d1dc"], legend: true},
+    marks: [
+      Plot.barY(rows, {x: "expert", y: "p", fill: (d) => picked.has(d.expert) ? "선택됨" : "선택 안 됨"}),
+      Plot.text(rows, {x: "expert", y: "p", text: (d) => `${(100 * d.p).toFixed(1)}%`, dy: -8}),
+      Plot.ruleY([0])
+    ]
+  });
+  return html`${chart}
+  <p><b>선택된 Expert의 최종 Combine Weight</b></p>
+  ${simCards(top.map((d) => [`Expert ${d.expert.slice(1)}`, `${(100 * d.p / topSum).toFixed(2)}%`]))}
+  <p>활성화 비율: ${rt_k}/8 = ${(100 * rt_k / 8).toFixed(0)}%</p>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Expert별 기본 Logit(2.5, 1.2, -0.5, 0.8, 1.8, -1.0, 0.3, 0.1)과 확률, Top-2 결과(Expert 0 66.82%, Expert 4 33.18%, 활성화 비율 25%)만 남아 있어 위 Softmax와 Top-K 재정규화 수식으로 Observable JS 시뮬레이터를 다시 구현했습니다. Logit 입력 범위(-3~3)와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+Router의 역할은 단순한 분류기가 아니다. 모델 전체의 Language Modeling Loss를 최소화하는 방향으로 Token을 Expert에 배정하는 방법을 학습한다.
+
+Expert가 반드시 자연어, 수학, 코딩처럼 사람이 해석할 수 있는 분야별로 분리되는 것은 아니다. 문법, Token 유형, 문맥, 표현 공간의 특정 특징 등에 따라 분화될 수도 있다.
+
+### 2.2 Router는 어떻게 학습되는가?
+
+Top-K에서 Expert Index를 선택하는 연산 자체는 미분 가능하지 않다.
+
+그러나 선택된 Expert의 Combine Weight를 통해 Router에 Gradient를 전달할 수 있다.
+
+$$ \frac{\partial\mathcal L}{\partial g_{i,e}} = \left\langle \frac{\partial\mathcal L}{\partial y_i}, E_e(x_i) \right\rangle $$
+
+Expert 출력이 Loss를 감소시키는 방향으로 기여하면 Router의 해당 가중치도 학습될 수 있다.
+
+단, Top-1을 선택한 뒤 선택된 가중치를 무조건 1로 정규화하면 Task Loss에서 Router로 이어지는 이 Gradient 경로가 사라진다. 따라서 Top-1 Routing에서는 비정규화된 Gate Weight나 별도의 학습 방법이 중요하다.
+
+이러한 Router 학습의 불연속성과 Expert 선택의 불균형 때문에 MoE에는 별도의 Load Balancing 기법이 필요하다.
+
+## 3. Sparse Activation — Parameter 수와 FLOPs의 분리
+
+MoE가 대규모 언어 모델에서 중요한 가장 근본적인 이유다.
+
+Dense Model에서는 일반적으로 Parameter 수가 증가하면 Token당 연산량도 함께 증가한다. MoE에서는 전체 Parameter 중 일부만 활성화하므로 이 관계를 완화할 수 있다.
+
+### 3.1 Parameter 수 계산
+
+SwiGLU Expert 하나의 Parameter 수는 Bias를 제외하면
+
+$$ P_{\text{expert}}=3HI $$
+
+이다.
+
+Expert가 $E$개라면 전체 Expert Parameter 수는
+
+$$ P_{\text{total}}=3EHI $$
+
+하지만 Token 하나가 $K$개의 Expert만 사용한다면 활성화되는 Expert Parameter 수는
+
+$$ P_{\text{active}}=3KHI $$
+
+이다.
+
+따라서 Expert 부분의 활성화 비율은
+
+$$ \boxed{r_{\text{active}}=\frac KE} $$
+
+가 된다.
+
+### 3.2 FLOPs 계산
+
+Linear Layer의 Multiply-Accumulate를 2 FLOPs로 계산하면 Expert 하나의 Forward FLOPs는 Token당
+
+$$ F_{\text{expert}}=6HI $$
+
+이다.
+
+전체 Token이 $N$개라면 MoE Layer의 주요 연산량은
+
+$$ \boxed{F_{\text{MoE}}=6NKHI} $$
+
+Router의 Linear 연산까지 포함하면
+
+$$ F_{\text{router}}=2NHE $$
+
+$$ F_{\text{total}}\approx6NKHI+2NHE $$
+
+이다.
+
+Softmax, Top-K, SiLU, Combine 등의 연산은 여기서 제외했다.
+
+### 3.3 Dense와 MoE의 비교
+
+Hidden Dimension 4096, Intermediate Dimension 14336인 SwiGLU를 가정하자.
+
+| 항목                 | Dense   | MoE Top-2 |
+| ------------------ | ------- | --------- |
+| Expert 수           | 1       | 8         |
+| 활성 Expert 수        | 1       | 2         |
+| 전체 FFN Parameter   | 176.16M | 1.409B    |
+| 활성 FFN Parameter   | 176.16M | 352.32M   |
+| Token당 FFN FLOPs   | 352.32M | 704.64M   |
+| BF16 Weight Memory | 336 MiB | 2.625 GiB |
+
+MoE는 Dense보다 8배 많은 FFN Parameter를 보유하면서 2배의 FFN 연산만 수행한다.
+
+하지만 동일한 크기의 Dense FFN보다 연산량이 무조건 적은 것은 아니다. 어떤 Dense 모델을 비교 대상으로 삼느냐가 중요하다.
+
+### 3.4 MoE Parameter 및 FLOPs 계산기
+
+```{ojs}
+viewof pc_routed = Inputs.range([1, 512], {value: 64, step: 1, label: "Routed Experts"})
+viewof pc_shared = Inputs.range([0, 4], {value: 1, step: 1, label: "Shared Experts"})
+viewof pc_h = Inputs.range([512, 16384], {value: 4096, step: 512, label: "Hidden Dimension"})
+viewof pc_i = Inputs.range([256, 16384], {value: 2048, step: 256, label: "Expert Intermediate Size"})
+viewof pc_k = Inputs.range([1, 16], {value: 4, step: 1, label: "Top-K"})
+viewof pc_prec = Inputs.radio(new Map([["BF16", 2], ["FP8", 1], ["INT4", 0.5]]), {value: 2, label: "Weight Precision"})
+```
+
+```{ojs}
+{
+  const k = Math.min(pc_k, pc_routed);
+  const perExpert = 3 * pc_h * pc_i;
+  const router = pc_h * pc_routed;
+  const total = (pc_routed + pc_shared) * perExpert + router;
+  const active = (k + pc_shared) * perExpert + router;
+  const fmt = (v) => v >= 1e9 ? `${(v / 1e9).toFixed(3)}B` : `${(v / 1e6).toFixed(1)}M`;
+  return html`${simCards([
+    ["전체 Parameter", fmt(total)],
+    ["활성 Parameter", fmt(active)],
+    ["Weight Memory", `${(total * pc_prec / 2 ** 30).toFixed(2)} GiB`],
+    ["Token당 Forward FLOPs", `${(2 * active / 1e9).toFixed(3)} GFLOPs`]
+  ])}<p>활성 Parameter 비율: ${(100 * active / total).toFixed(2)}%</p>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 계산기의 기본값(Routed 64, Shared 1, Hidden 4096, Intermediate 2048, Top-K 4, BF16)과 결과 숫자(1.636B, 126.1M, 3.05 GiB, 0.252 GFLOPs, 7.71%)만 남아 있어 3.1~3.2절의 $3HI$, $6HI$, $2HE$ 수식으로 다시 구현했습니다. 원문 결과를 재현하려면 Router Weight($H\times E$)를 전체·활성 Parameter에 포함해야 해서 그렇게 계산했고, 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+MoE Layer 하나의 계산이다. Attention, Embedding, Quantization Scale 및 Metadata는 제외했다.
+
+여기서 반드시 기억해야 할 사실이 있다.
+
+**Sparse Activation은 연산량의 절감이지, 전체 Weight 저장 공간의 절감이 아니다.**
+
+671B Parameter 모델에서 37B만 활성화된다고 해서 37B 모델과 동일한 VRAM으로 서빙할 수 있는 것은 아니다.
+
+## 4. Token Dispatch와 Combine
+
+Router가 Expert를 선택했다고 해서 곧바로 Expert 연산을 실행할 수 있는 것은 아니다.
+
+GPU가 효율적으로 GEMM을 수행할 수 있도록 Token들을 Expert별로 재배치해야 한다.
+
+이 과정을 Token Dispatch라고 한다.
+
+예를 들어 Token 4개, Expert 4개, Top-2 Routing을 가정하자.
+
+| Token | 첫 번째 Expert | 두 번째 Expert |
+| ----- | ----------- | ----------- |
+| T0    | E0 (0.7)    | E2 (0.3)    |
+| T1    | E1 (0.6)    | E3 (0.4)    |
+| T2    | E0 (0.8)    | E1 (0.2)    |
+| T3    | E2 (0.5)    | E3 (0.5)    |
+
+### Token Permutation
+
+```{ojs}
+{
+  const routes = [["T0", "E0"], ["T0", "E2"], ["T1", "E1"], ["T1", "E3"], ["T2", "E0"], ["T2", "E1"], ["T3", "E2"], ["T3", "E3"]];
+  const colors = {E0: "#c6dbef", E1: "#fdd0a2", E2: "#c7e9c0", E3: "#dadaeb"};
+  const box = (text, bg) => html`<div style="border: 1px solid #9aa7b4; border-radius: 4px; padding: 4px 6px; margin: 3px 0; text-align: center; font-size: 0.85rem; background: ${bg};">${text}</div>`;
+  const col = (title, items) => {
+    const c = html`<div style="flex: 1 1 140px;"><div style="font-weight: 600; font-size: 0.85rem; text-align: center; margin-bottom: 4px;">${title}</div></div>`;
+    items.forEach((it) => c.append(it));
+    return c;
+  };
+  const tokens = ["T0", "T1", "T2", "T3"].map((t) => box(t, "#f5f8fb"));
+  const expanded = routes.map(([t, e]) => box(`${t} → ${e}`, colors[e]));
+  const sorted = d3.sort(routes, (r) => r[1]).map(([t, e], i) => box(`[${i}] ${e} ← ${t}`, colors[e]));
+  const arrow = () => html`<div style="align-self: center; font-size: 1.4rem; color: #777;">→</div>`;
+  const wrap = html`<div style="display: flex; gap: 10px; align-items: flex-start; max-width: 620px;"></div>`;
+  [col("원래 Token (N = 4)", tokens), arrow(), col("Expanded Assignment (NK = 8)", expanded), arrow(), col("Expert별로 정렬된 연속 메모리", sorted)].forEach((n) => wrap.append(n));
+  return wrap;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 통째로 사라지고 제목과 설명 문장만 남아 있어, 바로 위 표의 Routing 결과(T0→E0·E2, T1→E1·E3, T2→E0·E1, T3→E2·E3)로 Token이 8개의 Assignment로 늘어난 뒤 Expert별로 정렬되는 과정을 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+원래 4개의 Token이 Top-2 Routing으로 8개의 Expert Assignment가 되고, Expert별 연속적인 메모리 영역으로 재배치된다.
+
+### 4.1 Tensor Shape 변화
+
+| 단계              | Tensor Shape |
+| --------------- | ------------ |
+| Input           | $[N,H]$  |
+| Router Logits   | $[N,E]$  |
+| Expert Indices  | $[N,K]$  |
+| Routing Weights | $[N,K]$  |
+| Expanded Tokens | $[NK,H]$ |
+| Sorted Tokens   | $[NK,H]$ |
+| Expert Outputs  | $[NK,H]$ |
+| Combined Output | $[N,H]$  |
+
+Expert별 Token 수를
+
+$$ n_e=\sum_{i=1}^{N}\mathbf 1[e\in\mathcal S_i] $$
+
+라고 하면,
+
+$$ \sum_{e=1}^{E}n_e=NK $$
+
+이다.
+
+Expert별 메모리 시작 위치는 Prefix Sum으로 계산할 수 있다.
+
+$$ o_e=\sum_{j=0}^{e-1}n_j $$
+
+따라서 Expert $e$의 입력은
+
+```python
+expert_input = sorted_tokens[offset[e]:offset[e + 1]]
+```
+
+처럼 접근할 수 있다.
+
+### 4.2 Combine
+
+Expert 계산이 끝나면 원래 Token 순서로 복원하고 Routing Weight를 곱한다.
+
+$$ y_0=0.7E_0(x_0)+0.3E_2(x_0) $$
+
+$$ y_1=0.6E_1(x_1)+0.4E_3(x_1) $$
+
+GPU에서는 일반적으로 Gather, Scatter-Add, Unpermute 등의 연산으로 구현한다.
+
+MoE의 전체 실행 구조는 다음과 같다.
+
+```{mermaid}
+flowchart TB
+  I["Input Hidden States"] --> R["Router + Top-K"]
+  R --> D["Dispatch / Permute"]
+  D --> E0["E0"]
+  D --> E1["E1"]
+  D --> E2["E2"]
+  D --> E3["E3"]
+  E0 --> C["Unpermute + Combine"]
+  E1 --> C
+  E2 --> C
+  E3 --> C
+  C --> O["Output Hidden States"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 한 줄씩 남은 라벨(Input Hidden States, Router + Top-K, Dispatch / Permute, E0~E3, Unpermute + Combine, Output Hidden States)을 원래 순서대로 연결해 구조도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 배치와 화살표는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+단일 GPU MoE에서도 이 과정이 필요하다. Expert Parallelism을 적용하면 Dispatch와 Combine 사이에 GPU 간 통신이 추가된다.
+
+## 5. Expert Capacity와 Load Imbalance
+
+Router가 모든 Token을 특정 Expert에 집중시킨다면 어떻게 될까?
+
+Expert 8개를 가지고 있지만 실제로 Expert 0과 Expert 1만 계속 사용한다면 나머지 Expert는 제대로 학습되지 않는다.
+
+이러한 현상을 Routing Collapse 또는 Expert Collapse라고 부른다.
+
+### 5.1 Expert Capacity
+
+균등한 Routing을 가정하면 Expert당 평균 Assignment 수는
+
+$$ \bar n=\frac{NK}{E} $$
+
+이다.
+
+Capacity Factor를 $c$라고 정의하면 Expert 하나가 처리할 수 있는 최대 Token 수를 다음과 같이 설정할 수 있다.
+
+$$ \boxed{ C=\left\lceil c\frac{NK}{E}\right\rceil } $$
+
+예를 들어,
+
+- Token 수: 1024
+- Expert 수: 8
+- Top-K: 2
+- Capacity Factor: 1.25
+
+라면 평균 Expert Load는 256이고 Capacity는 320이다.
+
+Expert 0에 Token 400개가 배정되면 80개가 Capacity를 초과한다.
+
+### 5.2 Load Balancing 시뮬레이터
+
+1024 Tokens · 8 Experts · Top-2
+
+```{ojs}
+viewof lb_skew = Inputs.range([0, 75], {value: 45, step: 1, label: "Expert 0으로 집중되는 정도 (%)"})
+viewof lb_cf = Inputs.range([1, 2], {value: 1.25, step: 0.05, label: "Capacity Factor"})
+```
+
+```{ojs}
+{
+  const N = 1024, E = 8, K = 2, NK = N * K;
+  const cap = Math.ceil(lb_cf * NK / E);
+  const n0 = Math.min(N, Math.round(N * (K / E + lb_skew / 100)));
+  const rest = NK - n0;
+  const loads = [n0, ...d3.range(E - 1).map((i) => Math.floor(rest / (E - 1)) + (i < rest % (E - 1) ? 1 : 0))];
+  const rows = loads.map((n, e) => ({expert: `E${e}`, kept: Math.min(n, cap), dropped: Math.max(0, n - cap)}));
+  const over = d3.sum(rows, (d) => d.dropped);
+  const long = rows.flatMap((d) => [
+    {expert: d.expert, part: "처리", n: d.kept},
+    {expert: d.expert, part: "Capacity 초과", n: d.dropped}
+  ]);
+  const chart = Plot.plot({
+    height: 240,
+    marginLeft: 50,
+    x: {label: null, domain: rows.map((d) => d.expert)},
+    y: {label: "Assignment 수", grid: true},
+    color: {domain: ["처리", "Capacity 초과"], range: ["#1f77b4", "#d62728"], legend: true},
+    marks: [
+      Plot.barY(long, {x: "expert", y: "n", fill: "part"}),
+      Plot.ruleY([cap], {stroke: "#333", strokeDasharray: "4,3"}),
+      Plot.text([{e: "E7", y: cap}], {x: "e", y: "y", text: (d) => `Capacity ${d.y}`, dy: -8}),
+      Plot.ruleY([0])
+    ]
+  });
+  return html`${chart}${simCards([
+    ["초과 Assignment", `${over}`],
+    ["Assignment Drop 비율", `${(100 * over / NK).toFixed(2)}%`],
+    ["최대 Expert Load / 평균", `${(d3.max(loads) / (NK / E)).toFixed(2)}배`],
+    ["고정 Capacity 버퍼 슬롯", (E * cap).toLocaleString("en-US")]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 기본값(집중도 45%, Capacity Factor 1.25)과 결과 숫자(397, 19.38%, 2.80배, 2,560)만 남아 있어 5.1절의 Capacity 수식으로 다시 구현했습니다. "집중도"의 계산 방식은 남아 있지 않아, Token 하나가 Expert 0을 선택할 확률을 균등 값 $K/E$에 집중도를 더한 값으로 두고 나머지 Assignment를 다른 Expert에 고르게 나누는 방식으로 역산했습니다(이 방식으로 원문 숫자 4개가 모두 재현됩니다). 입력 범위와 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+초과 Assignment를 Drop하는 Capacity-limited MoE를 가정했다. Token 자체가 완전히 삭제되는 비율과는 다르다.
+
+### 5.3 Capacity 초과 처리 방법
+
+| 방식             | 처리 방법                       | 단점                        |
+| -------------- | --------------------------- | ------------------------- |
+| Token Dropping | 초과 Assignment의 Expert 연산 생략 | 학습 품질 저하 가능               |
+| Rerouting      | 다른 Expert에 재배정              | Routing 의미 변경             |
+| Padding        | Expert 입력을 고정 Capacity까지 채움 | 불필요한 FLOPs                |
+| Dropless MoE   | 모든 Assignment 처리            | 가변 Shape, 메모리 및 부하 관리 어려움 |
+
+MegaBlocks 같은 접근법은 가변적인 Expert Load를 효율적으로 처리하여 Token Dropping 없이 MoE를 학습하는 데 초점을 맞췄다.
+
+Dropless라고 해서 Load Balancing이 필요 없어지는 것은 아니다. 특정 GPU에 연산이 몰리면 전체 분산 시스템이 해당 GPU를 기다려야 하기 때문이다.
+
+## 6. Load Balancing Loss의 수학적 원리
+
+대표적인 방식은 Switch Transformer 계열의 Auxiliary Loss다.
+
+Expert $e$에 배정된 Assignment 비율을
+
+$$ f_e=\frac{n_e}{NK} $$
+
+라고 하자.
+
+Router가 Expert $e$에 부여한 평균 확률은
+
+$$ P_e=\frac1N\sum_{i=1}^{N}p_{i,e} $$
+
+이다.
+
+이때 Load Balancing Loss를 다음과 같이 정의할 수 있다.
+
+$$ \boxed{ \mathcal L_{\text{balance}} =E\sum_{e=1}^{E}f_eP_e } $$
+
+전체 학습 Loss는
+
+$$ \mathcal L= \mathcal L_{\text{LM}} +\lambda\mathcal L_{\text{balance}} $$
+
+가 된다.
+
+여기서는 $f_e$를 전체 Assignment 수로 정규화했다. 구현에 따라 Token 수로 나누어 Loss의 크기가 Top-K 배만큼 달라질 수 있다.
+
+### 6.1 균등한 Routing
+
+모든 Expert가 동일한 Load와 평균 확률을 가진다면
+
+$$ f_e=P_e=\frac1E $$
+
+이므로
+
+$$ \mathcal L_{\text{balance}} =E\times E\times\frac1{E^2}=1 $$
+
+이다.
+
+### 6.2 Routing Collapse
+
+Top-1 Routing에서 모든 Token이 Expert 0을 선택하고 Router 확률도 Expert 0에 집중되면
+
+$$ f_0=P_0=1 $$
+
+따라서
+
+$$ \mathcal L_{\text{balance}}=E $$
+
+가 된다.
+
+### 6.3 Gradient는 어떻게 흐르는가?
+
+$f_e$는 Top-K 결과를 집계한 값이므로 일반적으로 미분하지 않는다.
+
+반면 $P_e$는 Router의 Softmax 결과이므로 미분 가능하다.
+
+$$ \frac{\partial\mathcal L_{\text{balance}}} {\partial p_{i,e}} =\frac EN f_e $$
+
+Softmax Logit에 대한 Gradient는
+
+$$ \frac{\partial\mathcal L_{\text{balance}}} {\partial z_{i,j}} = \frac EN p_{i,j} \left(f_j-\sum_e f_ep_{i,e}\right) $$
+
+가 된다.
+
+즉, 과도하게 사용되는 Expert의 확률을 낮추는 방향으로 학습을 유도한다.
+
+### 6.4 Auxiliary Loss의 Trade-off
+
+#### Load Balancing Loss의 가중치
+
+```{ojs}
+viewof aux_coef = Inputs.range([0.0001, 1], {value: 0.01, transform: Math.log, format: (x) => x < 0.001 ? x.toExponential(1) : x.toFixed(3), label: "Auxiliary Loss Coefficient"})
+```
+
+```{ojs}
+{
+  const xs = d3.range(-4, 0.001, 0.05).map((t) => 10 ** t);
+  const imbalance = (a) => 1 / (1 + (a / 0.003) ** 1.2);
+  const risk = (a) => 1 / (1 + (0.1 / a) ** 1.2);
+  const rows = xs.flatMap((a) => [
+    {a, v: imbalance(a), s: "Load Imbalance"},
+    {a, v: risk(a), s: "과도한 균등화의 위험"}
+  ]);
+  return Plot.plot({
+    height: 260,
+    marginLeft: 50,
+    x: {type: "log", label: "Auxiliary Loss Coefficient (log scale)"},
+    y: {label: "상대적 크기 (정성적)", domain: [0, 1], ticks: []},
+    color: {domain: ["Load Imbalance", "과도한 균등화의 위험"], range: ["#d62728", "#1f77b4"], legend: true},
+    marks: [
+      Plot.line(rows, {x: "a", y: "v", stroke: "s", strokeWidth: 2}),
+      Plot.ruleX([aux_coef], {stroke: "#333", strokeDasharray: "4,3"}),
+      Plot.text([aux_coef], {x: (d) => d, y: 1, text: (d) => `현재 ${d.toFixed(3)}`, dy: -6, frameAnchor: "top"})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 개념도의 제목, 계수 기본값(0.010), 범례(Load Imbalance, 과도한 균등화의 위험)만 남아 있어 계수에 따라 두 위험이 반대로 움직이는 정성적인 곡선으로 다시 그렸습니다. 곡선의 모양과 계수 범위는 임의로 정한 것이며 실제 실험 결과가 아니라서 원본 그림과 다를 수 있습니다.
+:::
+
+정성적인 개념도이며 실제 실험 결과나 특정 모델의 최적 계수를 의미하지 않는다.
+
+Auxiliary Loss가 지나치게 작으면 Routing Collapse가 발생할 수 있다.
+
+반대로 지나치게 크면 모델이 실제로 필요한 Expert를 선택하는 것보다 Expert 사용량을 균등하게 만드는 데 집중할 수 있다.
+
+이것이 DeepSeek-V3에서 Auxiliary-Loss-Free Load Balancing을 도입한 배경이다.
+
+## 7. 실제 PyTorch 구현 — Single GPU MoE
+
+지금까지 배운 Router, Top-K, Dispatch, Expert FFN, Combine을 직접 구현해 보자.
+
+다음 코드는 외부 MoE 프레임워크 없이 PyTorch만 사용한다.
+
+```python
+# moe.py
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class Expert(nn.Module):
+    def __init__(self, hidden, intermediate):
+        super().__init__()
+        self.gate_up = nn.Linear(
+            hidden,
+            2 * intermediate,
+            bias=False,
+        )
+        self.down = nn.Linear(
+            intermediate,
+            hidden,
+            bias=False,
+        )
+
+    def forward(self, x):
+        gate, up = self.gate_up(x).chunk(2, dim=-1)
+        return self.down(F.silu(gate) * up)
+
+
+class MoE(nn.Module):
+    def __init__(
+        self,
+        hidden,
+        intermediate,
+        num_experts=8,
+        top_k=2,
+        num_shared=0,
+        # ---- 여기부터 복원한 코드 ----
+    ):
+        super().__init__()
+        assert 1 <= top_k <= num_experts
+        self.num_experts = num_experts
+        self.top_k = top_k
+        self.router = nn.Linear(
+            hidden, num_experts, bias=False
+        )
+        self.experts = nn.ModuleList([
+            Expert(hidden, intermediate)
+            for _ in range(num_experts)
+        ])
+        self.shared = nn.ModuleList([
+            Expert(hidden, intermediate)
+            for _ in range(num_shared)
+        ])
+
+    def forward(self, x):
+        shape = x.shape
+        x = x.reshape(-1, shape[-1])
+        n = x.shape[0]
+
+        probs = self.router(x).float().softmax(dim=-1)
+        weights, indices = probs.topk(self.top_k, dim=-1)
+        weights = weights / weights.sum(dim=-1, keepdim=True)
+
+        flat_experts = indices.flatten()
+        flat_weights = weights.flatten().to(x.dtype)
+        token_ids = torch.arange(
+            n, device=x.device
+        ).repeat_interleave(self.top_k)
+
+        output = torch.zeros_like(x)
+        for e, expert in enumerate(self.experts):
+            mask = flat_experts == e
+            if not mask.any():
+                continue
+            ids = token_ids[mask]
+            y = expert(x[ids]) * flat_weights[mask].unsqueeze(-1)
+            output = output.index_add(0, ids, y)
+
+        for expert in self.shared:
+            output = output + expert(x)
+
+        counts = torch.bincount(
+            flat_experts, minlength=self.num_experts
+        )
+        f = counts.float() / (n * self.top_k)
+        P = probs.mean(dim=0)
+        aux_loss = self.num_experts * (f * P).sum()
+
+        return output.reshape(shape), aux_loss, counts
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `MoE.__init__`의 인자 목록(`num_shared=0,`)에서 잘려 있어, 뒷부분을 1차 복원했습니다. 7.1절의 호출 방식(`output, aux_loss, counts = model(x)`), 7.2절이 인용한 `for e, expert in enumerate(self.experts):`와 `ids = token_ids[mask]`, 6절의 $E\sum_e f_eP_e$ 정의에 맞춰 작성했으며 원본 코드와 다를 수 있습니다.
+:::
+
+### 7.1 실행 및 학습
+
+```python
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+model = MoE(
+    hidden=512,
+    intermediate=1024,
+    num_experts=8,
+    top_k=2,
+    num_shared=1,
+).to(device)
+
+optimizer = torch.optim.AdamW(
+    model.parameters(), lr=1e-3
+)
+
+for step in range(20):
+    x = torch.randn(4, 128, 512, device=device)
+    target = torch.randn_like(x)
+
+    optimizer.zero_grad(set_to_none=True)
+    output, aux_loss, counts = model(x)
+
+    task_loss = F.mse_loss(output, target)
+    loss = task_loss + 0.01 * aux_loss
+    loss.backward()
+    optimizer.step()
+
+    print(
+        f"step={step}",
+        f"loss={loss.item():.4f}",
+        f"aux={aux_loss.item():.4f}",
+        f"load={counts.tolist()}",
+    )
+```
+
+이 코드는 실제 Gradient가 흐르는 MoE 구현이다.
+
+다만 랜덤 데이터를 이용한 MSE 학습이므로 의미 있는 Expert Specialization을 검증하는 실험은 아니다.
+
+### 7.2 이 구현이 느린 이유
+
+Chapter 1\~2의 GPU 지식을 적용하면 여러 문제를 발견할 수 있다.
+
+```python
+for e, expert in enumerate(self.experts):
+```
+
+Expert마다 별도의 GEMM Kernel이 실행된다.
+
+또한
+
+```python
+ids = token_ids[mask]
+```
+
+와 같은 가변 크기 Indexing은 추가적인 메모리 접근 및 GPU-CPU 동기화를 유발할 수 있다.
+
+Expert가 256개라면 Python Loop와 작은 GEMM이 엄청나게 많아질 수 있다.
+
+실제 MoE 엔진에서는 이 문제를 Grouped GEMM으로 해결한다.
+
+## 8. Grouped GEMM
+
+Chapter 2에서 GEMM의 Shape과 Tiling이 GPU 성능에 얼마나 중요한지 공부했다.
+
+MoE에서는 Expert마다 GEMM의 $M$ Dimension이 다르다.
+
+$$ X_e\in\mathbb R^{n_e\times H} $$
+
+$$ W_e\in\mathbb R^{H\times I} $$
+
+$$ Y_e=X_eW_e $$
+
+예를 들어 Expert 4개의 Token 수가 각각 128, 32, 256, 64라면 다음 네 개의 GEMM을 수행해야 한다.
+
+| Expert | GEMM Shape (M, N, K) |
+| ------ | -------------------- |
+| E0     | (128, I, H)          |
+| E1     | (32, I, H)           |
+| E2     | (256, I, H)          |
+| E3     | (64, I, H)           |
+
+### 8.1 일반 GEMM, Batched GEMM, Grouped GEMM
+
+Grouped GEMM은 서로 다른 크기의 GEMM 작업들을 하나의 Kernel에서 스케줄링할 수 있다.
+
+Batched GEMM은 동일한 Shape의 행렬 곱셈을 묶어 처리하기에 적합하다.
+
+하지만 MoE에서는 Expert마다 Token 수가 다르기 때문에 Padding이 필요할 수 있다.
+
+위 예제에서 실제 Token Assignment는
+
+$$ 128+32+256+64=480 $$
+
+이다.
+
+모든 Expert를 256개까지 Padding하면
+
+$$ 4\times256=1024 $$
+
+가 된다.
+
+유효 연산 비율은
+
+$$ \frac{480}{1024}=46.875\% $$
+
+에 불과하다.
+
+Grouped GEMM은 이러한 Padding을 크게 줄일 수 있다.
+
+### 8.2 GPU 내부 스케줄링
+
+Expert별 GEMM Tile 크기를 $B_M,B_N$이라고 하면 필요한 Tile 수는
+
+$$ T_e= \left\lceil\frac{n_e}{B_M}\right\rceil \left\lceil\frac{I}{B_N}\right\rceil $$
+
+이다.
+
+전체 Tile 수는
+
+$$ T_{\text{total}}=\sum_eT_e $$
+
+Grouped GEMM Kernel은 전체 Tile ID를 Expert ID와 해당 Expert 내부의 Tile 좌표로 변환한다.
+
+```python
+# Grouped GEMM Kernel의 개념적 구조
+tile_id = program_id()
+expert_id = find_expert(tile_id, tile_offsets)
+local_tile = tile_id - tile_offsets[expert_id]
+
+x_ptr = input_base + token_offsets[expert_id] * H
+w_ptr = weight_base + expert_id * H * I
+
+# Expert별 GEMM Tile 계산
+```
+
+실제 구현에서는 Prefix Sum, Persistent CTA Scheduling, Tensor Core MMA, TMA, Warp Specialization 등을 사용할 수 있다.
+
+### 8.3 Tile Utilization 계산기
+
+```{ojs}
+viewof tu_tile = Inputs.radio([16, 32, 64, 128], {value: 64, label: "GEMM M Tile Size"})
+viewof tu_n = Inputs.form(
+  [128, 32, 256, 64].map((v, i) =>
+    Inputs.range([0, 512], {value: v, step: 1, label: `Expert ${i} Token 수`})
+  )
+)
+```
+
+```{ojs}
+{
+  const rows = tu_n.map((n, e) => {
+    const padded = Math.ceil(n / tu_tile) * tu_tile;
+    return {expert: `E${e}`, n, pad: padded - n};
+  });
+  const real = d3.sum(rows, (d) => d.n);
+  const pad = d3.sum(rows, (d) => d.pad);
+  const long = rows.flatMap((d) => [
+    {expert: d.expert, part: "실제 Token", v: d.n},
+    {expert: d.expert, part: "Tile Padding", v: d.pad}
+  ]);
+  const chart = Plot.plot({
+    height: 220,
+    marginLeft: 50,
+    x: {label: null, domain: rows.map((d) => d.expert)},
+    y: {label: "M 방향 Row 수", grid: true},
+    color: {domain: ["실제 Token", "Tile Padding"], range: ["#1f77b4", "#ff7f0e"], legend: true},
+    marks: [Plot.barY(long, {x: "expert", y: "v", fill: "part"}), Plot.ruleY([0])]
+  });
+  const util = real + pad === 0 ? 0 : 100 * real / (real + pad);
+  return html`${chart}${simCards([
+    ["유효 M Tile Utilization", `${util.toFixed(1)}%`],
+    ["M Tile Padding", `${pad}`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Tile 크기 선택지(16, 32, 64, 128), Expert별 Token 수(128, 32, 256, 64), 결과 숫자(93.8%, Padding 32)만 남아 있어 8.2절의 $\lceil n_e/B_M\rceil$ 수식으로 다시 구현했습니다. 원문에는 어떤 Tile 크기가 선택되어 있었는지 남아 있지 않아, 원문 결과를 재현하는 64를 기본값으로 역산했습니다. Token 수 입력 범위(0~512)와 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+GEMM의 M축 Tile 낭비만 계산한다. 실제 Tensor Core Utilization과 동일한 값은 아니다.
+
+Grouped GEMM을 사용하더라도 Tile 내부의 낭비는 여전히 존재할 수 있다.
+
+작은 Expert GEMM에 큰 Tile을 적용하면 연산 효율이 떨어질 수 있고, 너무 작은 Tile을 적용하면 Weight Reuse가 감소할 수 있다.
+
+결국 Chapter 2에서 공부한 Auto-tuning 문제가 다시 등장한다.
+
+## 9. Expert Parallelism의 기본 원리
+
+지금까지는 모든 Expert가 하나의 GPU에 존재한다고 가정했다.
+
+하지만 Expert가 수백 개라면 Weight 자체가 하나의 GPU에 들어가지 않을 수 있다.
+
+Expert Parallelism은 서로 다른 Expert를 서로 다른 GPU에 배치한다.
+
+### EP=4, Expert=8
+
+```{mermaid}
+flowchart TB
+  R["Router<br/>Token별 Expert 선택"]
+  subgraph G0["GPU 0"]
+    E0["Expert 0"]
+    E1["Expert 1"]
+  end
+  subgraph G1["GPU 1"]
+    E2["Expert 2"]
+    E3["Expert 3"]
+  end
+  subgraph G2["GPU 2"]
+    E4["Expert 4"]
+    E5["Expert 5"]
+  end
+  subgraph G3["GPU 3"]
+    E6["Expert 6"]
+    E7["Expert 7"]
+  end
+  R -->|Token 전송| G0
+  R -->|Token 전송| G1
+  R -->|Token 전송| G2
+  R -->|Token 전송| G3
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 통째로 사라지고 제목(EP=4, Expert=8)과 설명 문장만 남아 있어, Expert 8개를 GPU 4개에 2개씩 균등하게 배치한 그림을 새로 그렸습니다. Expert 번호의 배치 순서는 추정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+각 GPU는 전체 Expert의 일부만 보유한다. Router가 선택한 Expert의 위치에 따라 Token을 다른 GPU로 전송한다.
+
+EP Degree를 $q$라고 하면 균등 분할 시 GPU당 Expert 수는
+
+$$ E_{\text{local}}=\frac Eq $$
+
+이다.
+
+GPU당 Expert Weight Memory는
+
+$$ \boxed{ M_{\text{expert}}=\frac{3EHIb}{q} } $$
+
+로 줄어든다.
+
+여기서 $b$는 Parameter 하나의 Byte 수다.
+
+### 9.1 EP와 TP의 근본적인 차이
+
+| 항목     | Tensor Parallelism | Expert Parallelism       |
+| ------ | ------------------ | ------------------------ |
+| 분할 대상  | 하나의 Weight Matrix  | 서로 다른 Expert             |
+| GPU 연산 | 같은 레이어의 부분 연산      | 서로 다른 Token의 Expert 연산   |
+| 통신     | All-Reduce 등       | All-to-All               |
+| 연산 분포  | 비교적 정적             | Router에 따라 동적            |
+| 주요 병목  | Collective 비용      | Load Imbalance, Token 이동 |
+
+TP는 Weight Matrix를 쪼갠다.
+
+EP는 서로 다른 Weight Matrix를 각 GPU에 배치하고 입력 Token을 이동시킨다.
+
+이 차이를 정확하게 이해해야 한다.
+
+## 10. All-to-All Communication
+
+Chapter 5에서 공부한 All-to-All Collective가 MoE에서 핵심적으로 사용된다.
+
+### 10.1 Dispatch Matrix
+
+GPU가 4개라고 하자.
+
+각 GPU에서 다른 GPU로 전송할 Token Assignment 수를 다음 행렬로 표현할 수 있다.
+
+$$ C= \begin{bmatrix} 4&2&1&1\\ 1&3&2&2\\ 2&1&4&1\\ 1&2&1&4 \end{bmatrix} $$
+
+행은 Source GPU, 열은 Destination GPU다.
+
+#### All-to-All Token Exchange
+
+```{ojs}
+{
+  const C = [[4, 2, 1, 1], [1, 3, 2, 2], [2, 1, 4, 1], [1, 2, 1, 4]];
+  const cells = C.flatMap((row, s) => row.map((v, d) => ({
+    src: `GPU ${s}`, dst: `GPU ${d}`, v, kind: s === d ? "Local Assignment" : "Remote Assignment"
+  })));
+  const gpus = ["GPU 0", "GPU 1", "GPU 2", "GPU 3"];
+  return Plot.plot({
+    width: 420,
+    height: 300,
+    marginLeft: 90,
+    marginTop: 40,
+    x: {domain: gpus, axis: "top", label: "Destination GPU"},
+    y: {domain: gpus, label: "Source GPU"},
+    color: {domain: ["Local Assignment", "Remote Assignment"], range: ["#9ecae1", "#fdae6b"], legend: true},
+    marks: [
+      Plot.cell(cells, {x: "dst", y: "src", fill: "kind", inset: 2}),
+      Plot.text(cells, {x: "dst", y: "src", text: "v", fontSize: 16, fontWeight: "bold"})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 사라지고 제목과 범례(Local Assignment, Remote Assignment)만 남아 있어, 위 Dispatch Matrix $C$를 Source GPU와 Destination GPU의 격자로 새로 그렸습니다. 대각선 칸이 같은 GPU 안에서 처리되는 Local Assignment입니다. 원본 그림과 다를 수 있습니다.
+:::
+
+All-to-All 이후 GPU 0은 모든 GPU에서 자신이 담당하는 Expert의 Token을 받는다.
+
+GPU 0의 Receive Count는
+
+$$ 4+1+2+1=8 $$
+
+이다.
+
+일반적으로 Send Count와 Receive Count는 GPU마다 다를 수 있다.
+
+따라서 MoE에서는 Variable-size All-to-All(All-to-All-v)이 중요하다.
+
+PyTorch에서는 `all_to_all_single()`의 `input_split_sizes`, `output_split_sizes`로 이를 구현할 수 있다.
+
+### 10.2 전체 Forward 실행 순서
+
+```{mermaid}
+flowchart TB
+  A["Router + Top-K<br/>(각 GPU의 Local Token)"] --> B["Destination Rank별<br/>Token 정렬"]
+  B --> C["Dispatch<br/>All-to-All ①"]
+  C --> D["Local Expert 연산"]
+  D --> E["Return<br/>All-to-All ②"]
+  E --> F["Unpermute + Combine"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 Forward 실행 순서 그림이 통째로 사라져, 아래 본문(Forward에 All-to-All 두 번)과 12절의 다섯 단계 설명에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+Backward에서는 이 통신 경로가 역순으로 실행된다.
+
+따라서 일반적인 EP 학습에서 MoE Layer 하나는 Forward에 두 번, Backward에 두 번, 총 네 번의 Token All-to-All을 필요로 한다.
+
+## 11. Expert Parallelism의 통신량 계산
+
+EP Group 전체의 Token 수를 $N$, Top-K를 $K$, Hidden Dimension을 $H$, Dtype 크기를 $b$라고 하자.
+
+전체 Expert Assignment 수는 $NK$다.
+
+한 Assignment의 Hidden State 크기는
+
+$$ Q=Hb $$
+
+이다.
+
+EP Degree가 $q$이고 Expert 선택이 균등하며 GPU 위치와 독립적이라면 Local Assignment 비율은 평균적으로
+
+$$ r_{\text{local}}=\frac1q $$
+
+이다.
+
+따라서 Dispatch에서 실제 GPU 사이로 전송되는 전체 Payload는
+
+$$ V_{\text{dispatch}} \approx NKHb\left(1-\frac1q\right) $$
+
+이다.
+
+Forward에서는 Dispatch와 Return이 필요하므로
+
+$$ \boxed{ V_{\text{forward}} \approx2NKHb\left(1-\frac1q\right) } $$
+
+학습에서는 Backward까지 포함하여
+
+$$ \boxed{ V_{\text{training}} \approx4NKHb\left(1-\frac1q\right) } $$
+
+가 된다.
+
+이 수식은 모든 Expert Assignment를 독립적으로 전송하고, Forward와 Backward의 Dtype 크기가 동일한 경우다.
+
+### 11.1 EP 통신량 계산기
+
+```{ojs}
+viewof epc_q = Inputs.range([1, 64], {value: 8, step: 1, label: "EP Degree"})
+viewof epc_n = Inputs.range([1, 8192], {value: 1024, step: 1, label: "GPU당 입력 Token 수"})
+viewof epc_k = Inputs.range([1, 16], {value: 8, step: 1, label: "Top-K"})
+viewof epc_h = Inputs.range([512, 16384], {value: 7168, step: 512, label: "Hidden Dimension"})
+viewof epc_b = Inputs.radio(new Map([["BF16", 2], ["FP8", 1]]), {value: 2, label: "Communication Precision"})
+viewof epc_bw = Inputs.range([1, 400], {value: 50, step: 1, label: "GPU당 Effective Bandwidth (GB/s)"})
+viewof epc_layers = Inputs.range([1, 128], {value: 58, step: 1, label: "MoE Layer 수"})
+```
+
+```{ojs}
+{
+  const dispatch = epc_n * epc_k * epc_h * epc_b * (1 - 1 / epc_q);
+  const fwd = 2 * dispatch;
+  return simCards([
+    ["GPU당 Dispatch Payload", `${(dispatch / 2 ** 20).toFixed(2)} MiB`],
+    ["Layer당 Forward 전송량", `${(fwd / 2 ** 20).toFixed(2)} MiB`],
+    ["GPU당 전체 Forward 전송량", `${(fwd * epc_layers / 2 ** 30).toFixed(2)} GiB`],
+    ["Layer당 Forward 통신 시간", `${(fwd / (epc_bw * 1e9) * 1e3).toFixed(3)} ms`]
+  ]);
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 계산기의 기본값(EP 8, Token 1024, Top-K 8, Hidden 7168, BF16, 50 GB/s, 58 Layer)과 결과 숫자(98.00 MiB, 196.00 MiB, 11.10 GiB, 4.110 ms)만 남아 있어 위 $V_{\text{dispatch}}$, $V_{\text{forward}}$ 수식을 GPU당 입력 Token 수에 적용해 다시 구현했습니다. Bandwidth는 GB/s를 $10^9$ Byte/s로 계산해야 원문 시간이 재현됩니다. 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+GPU당 송신 Payload 기준. 균등 Routing, 동일한 전송 Dtype, Latency 및 Overlap 제외. 실제 All-to-All 성능은 Topology와 혼잡도에 따라 달라진다.
+
+### 11.2 Alpha-Beta Model
+
+GPU당 원격 전송량이 $Q$라면 단순 Pairwise All-to-All 모델에서는
+
+$$ T_{\text{A2A}}\approx (q-1)\alpha+\frac Q{BW_{\text{eff}}} $$
+
+로 근사할 수 있다.
+
+EP Degree를 증가시키면 Weight Memory는 감소한다.
+
+하지만 통신 상대 GPU 수와 통신 Latency가 증가할 수 있다.
+
+특히 Decode에서는 전송할 Token 수가 적어 Bandwidth보다 Latency가 더 중요한 병목이 될 수 있다.
+
+## 12. 실제 PyTorch 구현 — Distributed Expert Parallelism
+
+이번에는 실제 GPU 간 All-to-All을 사용해 Expert Parallelism을 구현한다.
+
+핵심은 다음 다섯 단계다.
+
+1. Expert ID를 Destination Rank로 변환
+2. Destination Rank별 Token 정렬
+3. Variable-size All-to-All
+4. Local Expert 연산
+5. 역방향 All-to-All 및 Combine
+
+### 12.1 Autograd를 지원하는 All-to-All
+
+일반적인 `torch.distributed.all_to_all_single()`을 그대로 호출하는 것만으로는 원하는 Autograd 연결이 보장되지 않는다.
+
+따라서 교육용 Custom Autograd Function을 구현하자.
+
+```python
+# ep.py
+import torch
+import torch.nn as nn
+import torch.distributed as dist
+from moe import Expert
+
+
+class AllToAll(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx, x, send_splits, recv_splits
+    ):
+        ctx.send_splits = send_splits
+        ctx.recv_splits = recv_splits
+        output = x.new_empty(
+            (sum(recv_splits), *x.shape[1:])
+        )
+        dist.all_to_all_single(
+            output,
+            x.contiguous(),
+            output_split_sizes=recv_splits,
+            input_split_sizes=send_splits,
+        )
+        return output
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        grad_input = grad_output.new_empty(
+            (
+                sum(ctx.send_splits),
+                *grad_output.shape[1:],
+            )
+            # ---- 여기부터 복원한 코드 ----
+        )
+        dist.all_to_all_single(
+            grad_input,
+            grad_output.contiguous(),
+            output_split_sizes=ctx.send_splits,
+            input_split_sizes=ctx.recv_splits,
+        )
+        return grad_input, None, None
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `backward()`에서 `grad_input` 버퍼를 만드는 도중에 잘려 있어, 뒷부분을 1차 복원했습니다. 바로 아래 본문(Forward의 송신·수신 방향을 뒤집어 Gradient를 돌려보냄)에 맞춰 `send_splits`와 `recv_splits`를 바꿔 `all_to_all_single()`을 호출하도록 작성했으며 원본 코드와 다를 수 있습니다.
+:::
+
+Forward에서 A GPU가 B GPU에 Tensor를 보냈다면 Backward에서는 B GPU가 해당 Tensor의 Gradient를 A GPU에 보내야 한다.
+
+이 원리를 구현한 것이다.
+
+### 12.2 Expert Parallel MoE
+
+```python
+class ExpertParallelMoE(nn.Module):
+    def __init__(
+        self,
+        hidden,
+        intermediate,
+        num_experts,
+        top_k=2,
+    ):
+        super().__init__()
+        self.rank = dist.get_rank()
+        self.world = dist.get_world_size()
+        assert num_experts % self.world == 0
+        assert 1 <= top_k <= num_experts
+        self.num_experts = num_experts
+        self.top_k = top_k
+        self.local_count = (
+            num_experts // self.world
+        )
+        self.router = nn.Linear(
+            hidden, num_experts, bias=False
+        )
+        self.experts = nn.ModuleList([
+            Expert(hidden, intermediate)
+            for _ in range(self.local_count)
+        ])
+
+    def forward(self, x):
+        n, hidden = x.shape
+        probs = self.router(x).float().softmax(-1)
+        # ---- 여기부터 복원한 코드 ----
+        weights, indices = probs.topk(self.top_k, dim=-1)
+        weights = weights / weights.sum(dim=-1, keepdim=True)
+
+        flat_experts = indices.flatten()
+        token_ids = torch.arange(
+            n, device=x.device
+        ).repeat_interleave(self.top_k)
+        dest_rank = flat_experts // self.local_count
+
+        order = torch.argsort(flat_experts, stable=True)
+        sorted_experts = flat_experts[order]
+        sorted_tokens = token_ids[order]
+
+        send_counts = torch.bincount(
+            dest_rank, minlength=self.world
+        )
+        recv_counts = torch.empty_like(send_counts)
+        dist.all_to_all_single(recv_counts, send_counts)
+        send_splits = send_counts.tolist()
+        recv_splits = recv_counts.tolist()
+
+        recv_x = AllToAll.apply(
+            x[sorted_tokens], send_splits, recv_splits
+        )
+        recv_experts = sorted_experts.new_empty(sum(recv_splits))
+        dist.all_to_all_single(
+            recv_experts,
+            sorted_experts.contiguous(),
+            output_split_sizes=recv_splits,
+            input_split_sizes=send_splits,
+        )
+        local_ids = recv_experts - self.rank * self.local_count
+
+        recv_out = torch.zeros_like(recv_x)
+        for e, expert in enumerate(self.experts):
+            pos = (local_ids == e).nonzero().squeeze(-1)
+            if pos.numel() == 0:
+                continue
+            recv_out = recv_out.index_copy(
+                0, pos, expert(recv_x[pos])
+            )
+
+        back = AllToAll.apply(
+            recv_out, recv_splits, send_splits
+        )
+        w = weights.flatten()[order].to(back.dtype)
+        output = torch.zeros_like(x).index_add(
+            0, sorted_tokens, back * w.unsqueeze(-1)
+        )
+        return output
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `forward()`에서 Router 확률을 계산한 직후에 잘려 있어, 뒷부분을 1차 복원했습니다. 12절 첫머리의 다섯 단계(Destination Rank 변환, Rank별 정렬, Variable-size All-to-All, Local Expert 연산, 역방향 All-to-All과 Combine)를 순서대로 따르도록 작성했으며 원본 코드와 다를 수 있습니다.
+:::
+
+### 12.3 분산 학습 실행
+
+```python
+# train_ep.py
+import os
+import torch
+import torch.nn.functional as F
+import torch.distributed as dist
+from ep import ExpertParallelMoE
+
+
+def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group("nccl")
+    rank = dist.get_rank()
+    world = dist.get_world_size()
+    device = torch.device("cuda", local_rank)
+
+    torch.manual_seed(42 + rank)
+
+    model = ExpertParallelMoE(
+        hidden=512,
+        intermediate=1024,
+        num_experts=8,
+        top_k=2,
+    ).to(device)
+
+    # Router는 모든 EP Rank에서 동일해야 한다.
+    with torch.no_grad():
+        dist.broadcast(
+            model.router.weight, src=0
+        )
+    # ---- 여기부터 복원한 코드 ----
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=1e-3
+    )
+
+    for step in range(20):
+        x = torch.randn(256, 512, device=device)
+        target = torch.randn_like(x)
+
+        optimizer.zero_grad(set_to_none=True)
+        output = model(x)
+        loss = F.mse_loss(output, target)
+        loss.backward()
+
+        dist.all_reduce(model.router.weight.grad)
+        model.router.weight.grad /= world
+
+        optimizer.step()
+
+        if rank == 0:
+            print(f"step={step}", f"loss={loss.item():.4f}")
+
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 Router Weight를 Broadcast한 직후에 잘려 있어, 학습 Loop와 종료 처리를 1차 복원했습니다. 12.4절의 원칙에 맞춰 Router Gradient만 All-Reduce(평균)하고 Expert Gradient는 동기화하지 않도록 작성했으며, Batch 크기와 Step 수는 임의로 정한 값이라 원본 코드와 다를 수 있습니다.
+:::
+
+실행:
+
+```bash
+torchrun \
+  --standalone \
+  --nproc_per_node=4 \
+  train_ep.py
+```
+
+### 12.4 가장 중요한 Gradient 동기화 원칙
+
+```python
+dist.all_reduce(model.router.weight.grad)
+```
+
+Router는 모든 GPU에서 복제되어 있으므로 Gradient를 동기화해야 한다.
+
+반면 GPU 0의 Expert 0과 GPU 1의 Expert 2는 서로 다른 Parameter다.
+
+따라서 두 Expert의 Gradient를 All-Reduce하면 안 된다.
+
+동일한 Expert가 여러 DP Replica에 복제되어 있을 때만 해당 Expert끼리 Gradient를 동기화해야 한다.
+
+이것이 일반 DDP와 Expert Parallelism을 결합할 때 Parameter별 통신 Group을 구분해야 하는 이유다.
+
+위 코드는 원리 학습용으로, Load Balancing Loss, Grouped GEMM, 통신 중첩, Expert Replica 및 장애 복구 등은 구현하지 않았다.
+
+## 13. Shared Expert와 DeepSeekMoE
+
+DeepSeekMoE의 대표적인 아키텍처 설계는 두 가지다.
+
+- Fine-grained Expert Segmentation
+- Shared Expert Isolation
+
+### 13.1 Fine-grained Expert Segmentation
+
+기존 MoE가 비교적 큰 Expert 8개 중 2개를 선택한다고 하자.
+
+Expert의 Intermediate Dimension을 4분의 1로 줄이고 Expert 수를 4배 증가시키면 어떨까?
+
+#### Coarse-grained vs Fine-grained Experts
+
+```{ojs}
+{
+  const row = (title, count, picked, label, cols) => html`<div style="margin: 0.6rem 0;">
+    <div style="font-weight: 600; margin-bottom: 4px;">${title}</div>
+    <div style="display: grid; grid-template-columns: repeat(${cols}, 1fr); gap: 3px;">${Array.from({length: count}, (_, i) => html`<div style="text-align: center; padding: 6px 0; border-radius: 4px; font-size: 0.8rem; border: 1px solid #9aa7b4; background: ${picked.includes(i) ? "#1f77b4" : "#f5f8fb"}; color: ${picked.includes(i) ? "white" : "#333"};">${label(i)}</div>`)}</div>
+  </div>`;
+  return html`${row("8 Experts · Top-2", 8, [1, 5], (i) => `E${i}`, 8)}
+  ${row("32 Fine-grained Experts · Top-8", 32, [1, 4, 6, 13, 18, 22, 27, 30], (i) => `${i}`, 16)}
+  <div style="font-size: 0.85rem; color: #555;">파란 칸: 한 Token이 선택한 Expert (예시)</div>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 그림의 제목과 두 구성의 라벨(8 Experts · Top-2의 E0~E7, 32 Fine-grained Experts · Top-8의 0~31)만 남아 있어 Expert 칸을 나란히 놓은 그림으로 다시 그렸습니다. 선택된 Expert의 위치(파란 칸)는 예시로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+Expert의 크기를 1/4로 줄이고 Expert 수와 Top-K를 4배 늘리면 Expert Parameter 수와 주요 FFN FLOPs를 유지하면서 더 다양한 조합을 선택할 수 있다.
+
+기존 구성의 Parameter 수는
+
+$$ P=3EHI $$
+
+Expert를 $m$배 세분화하면
+
+$$ E'=mE,\quad I'=\frac Im $$
+
+이므로
+
+$$ P'=3(mE)H\frac Im=P $$
+
+이다.
+
+Top-K도 $m$배 증가시키면
+
+$$ K'=mK $$
+
+$$ F'=6N(mK)H\frac Im=F $$
+
+가 된다.
+
+하지만 선택 가능한 Expert 조합 수는 크게 증가한다.
+
+$$ \binom82=28 $$
+
+$$ \binom{32}{8}=10,518,300 $$
+
+즉, 동일한 주요 FFN 연산량으로 훨씬 세분화된 Expert 조합을 구성할 수 있다.
+
+물론 조합 수가 증가한다고 해서 모든 조합이 실제로 유용하거나 학습된다는 뜻은 아니다.
+
+### 13.2 Fine-grained Expert의 시스템 비용
+
+Fine-grained Expert는 모델 표현력 측면에서 유리할 수 있지만, 시스템 측면에서는 문제가 생긴다.
+
+| 항목                      | Expert 세분화 시 |
+| ----------------------- | ------------ |
+| 전체 Expert Parameter     | 유지 가능        |
+| 주요 FFN FLOPs            | 유지 가능        |
+| Router Output Dimension | 증가           |
+| Token Assignment 수      | 증가           |
+| Dispatch Metadata       | 증가           |
+| 개별 Expert GEMM 크기       | 감소           |
+| GPU 간 통신량               | 증가 가능        |
+
+특히 앞서 배운 통신량 수식에서
+
+$$ V_{\text{dispatch}}\propto K $$
+
+이므로 Top-K가 증가하면 통신 비용이 커질 수 있다.
+
+DeepSeekMoE를 효율적으로 실행하려면 모델 아키텍처뿐 아니라 Token Dispatcher와 Grouped GEMM 최적화가 중요하다.
+
+### 13.3 Shared Expert Isolation
+
+모든 Expert가 공통적으로 필요한 지식을 각자 학습하면 Parameter가 중복될 수 있다.
+
+Shared Expert는 모든 Token에 대해 활성화되는 Expert다.
+
+Shared Expert 수를 $E_s$, Routed Expert 수를 $E_r$라고 하면,
+
+$$ \boxed{ y_i= \sum_{s=1}^{E_s}E_s(x_i) + \sum_{e\in\mathcal S_i}g_{i,e}E_e(x_i) } $$
+
+이다.
+
+::: {.callout-warning .fact-check title="사실 확인 필요"}
+위 수식에서 $E_s$가 Shared Expert의 개수(합의 상한)와 $s$번째 Shared Expert 함수 $E_s(x_i)$를 동시에 나타내고 있어 기호가 겹칩니다. 수식의 의미(Shared Expert 출력은 가중치 없이 모두 더하고 Routed Expert 출력은 Gate 가중합)는 DeepSeekMoE 논문(arXiv:2401.06066)의 구성과 같지만, 개수는 별도 기호(예: $K_s$)로 읽어야 합니다.
+:::
+
+Shared Expert가 공통적인 특징을 담당하고 Routed Expert가 더 전문화된 특징을 담당하도록 유도하는 구조다.
+
+## 14. DeepSeek-V3의 Auxiliary-Loss-Free Load Balancing
+
+DeepSeek-V3는 Expert 선택을 위한 점수와 Expert 출력에 곱하는 가중치를 구분한다.
+
+먼저 Sigmoid 기반 Affinity Score를 계산한다.
+
+$$ s_{i,e}=\sigma(x_i^Tw_e) $$
+
+Expert마다 Routing Bias $b_e$를 추가한다.
+
+$$ \mathcal S_i= \operatorname{TopK}(s_{i,e}+b_e,K) $$
+
+하지만 최종 Combine Weight에는 Bias가 들어가지 않는다.
+
+$$ g_{i,e}= \frac{s_{i,e}} {\sum_{j\in\mathcal S_i}s_{i,j}} $$
+
+선택된 Expert에 대해서만 위 가중치를 사용한다.
+
+학습 Step이 끝나면 Expert Load를 측정하고 Bias를 업데이트한다.
+
+$$ b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e) $$
+
+- 과부하 Expert: Bias 감소
+- 저부하 Expert: Bias 증가
+- 평균 Load와 동일: 유지
+
+이는 Gradient Descent로 학습하는 일반적인 Router Parameter와 달리 Load에 기반한 Feedback Control이다.
+
+### 14.1 Feedback Control 시뮬레이터
+
+#### Routing Bias 업데이트
+
+```{ojs}
+viewof fc_rate = Inputs.range([0.01, 0.5], {value: 0.05, step: 0.01, label: "Bias Update Rate"})
+viewof fc_state = Inputs.button([
+  ["Bias 업데이트", (s) => ({step: s.step + 1})],
+  ["초기화", () => ({step: 0})]
+], {value: {step: 0}})
+```
+
+```{ojs}
+{
+  const base = [3.25, 2, 1, 0];
+  const E = base.length;
+  const load = (bias) => {
+    const z = base.map((v, i) => v + bias[i]);
+    const mx = d3.max(z);
+    const ex = z.map((v) => Math.exp(v - mx));
+    const sum = d3.sum(ex);
+    return ex.map((v) => v / sum);
+  };
+  let bias = new Array(E).fill(0);
+  for (let t = 0; t < fc_state.step; t++) {
+    const l = load(bias);
+    bias = bias.map((b, i) => b + fc_rate * Math.sign(1 / E - l[i]));
+  }
+  const l = load(bias);
+  const rows = l.map((v, i) => ({expert: `E${i}`, load: v, bias: bias[i]}));
+  const chart = Plot.plot({
+    height: 220,
+    marginLeft: 50,
+    x: {label: null, domain: rows.map((d) => d.expert)},
+    marginTop: 30,
+    y: {label: "Expert Load (%)", grid: true, percent: true, domain: [0, 100]},
+    marks: [
+      Plot.barY(rows, {x: "expert", y: "load", fill: "#1f77b4"}),
+      Plot.ruleY([1 / E], {stroke: "#d62728", strokeDasharray: "4,3"}),
+      Plot.text(rows, {x: "expert", y: "load", text: (d) => `${(100 * d.load).toFixed(1)}%`, dy: -8}),
+      Plot.ruleY([0])
+    ]
+  });
+  return html`<p><b>Step ${fc_state.step}</b> (빨간 점선: 균등 Load 25%)</p>${chart}${simCards(rows.map((d) => [`${d.expert} Bias`, d.bias.toFixed(2)]))}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Step 0의 Expert별 Load(69.9%, 20.0%, 7.4%, 2.7%), Bias 0.00, Update Rate 0.05, 버튼 이름(Bias 업데이트, 초기화)만 남아 있어 위 $b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e)$ 규칙과 아래 설명(Softmax 기반 연속 함수로 Load를 근사)으로 다시 구현했습니다. 기본 Logit(3.25, 2, 1, 0)은 원문의 Step 0 Load를 재현하도록 역산한 값이고, Update Rate 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+Feedback Control을 보여주기 위해 Expert Load를 Softmax 기반 연속 함수로 근사했다. 실제 DeepSeek-V3의 Token별 Top-K Routing 시뮬레이션은 아니다.
+
+이 접근법의 장점은 Language Modeling Loss와 Load Balancing 목적 사이의 Gradient 간섭을 줄일 수 있다는 것이다.
+
+다만 DeepSeek-V3는 완전히 모든 Auxiliary Loss를 제거한 것은 아니다. Sequence 내부의 극단적인 불균형을 방지하기 위한 작은 보완적 Sequence-wise Auxiliary Loss도 사용한다.
+
+### 14.2 PyTorch 구현
+
+```python
+class BiasBalancedRouter(nn.Module):
+    def __init__(self, hidden, experts, top_k):
+        super().__init__()
+        self.proj = nn.Linear(
+            hidden, experts, bias=False
+        )
+        self.top_k = top_k
+        self.experts = experts
+        self.register_buffer(
+            "routing_bias",
+            torch.zeros(experts),
+        )
+
+    def forward(self, x):
+        affinity = self.proj(x).float().sigmoid()
+        selection_scores = (
+            affinity + self.routing_bias
+        )
+        indices = selection_scores.topk(
+            self.top_k, dim=-1
+        ).indices
+
+        # Bias가 없는 원래 Affinity 사용
+        weights = affinity.gather(-1, indices)
+        weights = weights / weights.sum(
+            dim=-1, keepdim=True
+        ).clamp_min(1e-8)
+
+        counts = torch.bincount(
+            indices.flatten(),
+            # ---- 여기부터 복원한 코드 ----
+            minlength=self.experts,
+        )
+        return weights, indices, counts
+
+    @torch.no_grad()
+    def update_bias(self, counts, gamma=1e-3):
+        counts = counts.float()
+        self.routing_bias += gamma * torch.sign(
+            counts.mean() - counts
+        )
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `forward()`에서 Expert별 Load를 세는 `torch.bincount()` 호출 도중에 잘려 있어, 뒷부분을 1차 복원했습니다. 14절의 Bias 업데이트 규칙과 아래 본문(Optimizer Step 단위로 Bias 업데이트)에 맞춰 Load 집계를 반환하고 별도 `update_bias()`에서 Bias를 갱신하도록 작성했으며, $\gamma$ 기본값은 임의로 정한 값이라 원본 코드와 다를 수 있습니다.
+:::
+
+실제 학습에서는 Gradient Accumulation에 포함된 전체 Microbatch의 Expert Load를 집계한 뒤 Optimizer Step 단위로 Bias를 업데이트하는 방식이 적절하다.
+
+위 코드는 핵심 알고리즘만 구현한 것으로 Group-limited Routing과 보완적 Auxiliary Loss 등은 생략했다.
+
+## 15. DeepSeek-V3 아키텍처 분석
+
+DeepSeek-V3를 Chapter 3에서 공부한 MLA와 이번 MoE 지식을 연결해 분석해 보자.
+
+| 항목                            | 구성    |
+| ----------------------------- | ----- |
+| 전체 Parameter                  | 671B  |
+| Token당 활성 Parameter           | 37B   |
+| Transformer Layers            | 61    |
+| Dense Layers                  | 3     |
+| MoE Layers                    | 58    |
+| Hidden Dimension              | 7,168 |
+| Routed Experts / Layer        | 256   |
+| Shared Experts / Layer        | 1     |
+| Activated Routed Experts      | 8     |
+| Expert Intermediate Dimension | 2,048 |
+| Attention                     | MLA   |
+
+출처: [DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)
+
+### 15.1 Expert Parameter 직접 계산
+
+Expert 하나의 Parameter 수는
+
+$$ 3\times7168\times2048 =44,040,192 $$
+
+약 44M이다.
+
+MoE Layer 하나의 전체 Expert Parameter는
+
+$$ 257\times44,040,192 \approx11.318B $$
+
+58개의 MoE Layer에서는
+
+$$ 58\times11.318B \approx656.46B $$
+
+이다.
+
+반면 Token 하나는 Shared Expert 하나와 Routed Expert 8개를 사용한다.
+
+$$ 9\times44,040,192 \approx396.36M $$
+
+58개 MoE Layer를 통과하면
+
+$$ 58\times396.36M \approx22.99B $$
+
+개의 Expert Parameter가 활성화된다.
+
+여기에 Attention, Dense FFN, Embedding, LM Head, Router 등이 추가되어 전체 671B, 활성 약 37B 규모가 된다.
+
+**DeepSeek-V3 · 전체 모델**
+
+```{ojs}
+simCards([
+  ["Total Parameters", "671B"],
+  ["Active Parameters", "37B"]
+])
+```
+
+전체 Parameter 대비 Token당 활성 Parameter 약 5.51%
+
+**MoE Layer 하나의 Expert 구성**
+
+```{ojs}
+{
+  const picked = new Set([7, 29, 64, 98, 131, 170, 203, 241]);
+  const cell = (bg, fg, title) => html`<div title="${title}" style="width: 14px; height: 14px; border-radius: 2px; background: ${bg}; border: 1px solid ${fg};"></div>`;
+  return html`<div style="display: flex; align-items: center; gap: 8px; margin: 0.4rem 0;">
+    ${cell("#ff7f0e", "#c25e00", "Shared Expert")}<span>Shared Expert 1개 (항상 활성)</span>
+  </div>
+  <div style="display: grid; grid-template-columns: repeat(32, 14px); gap: 2px; max-width: 100%; overflow-x: auto;">
+    ${Array.from({length: 256}, (_, i) => picked.has(i) ? cell("#1f77b4", "#0d4f80", `Routed Expert ${i} (활성)`) : cell("#eef2f6", "#c8d1dc", `Routed Expert ${i}`))}
+  </div>
+  <div style="font-size: 0.85rem; color: #555; margin-top: 4px;">파란 칸: 선택된 Routed Expert 8개 / 회색 칸: 비활성 Routed Expert 248개</div>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 카드 숫자(671B, 37B, 약 5.51%)와 Expert 구성 그림의 설명 문장만 남아 있어, 숫자는 결과 칸으로 다시 배치하고 Routed Expert 256개와 Shared Expert 1개를 칸으로 새로 그렸습니다. 원문 설명대로 선택된 8개의 위치는 예시이며 원본 그림과 다를 수 있습니다.
+:::
+
+256개의 Routed Expert 중 8개와 Shared Expert 1개가 활성화된다. 선택된 위치는 예시다.
+
+### 15.2 Weight Memory
+
+전체 모델 Weight만 저장한다고 가정하면,
+
+| Precision | 이론적 Weight Memory |
+| --------- | ----------------- |
+| FP32      | 2,684 GB          |
+| BF16      | 1,342 GB          |
+| FP8       | 671 GB            |
+| INT4      | 335.5 GB          |
+
+Quantization Scale, Padding, 일부 고정밀 Parameter, KV Cache 및 Runtime Workspace는 제외했다.
+
+이 표를 보면 왜 Expert Parallelism이 필수적인 규모인지 이해할 수 있다.
+
+## 16. MoE의 Roofline 분석
+
+Chapter 1의 Roofline Model을 다시 적용해 보자.
+
+$$ P_{\text{attainable}} \leq \min(P_{\text{peak}},BW\times AI) $$
+
+Expert의 SwiGLU GEMM 전체를 단순화하면
+
+$$ F_e=6n_eHI $$
+
+Weight 크기는
+
+$$ Q_W=3HIb $$
+
+이다.
+
+Weight Traffic이 지배적이고 각 Weight를 한 번씩 읽는 이상적인 경우,
+
+$$ AI_e\approx\frac{6n_eHI}{3HIb} $$
+
+$$ \boxed{AI_e\approx\frac{2n_e}{b}} $$
+
+BF16에서는 $b=2$이므로
+
+$$ AI_e\approx n_e $$
+
+이다.
+
+즉, Expert에 배정되는 Token 수가 GPU의 연산 효율에 직접적인 영향을 준다.
+
+균등 Routing이라면
+
+$$ n_e\approx\frac{NK}{E} $$
+
+따라서
+
+$$ \boxed{ AI_e\approx\frac{2NK}{Eb} } $$
+
+이다.
+
+### 16.1 Expert GEMM Roofline 시뮬레이터
+
+```{ojs}
+//| output: false
+rf_profiles = new Map([
+  ["RTX 3090급", {peak: 71, bw: 0.936}],
+  ["H100 SXM급", {peak: 989, bw: 3.35}]
+])
+```
+
+```{ojs}
+viewof rf_gpu = Inputs.radio(rf_profiles, {value: rf_profiles.get("RTX 3090급"), label: "GPU Roofline Profile"})
+viewof rf_n = Inputs.range([1, 16384], {value: 1024, step: 1, label: "EP Group 전체 Token 수"})
+viewof rf_e = Inputs.range([8, 512], {value: 256, step: 8, label: "Expert 수"})
+viewof rf_k = Inputs.range([1, 16], {value: 8, step: 1, label: "Top-K"})
+viewof rf_b = Inputs.radio(new Map([["BF16", 2], ["8-bit", 1]]), {value: 2, label: "Weight Bytes"})
+```
+
+```{ojs}
+{
+  const gpu = rf_gpu;
+  const ne = rf_n * rf_k / rf_e;
+  const ai = 2 * ne / rf_b;
+  const bound = Math.min(gpu.peak, gpu.bw * ai);
+  const ridge = gpu.peak / gpu.bw;
+  const xs = d3.range(0, 4.01, 0.05).map((t) => 10 ** t);
+  const line = xs.map((x) => ({x, y: Math.min(gpu.peak, gpu.bw * x)}));
+  const chart = Plot.plot({
+    height: 260,
+    marginLeft: 60,
+    marginTop: 30,
+    x: {type: "log", label: "Arithmetic Intensity (FLOP/Byte)", domain: [1, 10000]},
+    y: {type: "log", label: "성능 상한 (TFLOPS)", grid: true, domain: [0.5, 2000], ticks: [1, 10, 100, 1000]},
+    marks: [
+      Plot.line(line, {x: "x", y: "y", stroke: "#555", strokeWidth: 2}),
+      Plot.ruleX([ridge], {stroke: "#999", strokeDasharray: "4,3"}),
+      Plot.dot([{x: ai, y: bound}], {x: "x", y: "y", r: 6, fill: "#d62728"}),
+      Plot.text([{x: ai, y: bound}], {x: "x", y: "y", text: (d) => `AI ${d.x.toFixed(1)}`, dx: 10, dy: 10, textAnchor: "start", fill: "#d62728"})
+    ]
+  });
+  return html`${chart}${simCards([
+    ["평균 Token / Expert", ne.toFixed(1)],
+    ["Arithmetic Intensity (FLOP/Byte)", ai.toFixed(1)],
+    ["Roofline 상한", `${bound.toFixed(1)} TFLOPS`],
+    ["이론적 병목", ai < ridge ? "Memory-bound" : "Compute-bound"]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 선택지(RTX 3090급, H100 SXM급, BF16, 8-bit), 기본값(Token 1,024, Expert 256, Top-K 8)과 결과 숫자(32.0, 32.0 FLOP/Byte, 30.0 TFLOPS, Memory-bound)만 남아 있어 위 $AI_e\approx 2NK/(Eb)$와 Roofline 수식으로 다시 구현했습니다. GPU 성능 값은 원문에 남지 않아 공개 사양 근사값(RTX 3090: BF16 Tensor Core 71 TFLOPS, 936 GB/s / H100 SXM: BF16 Dense 989 TFLOPS, 3.35 TB/s)을 넣었고, 원문 결과(30.0 TFLOPS)는 RTX 3090 대역폭으로 재현됩니다. 8-bit Weight에서도 연산 Peak는 BF16 값을 그대로 쓰도록 단순화했으며, 입력 범위와 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+GPU Peak 성능과 대역폭은 대표적인 근사값이다. Activation Traffic, Cache Reuse, Quantization Kernel 및 네트워크 통신을 제외한 Weight 중심 모델이다.
+
+이 시뮬레이터에서 Expert 수를 늘려 보면 흥미로운 현상이 나타난다.
+
+전체 Token 수가 고정되어 있을 때 Expert 수가 증가하면 Expert당 Token 수가 감소한다.
+
+따라서 전체 Parameter 수는 증가하지만 개별 Expert GEMM의 GPU 효율은 오히려 감소할 수 있다.
+
+이것이 Sparse Model의 FLOPs 절감이 실제 Latency 절감으로 그대로 이어지지 않는 중요한 이유다.
+
+## 17. Load Imbalance와 Straggler 문제
+
+EP Group에서 GPU별 Expert Assignment 수를 $n_r$라고 하자.
+
+GPU별 연산 능력이 동일하다면 전체 MoE Layer의 연산 시간은 가장 많은 Token을 받은 GPU에 의해 결정된다.
+
+$$ T_{\text{compute}}\propto\max_r n_r $$
+
+Load Balance Efficiency는
+
+$$ \boxed{ \eta_{\text{balance}} = \frac{\sum_r n_r} {q\max_r n_r} } $$
+
+로 근사할 수 있다.
+
+### EP GPU별 Load Imbalance
+
+```{ojs}
+viewof li_g0 = Inputs.range([256, 1024], {value: 640, step: 1, label: "GPU 0 Assignment 수"})
+```
+
+```{ojs}
+{
+  const total = 1024, q = 4;
+  const other = (total - li_g0) / (q - 1);
+  const rows = [li_g0, other, other, other].map((n, r) => ({gpu: `GPU ${r}`, n}));
+  const mx = d3.max(rows, (d) => d.n);
+  const chart = Plot.plot({
+    height: 220,
+    marginLeft: 70,
+    x: {label: "Assignment 수", grid: true, domain: [0, total]},
+    y: {label: null, domain: rows.map((d) => d.gpu)},
+    marks: [
+      Plot.barX(rows, {y: "gpu", x: "n", fill: (d) => d.n === mx ? "#d62728" : "#1f77b4"}),
+      Plot.text(rows, {y: "gpu", x: "n", text: (d) => Math.round(d.n), dx: 18}),
+      Plot.ruleX([total / q], {stroke: "#333", strokeDasharray: "4,3"}),
+      Plot.ruleX([0])
+    ]
+  });
+  return html`${chart}${simCards([
+    ["Load Balance Efficiency", `${(100 * total / (q * mx)).toFixed(1)}%`],
+    ["이상적 균등 분배 대비 연산 시간", `${(mx / (total / q)).toFixed(2)}배`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 GPU 0의 기본값(640), GPU별 막대 숫자(640, 128, 128, 128)와 결과 숫자(40.0%, 2.50배)만 남아 있어 위 $\eta_{\text{balance}}$ 수식으로 다시 구현했습니다. 아래 본문의 "나머지 GPU에 약 128개씩"에 맞춰 전체 Assignment를 1,024개로 고정하고 GPU 0을 뺀 나머지를 GPU 1~3에 고르게 나누도록 역산했으며(점선은 균등 분배 256), 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+GPU 0에 640개, 나머지 GPU에 약 128개씩 배정되면 Load Balance Efficiency는 40%다.
+
+나머지 GPU는 연산을 일찍 끝내더라도 Return All-to-All 및 다음 Transformer Layer로 진행하기 위해 GPU 0을 기다려야 할 수 있다.
+
+이러한 가장 느린 Worker를 Straggler라고 한다.
+
+### Expert Balance와 GPU Balance는 다르다
+
+Expert 0과 Expert 1이 모두 인기 있는 Expert라고 하자.
+
+두 Expert를 동일 GPU에 배치하면 GPU Load가 집중된다.
+
+서로 다른 GPU에 배치하면 전체 Expert별 Load를 변경하지 않고도 GPU Load를 개선할 수 있다.
+
+따라서 Serving에서는 Expert 자체의 Routing을 변경하는 것뿐 아니라 Expert Placement를 최적화하는 것도 중요하다.
+
+## 18. GPU Topology와 Node-limited Routing
+
+Expert Parallelism은 GPU 간 통신에 매우 민감하다.
+
+GPU 8개씩 탑재된 서버 4대를 생각해 보자.
+
+```{mermaid}
+flowchart TB
+  subgraph N0["Node 0"]
+    direction TB
+    S0["NVLink / NVSwitch"] --- A0["GPU 0~7"]
+  end
+  subgraph N1["Node 1"]
+    direction TB
+    S1["NVLink / NVSwitch"] --- A1["GPU 8~15"]
+  end
+  subgraph N2["Node 2"]
+    direction TB
+    S2["NVLink / NVSwitch"] --- A2["GPU 16~23"]
+  end
+  subgraph N3["Node 3"]
+    direction TB
+    S3["NVLink / NVSwitch"] --- A3["GPU 24~31"]
+  end
+  NET["InfiniBand / Ethernet<br/>Inter-node Network"]
+  N0 <==> NET
+  N1 <==> NET
+  NET <==> N2
+  NET <==> N3
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 사라지고 범례(Intra-node GPU Fabric, Inter-node Network)만 남아 있어, 본문의 "GPU 8개씩 탑재된 서버 4대"와 아래 문장(노드 내부 NVLink/NVSwitch, 노드 사이 InfiniBand 또는 Ethernet)에 맞춰 새로 그렸습니다. 노드 안의 GPU 8개는 한 상자로 묶어 표시했으며 원본 그림과 다를 수 있습니다.
+:::
+
+노드 내부의 GPU는 NVLink/NVSwitch 등으로 연결될 수 있지만, 노드 사이의 GPU는 InfiniBand 또는 Ethernet 기반 네트워크를 통해 통신해야 한다.
+
+### 18.1 Node-limited Routing
+
+Top-8 Expert를 선택할 때 8개 Expert가 모두 다른 노드에 있다면 Token을 최대 8개의 노드로 보내야 한다.
+
+하지만 Expert 선택을 특정 수의 노드로 제한하면 노드 간 통신량을 줄일 수 있다.
+
+#### 일반 Routing과 Node-limited Routing
+
+```{ojs}
+{
+  const nodes = 4, perNode = 8;
+  const unrestricted = new Set([3, 6, 9, 13, 18, 21, 26, 30]);
+  const limited = new Set([1, 2, 5, 7, 17, 19, 20, 22]);
+  const block = (title, picked) => {
+    const used = new Set([...picked].map((i) => Math.floor(i / perNode)));
+    return html`<div style="margin: 0.6rem 0;">
+      <div style="font-weight: 600; margin-bottom: 4px;">${title} · 접근 노드 ${used.size}개</div>
+      <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;">${Array.from({length: nodes}, (_, n) => html`<div style="border: 1px solid ${used.has(n) ? "#1f77b4" : "#c8d1dc"}; border-radius: 6px; padding: 4px 6px;">
+        <div style="font-size: 0.8rem; color: #555;">Node ${n}</div>
+        <div style="display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px;">${Array.from({length: perNode}, (_, j) => {
+          const id = n * perNode + j;
+          const on = picked.has(id);
+          return html`<div style="text-align: center; font-size: 0.7rem; padding: 3px 0; border-radius: 3px; background: ${on ? "#1f77b4" : "#eef2f6"}; color: ${on ? "white" : "#666"};">${id}</div>`;
+        })}</div>
+      </div>`)}</div>
+    </div>`;
+  };
+  return html`${block("Unrestricted Routing", unrestricted)}${block("Node-limited Routing", limited)}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 두 그림의 제목(Unrestricted Routing, Node-limited Routing)과 설명 문장만 남아 있어, 노드 4개(노드당 Expert 8개)에서 Expert 8개를 선택하는 두 경우를 새로 그렸습니다. 선택된 Expert의 위치와 Node-limited Routing의 노드 수(2개)는 예시로 정한 값이라 원본 그림과 다를 수 있습니다.
+:::
+
+두 방식 모두 Expert 8개를 활성화하지만 두 번째 방식은 접근하는 노드 수를 제한한다.
+
+DeepSeek-V3는 Token이 접근하는 노드 수를 제한하는 Routing 전략을 사용한다. 실제 학습 구성에서는 Token당 최대 4개 노드로 제한했다.
+
+이러한 제약은 Routing 품질과 네트워크 비용 사이의 Trade-off다.
+
+### 18.2 Hierarchical Dispatch
+
+효율적인 Dispatcher는 같은 노드의 여러 Expert가 동일한 Token을 필요로 할 때 Token을 노드 간 네트워크로 여러 번 전송하지 않고, 한 번 전송한 뒤 노드 내부에서 분배할 수 있다.
+
+예를 들어 하나의 Token이 원격 노드의 Expert 4개에 배정되었다면,
+
+$$ Q_{\text{naive}}=4Hb $$
+
+$$ Q_{\text{deduplicated}}=Hb $$
+
+까지 원격 Dispatch Payload를 줄일 수 있다.
+
+실제 시스템에서는 Metadata와 노드 내부 통신이 추가된다.
+
+[DeepEP](https://github.com/deepseek-ai/DeepEP)는 이러한 MoE Dispatch 및 Combine 통신을 최적화하기 위한 라이브러리다.
+
+Megatron-Core도 NCCL 기반 All-to-All과 함께 DeepEP 등 특화된 Dispatcher Backend를 제공한다.
+
+## 19. Communication-Computation Overlap
+
+MoE Layer의 단순 실행 시간은 다음과 같다.
+
+$$ T_{\text{MoE}} = T_{\text{router}} +T_{\text{dispatch}} +T_{\text{expert}} +T_{\text{combine}} $$
+
+모든 연산을 순차적으로 수행하면 네트워크 통신 중에는 Expert GEMM이 실행되지 않는다.
+
+하지만 독립적인 Microbatch 또는 Token Chunk가 있다면 통신과 연산을 중첩할 수 있다.
+
+### Two-microbatch Overlap
+
+```{ojs}
+{
+  const tasks = [
+    {lane: "통신 Stream", t0: 0, t1: 1, kind: "Dispatch / Combine", label: "MB0 Dispatch"},
+    {lane: "통신 Stream", t0: 1, t1: 2, kind: "Dispatch / Combine", label: "MB1 Dispatch"},
+    {lane: "통신 Stream", t0: 3, t1: 4, kind: "Dispatch / Combine", label: "MB0 Combine"},
+    {lane: "통신 Stream", t0: 5, t1: 6, kind: "Dispatch / Combine", label: "MB1 Combine"},
+    {lane: "연산 Stream", t0: 1, t1: 3, kind: "Expert GEMM", label: "MB0 Expert GEMM"},
+    {lane: "연산 Stream", t0: 3, t1: 5, kind: "Expert GEMM", label: "MB1 Expert GEMM"}
+  ];
+  return Plot.plot({
+    height: 170,
+    marginLeft: 90,
+    x: {label: "시간 →", ticks: []},
+    y: {label: null, domain: ["통신 Stream", "연산 Stream"]},
+    color: {domain: ["Dispatch / Combine", "Expert GEMM"], range: ["#fdae6b", "#6baed6"], legend: true},
+    marks: [
+      Plot.barX(tasks, {y: "lane", x1: "t0", x2: "t1", fill: "kind", inset: 2}),
+      Plot.text(tasks, {y: "lane", x: (d) => (d.t0 + d.t1) / 2, text: "label", fontSize: 10})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 사라지고 제목과 범례(Dispatch / Combine, Expert GEMM)만 남아 있어, Microbatch 2개(MB0, MB1)의 통신과 Expert GEMM이 서로 다른 Stream에서 겹쳐 실행되는 Timeline을 새로 그렸습니다. 구간 길이는 예시로 정한 값이라 원본 그림과 다를 수 있습니다.
+:::
+
+충분한 독립 작업이 있고 통신과 연산이 서로 다른 리소스를 사용한다면 정상상태의 이상적인 처리 시간은
+
+$$ T_{\text{steady}}\gtrsim \max(T_{\text{comm}},T_{\text{compute}}) $$
+
+에 접근할 수 있다.
+
+### Overlap 성능 계산기
+
+```{ojs}
+viewof ov_comp = Inputs.range([0, 30], {value: 8, step: 0.5, label: "Expert Compute (ms)"})
+viewof ov_comm = Inputs.range([0, 30], {value: 6, step: 0.5, label: "Communication (ms)"})
+viewof ov_util = Inputs.range([0, 100], {value: 80, step: 1, label: "Overlap 가능한 구간의 활용률 (%)"})
+```
+
+```{ojs}
+{
+  const seq = ov_comp + ov_comm;
+  const overlap = seq - (ov_util / 100) * Math.min(ov_comp, ov_comm);
+  const fmt = (v) => Number.isInteger(v) ? `${v}` : v.toFixed(2);
+  return simCards([
+    ["순차 실행", `${fmt(seq)} ms`],
+    ["Overlap 실행", `${overlap.toFixed(2)} ms`],
+    ["Speedup", overlap > 0 ? `${(seq / overlap).toFixed(2)}배` : "-"]
+  ]);
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 기본값(Compute 8 ms, Communication 6 ms, 활용률 80%)과 결과 숫자(14 ms, 9.20 ms, 1.52배)만 남아 있어, 순차 실행 시간에서 겹칠 수 있는 구간 $\min(T_{\text{comm}},T_{\text{compute}})$에 활용률을 곱한 만큼을 빼는 모델로 다시 구현했습니다. 이 계산식은 원문 숫자를 재현하도록 역산한 것이고 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+독립적인 작업의 정상상태를 가정한 단순 모델이다. Pipeline Fill/Drain 및 리소스 경합은 제외했다.
+
+실제 GPU에서는 통신 Kernel도 SM, Register, HBM Bandwidth 등의 리소스를 사용한다.
+
+따라서 통신과 연산을 동시에 실행한다고 해서 완벽하게 중첩되는 것은 아니다.
+
+DeepEP 같은 라이브러리가 통신 자체의 Bandwidth뿐 아니라 통신에 사용되는 SM 수와 GPU 연산 간의 간섭을 중요하게 다루는 이유다.
+
+## 20. EP + TP + PP + FSDP의 결합
+
+여기부터 Chapter 5\~8의 지식이 모두 연결된다.
+
+주의할 점은 EP Degree를 무조건 기존 DP, TP, PP에 곱해서 전체 GPU 수를 계산하면 안 된다는 것이다.
+
+EP는 기존 Data Parallel 축을 재구성해서 사용할 수도 있다.
+
+### 20.1 DP 축을 EP와 Expert DP로 분해
+
+GPU 32개를 다음과 같이 구성한다고 하자.
+
+$$ TP=2,\quad PP=2,\quad DP=8 $$
+
+$$ N_{\text{GPU}}=2\times2\times8=32 $$
+
+여기서 DP 축 8개를
+
+$$ EP=4,\quad EDP=2 $$
+
+로 분해할 수 있다.
+
+$$ DP=EP\times EDP $$
+
+따라서
+
+$$ N_{\text{GPU}} =TP\times PP\times EP\times EDP $$
+
+이다.
+
+EDP는 Expert Data Parallelism으로, 동일한 Expert가 복제되는 축이다.
+
+#### DP=8 → EP=4 × Expert DP=2
+
+```{ojs}
+{
+  const ep = 4, edp = 2;
+  const cell = (r, c) => html`<div style="border: 1px solid #1f77b4; border-radius: 6px; padding: 6px 4px; text-align: center; background: ${r === 0 ? "#eaf3fb" : "#fdf1e6"};">
+    <div style="font-weight: 600;">GPU ${r * ep + c}</div>
+    <div style="font-size: 0.8rem; color: #444;">Expert 그룹 ${c}</div>
+  </div>`;
+  const grid = html`<div style="display: grid; grid-template-columns: 110px repeat(${ep}, minmax(70px, 1fr)); gap: 6px; align-items: center; max-width: 560px;"></div>`;
+  grid.append(html`<div></div>`);
+  for (let c = 0; c < ep; c++) grid.append(html`<div style="text-align: center; font-size: 0.8rem; color: #555;">EP Rank ${c}</div>`);
+  for (let r = 0; r < edp; r++) {
+    grid.append(html`<div style="font-size: 0.8rem; color: #555;">Expert DP Rank ${r}</div>`);
+    for (let c = 0; c < ep; c++) grid.append(cell(r, c));
+  }
+  return html`${grid}
+  <div style="font-size: 0.85rem; color: #555; margin-top: 6px;">→ 가로 방향: Expert Parallel Group (서로 다른 Expert 보유) / ↓ 세로 방향: Expert Data Parallel Group (같은 Expert 복제)</div>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 사라지고 제목과 설명 문장(가로 방향은 Expert Parallel Group, 세로 방향은 Expert Data Parallel Group)만 남아 있어, GPU 8개를 EP 4 × Expert DP 2 격자로 새로 그렸습니다. GPU 번호 매김과 "Expert 그룹" 표기는 추정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+하나의 PP·TP 좌표에 해당하는 GPU Group
+
+가로 방향은 Expert Parallel Group, 세로 방향은 동일 Expert를 복제한 Expert Data Parallel Group이다.
+
+### 20.2 Parameter별 통신 Group
+
+| Parameter       | 분할 및 동기화 방식                 |
+| --------------- | --------------------------- |
+| Attention       | TP, Dense DP/FSDP           |
+| Router          | 복제 또는 별도 TP, Dense DP 동기화   |
+| Routed Expert   | EP, Expert TP               |
+| Expert Gradient | 동일 Expert의 EDP Group        |
+| Shared Expert   | Dense Parameter와 유사하게 구성 가능 |
+| Pipeline Layer  | PP                          |
+
+일반적인 DDP를 전체 MoE Module에 무조건 적용하면 서로 다른 Expert의 Gradient를 잘못 동기화할 수 있다.
+
+따라서 Dense Parameter와 Expert Parameter의 Process Group을 별도로 관리해야 한다.
+
+### 20.3 Expert Tensor Parallelism
+
+Expert 하나가 너무 크면 Expert 내부의 Weight Matrix도 TP로 분할할 수 있다.
+
+이를 Expert Tensor Parallelism이라고 한다.
+
+$$ W_{g,e}^{(r)} \in\mathbb R^{H\times I/t_e} $$
+
+$$ W_{u,e}^{(r)} \in\mathbb R^{H\times I/t_e} $$
+
+$$ W_{d,e}^{(r)} \in\mathbb R^{I/t_e\times H} $$
+
+Chapter 7에서 공부한 Column Parallel Linear와 Row Parallel Linear가 그대로 적용된다.
+
+다만 Fine-grained Expert에서는 Expert 하나가 이미 작기 때문에 Expert TP를 추가하면 GEMM이 지나치게 작아질 수 있다.
+
+이 경우 Expert TP=1이 더 효율적일 수 있다.
+
+### 20.4 PP와 EP
+
+PP는 MoE Layer를 포함한 Transformer Block들을 Stage 단위로 분할한다.
+
+EP 통신은 일반적으로 각 Pipeline Stage 내부에서 이루어진다.
+
+따라서 MoE를 포함한 대규모 학습에서는 두 가지 불균형이 동시에 발생할 수 있다.
+
+- Pipeline Stage 간 연산량 불균형
+- 동일 Stage 내부의 Expert Load 불균형
+
+특정 Stage에 MoE Layer가 많이 배치되거나 해당 Stage의 Router가 심하게 불균형하다면 전체 Pipeline의 Straggler가 될 수 있다.
+
+## 21. EP + FSDP 메모리 계산
+
+Dense Parameter 수를 $P_d$, Routed Expert Parameter 수를 $P_e$라고 하자.
+
+다음과 같은 균등 분할 구성을 가정한다.
+
+- PP Degree: $p$
+- Dense TP Degree: $t$
+- Expert TP Degree: $t_e$
+- EP Degree: $q$
+- Dense FSDP Shard Degree: $d$
+- Expert FSDP Shard Degree: $d_e$
+
+그러면 GPU당 Persistent Model State Memory는 대략
+
+$$ \boxed{ M_{\text{persistent}} \approx s\left( \frac{P_d}{ptd} + \frac{P_e}{pqt_ed_e} \right) } $$
+
+이다.
+
+여기서 $s$는 Parameter당 Weight, Gradient, Optimizer State를 포함한 Byte 수다.
+
+Chapter 6에서 사용한 BF16 Mixed Precision Adam 구성을 가정하면 $s=16$ Bytes로 근사할 수 있다.
+
+### 메모리 계산기
+
+```{ojs}
+viewof mem_pd = Inputs.range([0, 100], {value: 15, step: 1, label: "Dense / Shared Parameter (B)"})
+viewof mem_pe = Inputs.range([0, 2000], {value: 656, step: 1, label: "Routed Expert Parameter (B)"})
+viewof mem_pp = Inputs.range([1, 16], {value: 4, step: 1, label: "PP"})
+viewof mem_tp = Inputs.range([1, 8], {value: 1, step: 1, label: "TP / Expert TP"})
+viewof mem_ep = Inputs.range([1, 64], {value: 16, step: 1, label: "EP"})
+viewof mem_edp = Inputs.range([1, 16], {value: 2, step: 1, label: "Expert FSDP Degree"})
+viewof mem_s = Inputs.radio(new Map([["Adam 학습 16B", 16], ["BF16 Weight", 2], ["FP8 Weight", 1]]), {value: 16, label: "Model State Precision"})
+```
+
+```{ojs}
+{
+  const gpus = mem_pp * mem_tp * mem_ep * mem_edp;
+  const d = mem_ep * mem_edp;
+  const dense = mem_s * mem_pd * 1e9 / (mem_pp * mem_tp * d) / 2 ** 30;
+  const expert = mem_s * mem_pe * 1e9 / (mem_pp * mem_ep * mem_tp * mem_edp) / 2 ** 30;
+  const rows = [
+    {part: "Dense", v: dense},
+    {part: "Expert", v: expert}
+  ];
+  const chart = Plot.plot({
+    height: 130,
+    marginLeft: 20,
+    marginRight: 30,
+    marginBottom: 40,
+    x: {label: "GPU당 Persistent State (GiB)", grid: true},
+    color: {domain: ["Dense", "Expert"], range: ["#ff7f0e", "#1f77b4"], legend: true},
+    marks: [Plot.barX(rows, {x: "v", fill: "part"}), Plot.ruleX([0])]
+  });
+  return html`${simCards([
+    ["전체 GPU 수", `${gpus}`],
+    ["GPU당 Persistent State", `${(dense + expert).toFixed(2)} GiB`],
+    ["Dense", `${dense.toFixed(2)} GiB`],
+    ["Expert", `${expert.toFixed(2)} GiB`]
+  ])}${chart}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 계산기의 기본값(Dense 15B, Expert 656B, PP 4, TP 1, EP 16, Expert FSDP 2, Adam 학습 16B)과 결과 숫자(128, 78.11 GiB, Dense 1.75 GiB, Expert 76.37 GiB)만 남아 있어 위 $M_{\text{persistent}}$ 수식과 아래 가정(Dense FSDP Degree = EP × Expert FSDP Degree, Dense TP = Expert TP)으로 다시 구현했습니다. 입력 범위와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+Dense FSDP Degree=EP×Expert FSDP Degree, Dense TP=Expert TP인 완전 균등 Full Sharding을 가정한다. 실제 Peak Memory 및 해당 모델의 실행 가능성을 보장하지 않는다.
+
+### FSDP의 주의점
+
+Expert Weight를 FSDP로 분할하면 Expert를 계산하기 전에 Parameter All-Gather가 필요하다.
+
+이 경우 두 종류의 통신이 동시에 발생한다.
+
+- Expert Parameter All-Gather
+- Token Dispatch All-to-All
+
+특히 작은 Expert를 지나치게 세분화하여 FSDP Unit으로 관리하면 Collective 호출 횟수가 많아질 수 있다.
+
+따라서 Expert Weight의 묶음 단위, Prefetch, Reshard 정책, Token Dispatcher의 실행 순서를 함께 최적화해야 한다.
+
+## 22. MoE Serving — Prefill과 Decode의 차이
+
+Chapter 4에서 공부한 Model Serving Engine 관점으로 돌아가 보자.
+
+### 22.1 Prefill
+
+Prefill에서는 여러 Sequence의 Token을 한 번에 처리한다.
+
+따라서 Expert당 배정되는 Token 수가 비교적 많고 Grouped GEMM의 효율을 확보하기 쉽다.
+
+주요 병목은 다음과 같다.
+
+- Expert GEMM Compute
+- All-to-All Bandwidth
+- Dispatch Buffer Memory
+- Load Imbalance
+
+### 22.2 Decode
+
+Decode에서는 Sequence 하나당 일반적으로 한 Token씩 처리한다.
+
+Batch Size가 작으면 Expert당 Token 수가 극도로 작아진다.
+
+예를 들어 Batch Size=32, Expert=256, Top-8이라면
+
+$$ \bar n=\frac{32\times8}{256}=1 $$
+
+이다.
+
+Expert 하나당 평균적으로 Token 한 개만 처리한다.
+
+이는 사실상 GEMV에 가까운 연산이다.
+
+GPU의 Tensor Core Peak FLOPS를 활용하기 어려워지고 Weight Memory Bandwidth와 통신 Latency가 지배적인 병목이 될 수 있다.
+
+### 22.3 Batch가 증가하면 얼마나 많은 Expert가 활성화되는가?
+
+Token마다 $K$개의 Expert를 균등하게 선택하고 서로 다른 Token의 선택이 독립적이라고 가정하자.
+
+특정 Expert가 Token 하나에 의해 선택되지 않을 확률은
+
+$$ 1-\frac KE $$
+
+이다.
+
+Token $N$개 모두에게 선택되지 않을 확률은
+
+$$ \left(1-\frac KE\right)^N $$
+
+따라서 Batch 전체에서 사용되는 Expert 수의 기댓값은
+
+$$ \boxed{ \mathbb E[E_{\text{used}}] = E\left[1-\left(1-\frac KE\right)^N\right] } $$
+
+이다.
+
+#### Decode Batch와 Expert 활성화
+
+256 Routed Experts · Top-8 · 균등 독립 Routing
+
+```{ojs}
+viewof db_n = Inputs.range([1, 512], {value: 32, step: 1, label: "Decode Batch Size"})
+```
+
+```{ojs}
+{
+  const E = 256, K = 8;
+  const used = (n) => E * (1 - (1 - K / E) ** n);
+  const curve = d3.range(1, 513).map((n) => ({n, used: used(n)}));
+  const u = used(db_n);
+  const chart = Plot.plot({
+    height: 240,
+    marginLeft: 50,
+    x: {label: "Decode Batch Size", grid: true},
+    y: {label: "사용되는 Expert 수의 기댓값", domain: [0, E], grid: true},
+    marks: [
+      Plot.line(curve, {x: "n", y: "used", stroke: "#1f77b4", strokeWidth: 2}),
+      Plot.ruleY([E], {stroke: "#999", strokeDasharray: "4,3"}),
+      Plot.dot([{n: db_n, used: u}], {x: "n", y: "used", r: 5, fill: "#d62728"})
+    ]
+  });
+  return html`${simCards([
+    ["사용되는 Expert 수의 기댓값", `${u.toFixed(1)} / ${E}`],
+    ["Expert당 평균 Token 수", (db_n * K / E).toFixed(2)]
+  ])}<p>Batch 전체 Expert 활성화 비율: ${(100 * u / E).toFixed(1)}%</p>${chart}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Batch Size 기본값(32)과 결과 숫자(163.3 / 256, 1.00, 63.8%)만 남아 있어 위 $\mathbb E[E_{\text{used}}]$ 수식으로 다시 구현했습니다. Batch Size 범위(1~512)와 곡선 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+Batch Size가 증가하면 거의 모든 Expert가 한 번 이상 사용될 수 있다.
+
+이는 MoE의 중요한 특징이다.
+
+**Token당 활성 Parameter 수가 적더라도 Batch 전체가 접근하는 Weight의 총량은 전체 모델 Weight에 가까워질 수 있다.**
+
+물론 여러 Token이 동일한 Expert를 사용하면 Weight Reuse가 가능하므로 Batch 전체의 Weight Traffic이 Token 수에 선형 비례하는 것은 아니다.
+
+### 22.4 Serving 최적화 전략
+
+| 기술                            | 해결하려는 문제                 |
+| ----------------------------- | ------------------------ |
+| Continuous Batching           | Expert당 Token 수 증가       |
+| Grouped GEMM                  | 작은 GEMM 및 Kernel Launch  |
+| Expert Weight Quantization    | HBM Capacity 및 Bandwidth |
+| FP8 Dispatch                  | 네트워크 Payload 감소          |
+| Expert Replication            | Hot Expert 병목            |
+| Expert Placement              | GPU별 Load 불균형            |
+| CUDA Graph                    | 반복적인 Kernel Launch       |
+| Prefill-Decode Disaggregation | 서로 다른 최적화 요구             |
+| Expert Cache / Offloading     | 제한된 VRAM                 |
+
+Expert Offloading은 전체 Weight를 GPU에 올릴 수 없을 때 사용할 수 있지만, PCIe를 통한 Weight 이동이 느리므로 Cache Miss가 발생하면 Latency가 크게 증가할 수 있다.
+
+## 23. 성능 분석 — 실제 병목 찾기
+
+MoE의 성능을 분석할 때는 전체 Tokens/s만 확인해서는 부족하다.
+
+다음 지표를 함께 측정해야 한다.
+
+| Metric                | 의미                   |
+| --------------------- | -------------------- |
+| Tokens per Expert     | Expert별 Assignment 수 |
+| Max/Mean Load         | 가장 바쁜 Expert의 부하     |
+| Expert Load CV        | Expert Load의 변동계수    |
+| Token Drop Rate       | Capacity 초과 비율       |
+| Routing Entropy       | Router 확률의 분산 정도     |
+| Local Routing Ratio   | GPU 내부에서 처리되는 비율     |
+| Dispatch Latency      | Token 전송 및 재배치 시간    |
+| Combine Latency       | Expert 결과 복원 시간      |
+| Grouped GEMM TFLOPS   | Expert 연산 효율         |
+| Communication Overlap | 통신이 숨겨진 정도           |
+| MFU                   | 전체 학습 연산 효율          |
+| TTFT / TPOT           | Serving Latency      |
+
+### 23.1 Router 통계 수집 코드
+
+```python
+@torch.no_grad()
+def routing_metrics(probs, indices, num_experts):
+    counts = torch.bincount(
+        indices.flatten(),
+        minlength=num_experts,
+    ).float()
+
+    mean = counts.mean()
+
+    entropy = -(
+        probs * probs.clamp_min(1e-9).log()
+    ).sum(dim=-1).mean()
+
+    return {
+        "max_mean_ratio": (
+            counts.max() / mean.clamp_min(1e-9)
+        ).item(),
+        "load_cv": (
+            counts.std(unbiased=False)
+            / mean.clamp_min(1e-9)
+        ).item(),
+        "unused_experts": (
+            counts == 0
+        ).sum().item(),
+        "router_entropy": entropy.item(),
+        "load_balance_efficiency": (
+            mean / counts.max().clamp_min(1e-9)
+        ).item(),
+    }
+```
+
+Entropy는
+
+$$ \mathcal H(p_i) =-\sum_ep_{i,e}\log p_{i,e} $$
+
+로 정의한다.
+
+최대 Entropy는 균등 확률일 때
+
+$$ \mathcal H_{\max}=\log E $$
+
+이다.
+
+다만 Router Entropy가 높다고 반드시 실제 Top-K Load가 균등하거나 모델 품질이 좋은 것은 아니다.
+
+### 23.2 Nsight Systems Profiling
+
+```bash
+nsys profile \
+  --trace=cuda,nvtx,osrt \
+  --output=moe_ep \
+  torchrun \
+    --standalone \
+    --nproc_per_node=4 \
+    train_ep.py
+```
+
+코드에 NVTX Range를 추가하면 분석하기 편리하다.
+
+```python
+with torch.cuda.nvtx.range("router"):
+    weights, indices = router(x)
+
+with torch.cuda.nvtx.range("dispatch"):
+    recv_tokens = dispatch(x, indices)
+
+with torch.cuda.nvtx.range("expert_gemm"):
+    outputs = compute_experts(recv_tokens)
+
+with torch.cuda.nvtx.range("combine"):
+    result = combine(outputs, weights)
+```
+
+#### MoE Layer Profiling 모식도
+
+```{ojs}
+{
+  const gemm = [3, 3.5, 2.5, 6.5];
+  const rows = gemm.flatMap((g, r) => {
+    const lane = `GPU ${r}`;
+    const t1 = 1, t2 = 2.5, t3 = t2 + g, end = 2.5 + d3.max(gemm);
+    return [
+      {lane, t0: 0, t1, kind: "Router"},
+      {lane, t0: t1, t1: t2, kind: "All-to-All"},
+      {lane, t0: t2, t1: t3, kind: "Expert GEMM"},
+      ...(t3 < end ? [{lane, t0: t3, t1: end, kind: "Idle"}] : []),
+      {lane, t0: end, t1: end + 1.5, kind: "All-to-All"}
+    ];
+  });
+  return Plot.plot({
+    height: 220,
+    marginLeft: 60,
+    x: {label: "시간 →", ticks: []},
+    y: {label: null, domain: ["GPU 0", "GPU 1", "GPU 2", "GPU 3"]},
+    color: {domain: ["Router", "All-to-All", "Expert GEMM", "Idle"], range: ["#9467bd", "#fdae6b", "#6baed6", "#f0f0f0"], legend: true},
+    marks: [
+      Plot.barX(rows.filter((d) => d.kind !== "Idle"), {y: "lane", x1: "t0", x2: "t1", fill: "kind", inset: 2}),
+      Plot.barX(rows.filter((d) => d.kind === "Idle"), {y: "lane", x1: "t0", x2: "t1", fill: "kind", stroke: "#999", strokeDasharray: "3,2", inset: 2})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에서 그림이 사라지고 제목, 범례(Router, All-to-All, Expert GEMM, Idle)와 아래 설명 문장만 남아 있어, GPU 3의 Expert GEMM이 가장 길어 나머지 GPU가 Return All-to-All 전에 대기하는 Timeline을 새로 그렸습니다. 구간 길이는 예시로 정한 값이라 원본 그림과 다를 수 있습니다.
+:::
+
+GPU 3의 Expert 연산이 가장 오래 걸려 다른 GPU가 대기하는 상황을 표현했다. 실제 측정 결과는 아니다.
+
+| 관찰 결과             | 의심할 병목                  | 해결 방향                       |
+| ----------------- | ----------------------- | --------------------------- |
+| Router Kernel이 많음 | 작은 연산 및 Launch          | Router Fusion               |
+| Dispatch가 오래 걸림   | 네트워크, Permutation       | DeepEP, FP8 통신              |
+| Expert GEMM이 작음   | 낮은 Arithmetic Intensity | Batching, Grouped GEMM      |
+| 특정 GPU만 Busy      | Hot Expert              | Load Balancing, Replication |
+| CPU-GPU Sync 반복   | 동적 Shape Metadata       | GPU-resident Metadata       |
+| CUDA Graph 실패     | 동적 Buffer Shape         | Static Buffer, Padding      |
+| 높은 VRAM 사용량       | Dispatch Buffer, Weight | EP 증가, Quantization         |
+| NCCL과 GEMM이 순차 실행 | Overlap 부족              | Chunking, Stream Scheduling |
+
+## 24. MoE 학습 및 Serving 프레임워크
+
+| 프로젝트                                                                          | 공부할 핵심 내용                       |
+| ----------------------------------------------------------------------------- | ------------------------------- |
+| [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)   | EP, TP, PP, Expert DP 결합        |
+| [MegaBlocks](https://github.com/databricks/megablocks) | Dropless MoE, Sparse 연산         |
+| [DeepSpeed](https://github.com/deepspeedai/DeepSpeed)  | MoE Training 및 분산 실행            |
+| [DeepEP](https://github.com/deepseek-ai/DeepEP)        | 고성능 Dispatch 및 Combine          |
+| [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM)    | 저정밀 및 Grouped GEMM              |
+| [vLLM](https://github.com/vllm-project/vllm)           | MoE Serving, Expert Parallelism |
+| [SGLang](https://github.com/sgl-project/sglang)        | MoE Serving 및 통신 최적화            |
+| [TorchTitan](https://github.com/pytorch/torchtitan)    | PyTorch Native 다차원 Parallelism  |
+
+Megatron-LM에서는 다음 경로를 중심으로 소스코드를 읽어보면 좋다.
+
+```text
+megatron/core/
+├── transformer/
+│   └── moe/
+│       ├── router.py
+│       ├── experts.py
+│       ├── moe_layer.py
+│       ├── token_dispatcher.py
+│       └── moe_utils.py
+├── tensor_parallel/
+├── pipeline_parallel/
+└── parallel_state.py
+```
+
+특히 다음 순서로 코드를 추적하는 것을 추천한다.
+
+`MoELayer.forward()` → Router → Token Dispatcher → Expert GEMM → Token Combine
+
+이후 각각의 함수에서 어떤 Process Group과 Collective가 사용되는지 확인하면 이번 챕터의 모든 개념을 실제 산업 수준 코드와 연결할 수 있다.
+
+## 25. 반드시 읽어야 할 MoE 논문
+
+**Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer**
+
+2017 · Shazeer et al.
+
+현대 Sparse MoE의 출발점. Conditional Computation, Sparse Gating, Load Balancing.\
+[arXiv:1701.06538](https://arxiv.org/abs/1701.06538)
+
+**GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding**
+
+2020
+
+Top-2 Routing, Expert Capacity, 대규모 Expert Sharding.\
+[arXiv:2006.16668](https://arxiv.org/abs/2006.16668)
+
+**Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity**
+
+2021 공개 · JMLR 2022
+
+Top-1 Routing, Capacity Factor, Auxiliary Load Balancing Loss.\
+[arXiv:2101.03961](https://arxiv.org/abs/2101.03961)
+
+**Mixture-of-Experts with Expert Choice Routing**
+
+2022
+
+Token이 Expert를 선택하는 대신 Expert가 Token을 선택하는 Routing 접근법.\
+[arXiv:2202.09368](https://arxiv.org/abs/2202.09368)
+
+**MegaBlocks: Efficient Sparse Training with Mixture-of-Experts**
+
+2022 공개 · MLSys 2023
+
+Dropless MoE, 동적 Expert Load, Block-sparse GPU 연산.\
+[arXiv:2211.15841](https://arxiv.org/abs/2211.15841)
+
+**Mixtral of Experts**
+
+2024
+
+8 Experts, Top-2 Routing을 사용하는 대표적인 공개 MoE 모델.\
+[arXiv:2401.04088](https://arxiv.org/abs/2401.04088)
+
+**DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models**
+
+2024
+
+Fine-grained Experts와 Shared Expert Isolation.\
+[arXiv:2401.06066](https://arxiv.org/abs/2401.06066)
+
+**Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts**
+
+2024
+
+Routing Bias를 이용한 Gradient-free Load Balancing.\
+[arXiv:2408.15664](https://arxiv.org/abs/2408.15664)
+
+**DeepSeek-V3 Technical Report**
+
+2024
+
+MLA, DeepSeekMoE, FP8 Training, Node-limited Routing, DualPipe 등 지금까지 공부한 모델 및 분산 시스템 기술의 종합.\
+[arXiv:2412.19437](https://arxiv.org/abs/2412.19437)
+
+이번 챕터에서는 특히 Switch Transformer → MegaBlocks → DeepSeekMoE → DeepSeek-V3 순서로 읽으면 모델 아키텍처와 GPU 시스템 기술이 함께 발전한 과정을 이해하기 좋다.
+
+## 26. 이해도 검증 퀴즈
+
+**Chapter 9 Quiz**
+
+**1. MoE에서 Expert 수가 64개이고 Top-K=4라면 Routed Expert의 Token당 활성화 비율은?**
+
+- A. 1.56%
+- B. 6.25%
+- C. 16%
+- D. 25%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: B. 6.25%
+
+해설(3.1절): Routed Expert의 활성화 비율은 $r_{\text{active}}=K/E$이므로 $4/64=6.25\%$다.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다. 원문은 12문항 중 1번 문항만 남아 있고 나머지 11문항은 문항 자체가 사라져 복원하지 않았습니다.
+:::
+:::
+
+## 27. 실습 프로젝트 — Mini DeepSeek MoE
+
+지금까지 공부한 Transformer와 GPU Kernel, NCCL, Parallelism을 하나의 프로젝트로 결합하기 좋은 시점이다.
+
+```text
+mini-moe/
+├── model/
+│   ├── transformer.py
+│   ├── attention.py
+│   ├── mla.py
+│   └── moe/
+│       ├── expert.py
+│       ├── router.py
+│       ├── shared_expert.py
+│       └── load_balancing.py
+├── dispatch/
+│   ├── naive.py
+│   ├── sorted_dispatch.py
+│   └── all_to_all.py
+├── kernels/
+│   ├── grouped_gemm.py
+│   ├── fused_swiglu.py
+│   └── token_permute.py
+├── distributed/
+│   ├── expert_parallel.py
+│   ├── tensor_parallel.py
+│   ├── pipeline_parallel.py
+│   └── process_groups.py
+├── benchmarks/
+│   ├── routing.py
+│   ├── expert_gemm.py
+│   ├── communication.py
+│   └── serving.py
+└── tests/
+    ├── test_router.py
+    ├── test_dispatch.py
+    └── test_gradients.py
+```
+
+### 실습 프로젝트 로드맵
+
+**Level 1 — MoE Architecture**
+
+- [ ] SwiGLU Expert 직접 구현
+- [ ] Softmax / Sigmoid Router 구현
+- [ ] Top-K Dispatch 및 Combine
+- [ ] Dense Reference와 출력·Gradient 검증
+
+**Level 2 — Routing Optimization**
+
+- [ ] Capacity Factor 및 Token Dropping
+- [ ] Auxiliary Load Balancing Loss
+- [ ] Bias-based Load Balancing
+- [ ] Shared Expert 및 Fine-grained Expert
+
+**Level 3 — GPU Kernel**
+
+- [ ] Expert별 Token Sorting 및 Prefix Sum
+- [ ] Triton Grouped GEMM
+- [ ] Fused SwiGLU 및 Token Permutation
+- [ ] Roofline 및 Nsight Compute 분석
+
+**Level 4 — Distributed MoE**
+
+- [ ] Variable-size All-to-All
+- [ ] Autograd 지원 Expert Parallelism
+- [ ] Dense DP / Expert DP Group 분리
+- [ ] EP + TP + PP 결합
+
+**Level 5 — Serving Optimization**
+
+- [ ] Prefill / Decode Benchmark
+- [ ] Expert Load 및 Hot Expert 분석
+- [ ] Communication-Computation Overlap
+- [ ] TTFT, TPOT, Throughput 비교
+
+RTX 3090 24GB 한 장을 기준으로 한다면 처음에는 다음 정도의 작은 MoE Transformer로 실험하는 것이 좋다.
+
+| Hyperparameter      | 초기 실험값 |
+| ------------------- | ------ |
+| Hidden Dimension    | 512    |
+| Transformer Layers  | 8      |
+| Attention Heads     | 8      |
+| KV Heads            | 2      |
+| Expert Intermediate | 1024   |
+| Routed Experts      | 8      |
+| Shared Experts      | 1      |
+| Top-K               | 2      |
+| Sequence Length     | 512    |
+| Precision           | BF16   |
+
+단일 GPU에서도 Level 1\~3의 대부분을 구현하고 검증할 수 있다.
+
+이후 Multi-GPU 환경을 확보하면 Expert Parallelism을 적용하고 단일 GPU Reference와 출력 및 Gradient가 일치하는지 확인하면 된다.
+
+이번 챕터의 코드는 교육용으로 작성했으며 실제 NVIDIA Multi-GPU 환경에서 실행 검증하지 않았다. 특히 NCCL의 Variable-size Collective, 빈 Expert Assignment 처리, PyTorch 버전 호환성은 실제 환경에서 테스트해야 한다. 계산기와 성능 그래프 역시 명시된 가정에 따른 이론적 모델이다.
+
+## 28. Chapter 9 핵심 수식 총정리
+
+MoE Forward
+
+$$ y_i=\sum_{e\in\mathcal S_i}g_{i,e}E_e(x_i) $$
+
+전체 및 활성 Expert Parameter
+
+$$ P_{\text{total}}=3EHI $$
+
+$$ P_{\text{active}}=3KHI $$
+
+MoE Forward FLOPs
+
+$$ F_{\text{MoE}}\approx6NKHI $$
+
+Expert Capacity
+
+$$ C=\left\lceil c\frac{NK}{E}\right\rceil $$
+
+Load Balancing Loss
+
+$$ \mathcal L_{\text{balance}}=E\sum_ef_eP_e $$
+
+EP Forward 통신량
+
+$$ V\approx2NKHb(1-1/q) $$
+
+Expert GEMM Arithmetic Intensity
+
+$$ AI\approx\frac{2NK}{Eb} $$
+
+Load Balance Efficiency
+
+$$ \eta=\frac{\sum_r n_r}{q\max_r n_r} $$
+
+Auxiliary-Loss-Free Bias Update
+
+$$ b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e) $$
+
+이번 챕터의 본질은 **Parameter Capacity, Computation, Communication을 서로 분리해서 설계하는 것**이다.
+
+MoE는 Parameter Capacity를 늘리면서 Token당 연산량을 제어한다. 하지만 그 대가로 동적인 Routing과 불규칙한 GPU 연산, 복잡한 네트워크 통신이 발생한다.
+
+이제 DP, TP, PP, EP가 각각 무엇을 분할하는지 모두 공부했다.
+
+다음 챕터에서는 이 기술들을 개별적으로 이해하는 수준을 넘어, 실제 GPU Cluster에서 어떤 Parallelism 조합을 선택해야 하는지 종합적으로 설계한다.
+
+## 다음 학습 과정
+
+AI Engineer 학습 과정
+
+**9 / 13 Chapters** · 69.2%
+
+- 1\. GPU Architecture & Roofline
+- 2\. CUDA & Triton
+- 3\. Transformer & LLM
+- 4\. Model Serving Engine
+- 5\. Distributed Communication & NCCL
+- 6\. DDP, FSDP & ZeRO
+- 7\. Tensor Parallelism
+- 8\. Pipeline Parallelism
+- 9\. MoE & Expert Parallelism
+- 10\. Multi-dimensional Parallelism
+- 11\. Knowledge Distillation
+- 12\. Model Specialization
+- 13\. AI Swarm & Multi-Agent
+
+**Chapter 10. 3D·다차원 Parallelism 설계**
+
+DP × TP × PP × EP, Sequence Parallelism, Context Parallelism, DeviceMesh, Process Group, GPU Topology-aware Placement, Memory Budget, Communication Cost Model, MFU, 대규모 LLM 학습 및 Serving Cluster 설계.

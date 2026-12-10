@@ -1,0 +1,3568 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 3. Transformer와 LLM의 내부 연산 구조
+
+**AI Engineer 학습 과정**
+
+전체 학습 과정 Chapter 3 / 13
+
+Chapter 1에서는 GPU가 물리적으로 어떻게 연산을 수행하는지, Chapter 2에서는 CUDA와 Triton을 통해 그 하드웨어를 어떻게 효율적으로 활용하는지 공부했어.
+
+이번 Chapter에서는 **실제로 LLM이 GPU에 어떤 연산을 요청하고, 왜 그러한 연산 구조를 가지며, 어디에서 성능 병목이 발생하는지** 공부할 거야.
+
+단순히 Transformer의 구조를 이해하는 것을 넘어 다음과 같은 질문에 스스로 답할 수 있는 것이 목표야.
+
+- Attention의 시간 복잡도는 왜 $O(S^2)$인가?
+- Attention보다 FFN에서 더 많은 연산이 발생하는 경우가 많은 이유는?
+- MHA, MQA, GQA, MLA는 무엇을 줄이기 위해 등장했는가?
+- KV Cache는 왜 필요하고, 왜 Q는 Cache하지 않는가?
+- Prefill은 왜 Compute-bound이고 Decode는 왜 Memory-bound인 경우가 많은가?
+- FlashAttention은 연산량을 크게 줄이지 않는데 왜 빠른가?
+- Batch Size, Context Length, Quantization은 실제 추론 성능에 어떤 영향을 주는가?
+
+이번 챕터까지 이해하면 이후 Model Serving, Tensor Parallelism, Expert Parallelism을 공부하기 위한 기반이 거의 완성돼.
+
+## 목차
+
+| 순서 | 학습 내용 |
+| -- | ---------------------------- |
+| 01 | LLM의 전체 아키텍처 |
+| 02 | Tensor Shape와 Linear Layer |
+| 03 | Scaled Dot-Product Attention |
+| 04 | Softmax와 Causal Mask |
+| 05 | MHA · MQA · GQA |
+| 06 | RoPE의 수학적 원리 |
+| 07 | MLA와 Latent Compression |
+| 08 | FFN과 SwiGLU |
+| 09 | RMSNorm과 Residual Connection |
+| 10 | KV Cache |
+| 11 | Prefill과 Decode |
+| 12 | FlashAttention과 Online Softmax |
+| 13 | LLM의 전체 FLOPs와 메모리 분석 |
+| 14 | GPU Roofline 기반 성능 분석 |
+| 15 | PyTorch로 LLM 직접 구현 |
+| 16 | 벤치마크 및 실습 |
+| 17 | 이해도 평가 및 학습 자료 |
+
+## 1. LLM의 전체 아키텍처
+
+### 1.1 Decoder-only Transformer
+
+GPT, Llama, Qwen, DeepSeek 등의 생성형 LLM은 기본적으로 Decoder-only Transformer 계열의 구조를 사용해.
+
+이번 챕터에서는 현대적인 Llama 계열의 Dense Transformer를 기본 구조로 삼고, Attention 부분을 MHA, GQA, MLA로 확장하면서 공부할게.
+
+```{mermaid}
+flowchart TB
+  IDS["Token IDs<br/>[B, S]"] --> EMB["Embedding"]
+  EMB --> X0["Hidden State X<br/>[B, S, D]"]
+  X0 --> BLK
+  subgraph BLK["Decoder Block × L"]
+    direction TB
+    N1["RMSNorm"] --> ATT["Attention<br/>(MHA · GQA · MLA, RoPE)"]
+    ATT --> R1(("+"))
+    R1 --> N2["RMSNorm"] --> FFN["FFN (SwiGLU)"]
+    FFN --> R2(("+"))
+  end
+  BLK --> NF["Final RMSNorm"] --> HEAD["LM Head"] --> LOG["Logits<br/>[B, S, V]"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 그림 설명 문장만 남고 구조도가 통째로 사라져, 아래 표의 구성 요소와 9.5절의 Pre-Norm Block 수식($u=x+\operatorname{Attn}(\operatorname{Norm}_1(x))$, $y=u+\operatorname{FFN}(\operatorname{Norm}_2(u))$)에 맞춰 새로 그렸습니다. Residual 덧셈의 입력 연결은 그림을 단순하게 하려고 생략했으며, 원본 그림과 다를 수 있습니다.
+:::
+
+현대적인 Pre-Norm Decoder-only Transformer의 대표적인 구조. 모델마다 세부 구성은 다를 수 있다.
+
+LLM의 핵심은 크게 두 가지 연산이 반복되는 구조야.
+
+| 구성 요소         | 핵심 역할                        |
+| ------------- | ---------------------------- |
+| Attention     | 서로 다른 Token 사이의 정보를 혼합       |
+| FFN           | 각 Token의 Feature를 독립적으로 변환   |
+| Normalization | Activation의 크기를 안정화          |
+| Residual      | 기존 정보를 유지하면서 변환 결과를 추가       |
+| Embedding     | Token ID를 Vector로 변환         |
+| LM Head       | Vector를 다음 Token의 Logit으로 변환 |
+
+Attention은 **Token 방향의 정보 교환**, FFN은 **Feature 방향의 정보 변환**이라고 이해하면 좋아.
+
+### 1.2 Autoregressive Language Modeling
+
+LLM은 다음과 같은 확률분포를 학습해.
+
+$$ P(x_1,\ldots,x_S) =\prod_{t=1}^{S}P(x_t\mid x_{<t}) $$
+
+즉, 이전 Token들이 주어졌을 때 다음 Token의 확률을 계산하는 모델이야.
+
+학습 목적 함수는 일반적으로 Negative Log-Likelihood야.
+
+$$ \mathcal L =-\sum_{t=1}^{S}\log P_\theta(x_t\mid x_{<t}) $$
+
+추론할 때는 이 확률분포에서 다음 Token을 선택하고, 선택한 Token을 다시 입력에 추가해.
+
+이 반복적인 생성 구조가 이후에 배울 Decode의 순차적인 성격과 KV Cache의 필요성을 만들어.
+
+## 2. Tensor Shape와 Linear Layer
+
+### 2.1 이번 챕터에서 사용할 기호
+
+| 기호            | 의미                         | 예시      |
+| ------------- | -------------------------- | ------- |
+| $B$       | Batch Size                 | 1       |
+| $S$       | Sequence Length            | 2,048   |
+| $D$       | Hidden Dimension           | 4,096   |
+| $L$       | Transformer Layer 수        | 32      |
+| $H_q$     | Query Head 수               | 32      |
+| $H_{kv}$ | Key/Value Head 수           | 8       |
+| $d_h$     | Head Dimension             | 128     |
+| $I$       | FFN Intermediate Dimension | 14,336  |
+| $V$       | Vocabulary Size            | 128,256 |
+| $b$       | 원소당 저장 Byte                | 2       |
+
+이 설정은 Llama 3 8B 계열과 유사한 분석용 구성으로, 별도의 실제 모델 Benchmark 결과를 의미하지는 않아.
+
+### 2.2 Token Embedding
+
+Tokenizer가 문장을 Token ID로 변환하면 Embedding Table에서 해당하는 행을 가져와.
+
+$$ E\in\mathbb R^{V\times D} $$
+
+$$ X_{b,s}=E[\operatorname{token}_{b,s}] $$
+
+Tensor Shape의 변화는 다음과 같아.
+
+```{mermaid}
+flowchart LR
+  A["Token IDs<br/>[B, S]"] -->|"Embedding Table<br/>E: [V, D]에서 행 조회"| B["Hidden State X<br/>[B, S, D]"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+"Tensor Shape의 변화는 다음과 같아." 뒤의 그림이 통째로 사라져, 바로 위 수식($E\in\mathbb R^{V\times D}$, $X_{b,s}=E[\operatorname{token}_{b,s}]$)에 맞춰 $[B,S]$ Token ID가 $[B,S,D]$ Hidden State로 바뀌는 그림으로 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+Embedding은 일반적인 행렬 곱셈보다는 Table Lookup에 가까운 연산이야.
+
+반면 이후 Transformer Layer의 대부분은 행렬 곱셈으로 이루어져.
+
+### 2.3 Linear Layer의 수학적 원리
+
+$$ Y=XW $$
+
+여기서
+
+$$ X\in\mathbb R^{B\times S\times D} $$
+
+$$ W\in\mathbb R^{D\times N} $$
+
+$$ Y\in\mathbb R^{B\times S\times N} $$
+
+GPU에서는 Batch와 Sequence 차원을 합쳐서 GEMM으로 처리할 수 있어.
+
+$$ [B,S,D]\rightarrow[BS,D] $$
+
+$$ [BS,D]\times[D,N]\rightarrow[BS,N] $$
+
+따라서 FLOPs는
+
+$$ \boxed{F_{\text{linear}}=2BSDN} $$
+
+곱셈과 덧셈을 각각 1 FLOP으로 계산한 값이야.
+
+실제 PyTorch 코드에서는 Weight의 저장 Shape가 반대라는 점도 알아둬.
+
+```python
+import torch
+import torch.nn as nn
+
+x = torch.randn(1, 2048, 4096)
+
+linear = nn.Linear(
+    in_features=4096,
+    out_features=1024,
+    bias=False,
+)
+
+y = linear(x)
+
+print(linear.weight.shape)  # [1024, 4096]
+print(y.shape)              # [1, 2048, 1024]
+```
+
+PyTorch의 `nn.Linear`는 $XW^T$를 계산해.
+
+이 Linear Layer의 FLOPs와 메모리 접근 패턴을 이해하면 LLM 전체 연산량의 상당 부분을 분석할 수 있어.
+
+## 3. Scaled Dot-Product Attention
+
+Transformer의 출발점인 2017년 논문 [Attention Is All You Need](https://arxiv.org/abs/1706.03762)에서 제안한 핵심 연산이야.
+
+### 3.1 Attention은 무엇을 계산하는가?
+
+다음 문장을 생각해 보자.
+
+> The animal didn't cross the street because it was tired.
+
+여기서 `it`이라는 Token을 처리할 때 모델은 `animal`, `street` 등 이전 Token의 정보를 참고해야 해.
+
+Attention은 각 Token이 다른 Token의 정보를 얼마나 가져올지 결정하는 **입력 의존적인 가중합 연산**이야.
+
+이를 위해 세 종류의 Vector를 생성해.
+
+| Vector | 이름    | 역할               |
+| ------ | ----- | ---------------- |
+| Q      | Query | 어떤 정보를 찾고 있는가    |
+| K      | Key   | 어떤 정보와 관련되어 있는가  |
+| V      | Value | 실제로 전달할 정보는 무엇인가 |
+
+Q와 K는 정보의 관련도를 계산하고, V는 관련도에 따라 가져올 정보를 표현해.
+
+물론 실제 모델에서 이러한 의미가 사람이 이해하는 개념으로 명시적으로 지정되는 것은 아니야. 학습을 통해 결정되는 표현이야.
+
+### 3.2 Q, K, V Projection
+
+입력 Token의 Hidden State를 $X$라고 하면
+
+$$ Q=XW_Q $$
+
+$$ K=XW_K $$
+
+$$ V=XW_V $$
+
+여기서 $W_Q,W_K,W_V$는 학습 가능한 Parameter야.
+
+동일한 입력을 서로 다른 학습 가능한 행렬로 Projection한다.
+
+왜 Q, K, V를 모두 동일한 Vector로 사용하지 않을까?
+
+정보를 찾는 기준과 정보가 검색되는 기준, 실제로 전달할 정보가 서로 다를 수 있기 때문이야.
+
+특히 Q와 K를 별도로 Projection하면 다음과 같은 일반적인 Bilinear Similarity를 학습할 수 있어.
+
+$$ q_i k_j^T =x_iW_QW_K^Tx_j^T $$
+
+단순한 입력 Vector의 내적보다 훨씬 유연한 관련도 함수를 표현할 수 있는 것이지.
+
+### 3.3 Attention의 전체 수식
+
+$$ \boxed{ \operatorname{Attention}(Q,K,V) =\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}\right)V } $$
+
+Single Head 기준으로 Tensor Shape를 추적해 보자.
+
+$$ Q,K,V\in\mathbb R^{S\times d_h} $$
+
+첫 번째 행렬 곱셈:
+
+$$ QK^T: [S,d_h]\times[d_h,S] \rightarrow[S,S] $$
+
+Softmax:
+
+$$ A=\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}\right) $$
+
+두 번째 행렬 곱셈:
+
+$$ AV: [S,S]\times[S,d_h] \rightarrow[S,d_h] $$
+
+첫 번째 GEMM은 Token 간 관련도를 계산하고, 두 번째 GEMM은 Value를 가중합한다.
+
+### 3.4 Attention 직접 시뮬레이션
+
+아래는 4개의 Token과 2차원 Q, K, V를 사용한 실제 수학적 계산이야. Query Vector를 변경하면서 Attention Weight가 어떻게 달라지는지 확인해 봐.
+
+#### Interactive Attention Calculator
+
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+```{ojs}
+viewof att_q1 = Inputs.range([-2, 2], {value: 1.0, step: 0.1, label: "Query 첫 번째 성분"})
+viewof att_q2 = Inputs.range([-2, 2], {value: 0.5, step: 0.1, label: "Query 두 번째 성분"})
+```
+
+```{ojs}
+{
+  const tokens = [
+    {token: "T1", key: [1, 0], value: [2, 0]},
+    {token: "T2", key: [0, 1], value: [0, 2]},
+    {token: "T3", key: [1, 1], value: [1, 3]},
+    {token: "T4", key: [-1, 0], value: [-2, 1]}
+  ];
+  const scores = tokens.map((t) => (att_q1 * t.key[0] + att_q2 * t.key[1]) / Math.sqrt(2));
+  const m = d3.max(scores);
+  const ex = scores.map((s) => Math.exp(s - m));
+  const z = d3.sum(ex);
+  const rows = tokens.map((t, j) => ({...t, score: scores[j], weight: ex[j] / z}));
+  const out = [0, 1].map((i) => d3.sum(rows, (r) => r.weight * r.value[i]));
+  const table = html`<table class="table" style="width:auto">
+    <thead><tr><th>Token</th><th>Key</th><th>Value</th><th>Score</th><th>Weight</th></tr></thead>
+    <tbody>${rows.map((r) => html`<tr><td>${r.token}</td><td>[${r.key.join(",")}]</td><td>[${r.value.join(",")}]</td><td>${r.score.toFixed(2)}</td><td>${(100 * r.weight).toFixed(1)}%</td></tr>`)}</tbody>
+  </table>`;
+  const chart = Plot.plot({
+    height: 180,
+    marginLeft: 40,
+    x: {label: "Token"},
+    y: {label: "Attention Weight (%)", domain: [0, 100], grid: true},
+    marks: [
+      Plot.barY(rows, {x: "token", y: (r) => 100 * r.weight, fill: "#4c78a8"}),
+      Plot.text(rows, {x: "token", y: (r) => 100 * r.weight, text: (r) => `${(100 * r.weight).toFixed(1)}%`, dy: -8}),
+      Plot.ruleY([0])
+    ]
+  });
+  return html`${table}${chart}${simCards([
+    ["Attention Output — Value의 가중합", `[${out[0].toFixed(3)}, ${out[1].toFixed(3)}]`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Query 기본값(1.0, 0.5), Token별 Key·Value·Score·Weight 표, 결과 숫자([0.872, 1.757])만 남아 있어 $\operatorname{softmax}(QK^T/\sqrt{d_h})V$ 수식($d_h=2$)으로 Observable JS 계산기를 다시 구현했습니다. 표는 입력에 따라 다시 계산되도록 바꿨고, 입력 범위(-2~2)와 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+$$ o=\sum_{j=1}^{4}a_jv_j $$
+
+Attention은 하나의 Token을 선택하는 연산이 아니라 여러 Token의 Value를 가중합하는 연산이라는 점이 중요해.
+
+### 3.5 왜 $\sqrt{d_h}$로 나누는가?
+
+Q와 K의 각 성분이 서로 독립적이고 평균 0, 분산 1이라고 단순화해서 가정하자.
+
+$$ q\cdot k=\sum_{i=1}^{d_h}q_ik_i $$
+
+각 항의 분산은
+
+$$ \operatorname{Var}(q_ik_i)=1 $$
+
+따라서
+
+$$ \operatorname{Var}(q\cdot k)=d_h $$
+
+표준편차는
+
+$$ \sigma=\sqrt{d_h} $$
+
+Head Dimension이 커질수록 내적의 크기가 커질 가능성이 높아지는 것이지.
+
+이를 그대로 Softmax에 넣으면 분포가 지나치게 뾰족해지고 Gradient가 작아질 수 있어.
+
+$$ \operatorname{Var} \left(\frac{q\cdot k}{\sqrt{d_h}}\right)=1 $$
+
+그래서 Scaling을 적용하는 거야.
+
+#### Attention Scaling 효과
+
+```{ojs}
+viewof scl_dh = Inputs.radio([16, 64, 128, 256], {value: 64, label: "Head Dimension"})
+viewof scl_mode = Inputs.radio(["Scaling 적용", "Scaling 미적용"], {value: "Scaling 적용"})
+```
+
+```{ojs}
+{
+  const z = [1.2, 0.8, 0.3, 0.0, -0.2, -0.5, -0.9, -1.3];
+  const factor = scl_mode === "Scaling 적용" ? 1 : Math.sqrt(scl_dh);
+  const scores = z.map((v) => v * factor);
+  const m = d3.max(scores);
+  const ex = scores.map((s) => Math.exp(s - m));
+  const sum = d3.sum(ex);
+  const rows = scores.map((s, j) => ({key: `K${j + 1}`, weight: ex[j] / sum}));
+  const chart = Plot.plot({
+    height: 200,
+    marginLeft: 45,
+    x: {label: "Key", domain: rows.map((r) => r.key)},
+    y: {label: "Softmax Weight (%)", domain: [0, 100], grid: true},
+    marks: [Plot.barY(rows, {x: "key", y: (r) => 100 * r.weight, fill: "#4c78a8"}), Plot.ruleY([0])]
+  });
+  return html`${chart}${simCards([
+    ["Score 표준편차", `${factor === 1 ? "1" : "√" + scl_dh + " ≈ " + factor.toFixed(1)}`],
+    ["가장 큰 Weight", `${(100 * d3.max(rows, (r) => r.weight)).toFixed(1)}%`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Head Dimension 선택지(16, 64, 128, 256), Scaling 적용·미적용 전환 버튼, 아래 설명 문장만 남아 있어 다시 구현했습니다. Key 8개의 표준화된 내적값(분산 1)을 임의로 정하고, Scaling을 적용하지 않으면 Score에 $\sqrt{d_h}$를 곱해 Softmax 분포가 뾰족해지는 모습을 보여 줍니다. 내적값과 기본값(64)은 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+분산 증가를 단순화하여 표현한 예시. Scaling을 제거하면 Head Dimension이 커질수록 Softmax가 포화될 수 있다.
+
+### 3.6 Attention의 FLOPs
+
+Batch Size $B$, Head 수 $H_q$, Sequence Length $S$일 때
+
+첫 번째 GEMM:
+
+$$ F_{QK^T}=2BH_qS^2d_h $$
+
+두 번째 GEMM:
+
+$$ F_{AV}=2BH_qS^2d_h $$
+
+합하면
+
+$$ \boxed{F_{\text{attention}}=4BH_qS^2d_h} $$
+
+일반적으로 $D=H_qd_h$이므로
+
+$$ \boxed{F_{\text{attention}}=4BS^2D} $$
+
+이는 전체 정사각형 Attention Matrix를 계산하는 기준이야. Causal Attention에서 상삼각형을 실제로 생략하면 주요 GEMM의 유효 연산량은 대략 절반이 돼.
+
+Softmax, Scaling, Mask 등의 부수 연산은 위 FLOPs에서 제외했어.
+
+## 4. Softmax와 Causal Mask
+
+### 4.1 Softmax의 수학적 원리
+
+$$ p_i=\frac{e^{z_i}}{\sum_j e^{z_j}} $$
+
+Softmax는 임의의 실수 Vector를 합이 1인 확률 형태의 Vector로 변환해.
+
+그런데 큰 숫자에 지수함수를 적용하면 Overflow가 발생할 수 있어.
+
+그래서 실제 구현에서는 다음과 같이 계산해.
+
+$$ m=\max_j z_j $$
+
+$$ p_i=\frac{e^{z_i-m}} {\sum_j e^{z_j-m}} $$
+
+모든 성분에서 같은 값을 빼더라도 Softmax 결과는 동일해.
+
+```python
+def stable_softmax(x, dim=-1):
+    m = x.amax(dim=dim, keepdim=True)
+    e = torch.exp(x - m)
+    return e / e.sum(dim=dim, keepdim=True)
+```
+
+이 수식은 이후 FlashAttention의 Online Softmax를 이해하는 데 중요해.
+
+### 4.2 Causal Mask
+
+Autoregressive LLM은 미래의 Token을 참고하면 안 돼.
+
+Token $i$가 Token $j$를 참고할 수 있는 조건은
+
+$$ j\leq i $$
+
+Mask Matrix는
+
+$$ M_{ij}= \begin{cases} 0 & j\leq i\\ -\infty & j>i \end{cases} $$
+
+따라서 Causal Attention은
+
+$$ A=\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}+M\right) $$
+
+으로 표현할 수 있어.
+
+#### Causal Attention Matrix
+
+```{ojs}
+viewof cm_mode = Inputs.radio(["Causal Attention", "Full Attention"], {value: "Causal Attention"})
+viewof cm_query = Inputs.radio(["The", "cat", "sat", "on", "the", "mat"], {value: "on", label: "현재 Query Token 선택"})
+```
+
+```{ojs}
+{
+  const toks = ["The", "cat", "sat", "on", "the", "mat"];
+  const qi = toks.indexOf(cm_query);
+  const causal = cm_mode === "Causal Attention";
+  const cells = toks.flatMap((q, i) => toks.map((k, j) => ({
+    i, j, q: `${i + 1}. ${q}`, k: `${j + 1}. ${k}`,
+    state: (causal && j > i) ? "Mask (-∞)" : (i === qi ? "선택한 Query가 참고" : "참고 가능")
+  })));
+  const chart = Plot.plot({
+    width: 380,
+    height: 340,
+    marginLeft: 60,
+    marginBottom: 50,
+    padding: 0.05,
+    x: {label: "Key Token", domain: toks.map((k, j) => `${j + 1}. ${k}`), tickRotate: -30},
+    y: {label: "Query Token", domain: toks.map((q, i) => `${i + 1}. ${q}`)},
+    color: {domain: ["선택한 Query가 참고", "참고 가능", "Mask (-∞)"], range: ["#e45756", "#9ecae9", "#eeeeee"], legend: true},
+    marks: [Plot.cell(cells, {x: "k", y: "q", fill: "state", stroke: "#999"})]
+  });
+  const visible = toks.filter((t, j) => !causal || j <= qi);
+  return html`${chart}<p>"${cm_query}"이 참고할 수 있는 Token: <b>${visible.join(", ")}</b></p>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Causal·Full 전환 버튼, Query Token 목록(The cat sat on the mat), 결과 문장("on"이 참고할 수 있는 Token: The, cat, sat, on)만 남아 있어 위 Mask Matrix $M_{ij}$ 정의로 Attention Matrix 그림을 다시 구현했습니다. 칸 색과 배치는 새로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+### 4.3 왜 학습은 병렬이고 생성은 순차적인가?
+
+학습할 때는 전체 정답 문장을 이미 알고 있어.
+
+```text
+입력: The cat sat on the
+정답: cat sat on the mat
+```
+
+Causal Mask를 적용하면 모든 위치의 다음 Token 예측을 한 번의 Forward Pass에서 병렬로 계산할 수 있어.
+
+반면 생성 시에는 다음 Token이 아직 결정되지 않았기 때문에
+
+```text
+The → cat → sat → on → the → mat
+```
+
+각 생성 결과를 기다려야 다음 입력을 구성할 수 있어.
+
+Transformer의 Token 단위 병렬성이 높다고 해서 Autoregressive 생성 전체가 병렬화되는 것은 아니야.
+
+## 5. MHA, MQA, GQA
+
+이 세 가지 구조는 이후 LLM Serving과 Tensor Parallelism을 이해하는 데 특히 중요해.
+
+### 5.1 Multi-Head Attention (MHA)
+
+Attention Head를 여러 개 사용하는 이유는 서로 다른 Projection 공간에서 다양한 관계를 계산할 수 있도록 하기 위해서야.
+
+$$ \operatorname{head}_i =\operatorname{Attention}(Q_i,K_i,V_i) $$
+
+$$ Y=\operatorname{Concat} (\operatorname{head}_1,\ldots,\operatorname{head}_H)W_O $$
+
+예를 들어
+
+$$ D=4096,\quad H=32,\quad d_h=128 $$
+
+이라면
+
+$$ 32\times128=4096 $$
+
+이 돼.
+
+Tensor Shape는 다음과 같아.
+
+```text
+X: [B, S, 4096]
+
+Q Projection: [B, S, 4096]
+K Projection: [B, S, 4096]
+V Projection: [B, S, 4096]
+
+Reshape & Transpose:
+
+Q: [B, 32, S, 128]
+K: [B, 32, S, 128]
+V: [B, 32, S, 128]
+
+Attention Scores:
+   [B, 32, S, S]
+
+Attention Output:
+   [B, 32, S, 128]
+
+Concat:
+   [B, S, 4096]
+```
+
+각 Head는 독립적인 Q, K, V를 가지고 있어.
+
+### 5.2 MHA의 문제점
+
+학습에서는 MHA가 충분히 효율적일 수 있지만, Decode에서는 이전 모든 Token의 K와 V를 반복적으로 읽어야 해.
+
+Head가 32개라면 Token 하나당 32개의 K Vector와 32개의 V Vector를 저장해야 하지.
+
+이것이 KV Cache의 용량과 Memory Bandwidth 사용량을 증가시켜.
+
+이를 해결하기 위해 MQA와 GQA가 등장했어.
+
+### 5.3 Multi-Query Attention (MQA)
+
+MQA는 Query Head는 여러 개 유지하면서 모든 Query Head가 하나의 K/V Head를 공유하도록 해.
+
+$$ H_q=32,\quad H_{kv}=1 $$
+
+Query마다 서로 다른 관련도를 계산할 수 있지만, 참고하는 Key와 Value의 표현은 공유하게 돼.
+
+### 5.4 Grouped-Query Attention (GQA)
+
+GQA는 MHA와 MQA의 중간 형태야.
+
+$$ H_q=32,\quad H_{kv}=8 $$
+
+이라면 4개의 Query Head가 하나의 K/V Head를 공유해.
+
+$$ g=\frac{H_q}{H_{kv}}=4 $$
+
+Query Head $i$가 사용하는 KV Head는
+
+$$ h_{kv}(i)=\left\lfloor\frac{i}{g}\right\rfloor $$
+
+이야.
+
+GQA는 KV 표현의 다양성과 추론 비용 사이에서 균형을 잡기 위한 구조야.
+
+#### MHA · GQA · MQA 구조 비교
+
+Query Head 8개로 축소한 구조
+
+```{ojs}
+viewof hs_mode = Inputs.radio(["MHA", "GQA", "MQA"], {value: "GQA"})
+```
+
+```{ojs}
+{
+  const hq = 8;
+  const hkv = hs_mode === "MHA" ? 8 : hs_mode === "GQA" ? 2 : 1;
+  const g = hq / hkv;
+  const W = 520, H = 170, qy = 40, ky = 130;
+  const qx = (i) => 40 + i * ((W - 80) / (hq - 1));
+  const kx = (j) => hkv === 1 ? W / 2 : 40 + (j * g + (g - 1) / 2) * ((W - 80) / (hq - 1));
+  const lines = d3.range(hq).map((i) => svg`<line x1=${qx(i)} y1=${qy + 14} x2=${kx(Math.floor(i / g))} y2=${ky - 14} stroke="#888"/>`);
+  const qs = d3.range(hq).map((i) => svg`<g><rect x=${qx(i) - 22} y=${qy - 14} width="44" height="28" rx="4" fill="#9ecae9" stroke="#4c78a8"/><text x=${qx(i)} y=${qy + 5} text-anchor="middle" font-size="12">Q${i}</text></g>`);
+  const ks = d3.range(hkv).map((j) => svg`<g><rect x=${kx(j) - 26} y=${ky - 14} width="52" height="28" rx="4" fill="#f2b880" stroke="#c76b29"/><text x=${kx(j)} y=${ky + 5} text-anchor="middle" font-size="12">KV${j}</text></g>`);
+  const fig = svg`<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" font-family="sans-serif">${lines}${qs}${ks}</svg>`;
+  return html`${fig}${simCards([
+    ["Query Heads", `${hq}`],
+    ["KV Heads", `${hkv}`],
+    ["MHA 대비 Cache", `${(100 * hkv / hq).toFixed(hkv === 1 ? 1 : 0)}%`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 MHA·GQA·MQA 전환 버튼과 결과 숫자(Query Heads 8, KV Heads 2, MHA 대비 Cache 25%)만 남아 있어 GQA를 기본값으로 다시 구현했습니다. GQA의 KV Head 수 2는 남은 결과 숫자에서 정했고, Query Head와 KV Head를 잇는 그림은 5.4절의 $h_{kv}(i)=\lfloor i/g\rfloor$ 대응으로 새로 그린 것이라 원본과 다를 수 있습니다.
+:::
+
+### 5.5 Tensor Shape 비교
+
+앞에서 정의한 4096 Hidden Dimension 기준이야.
+
+| Tensor       | MHA        | GQA       | MQA       |
+| ------------ | ---------- | --------- | --------- |
+| Q Heads      | 32         | 32        | 32        |
+| KV Heads     | 32         | 8         | 1         |
+| Q Shape      | B,32,S,128 | 동일        | 동일        |
+| K Shape      | B,32,S,128 | B,8,S,128 | B,1,S,128 |
+| V Shape      | B,32,S,128 | B,8,S,128 | B,1,S,128 |
+| Output Shape | B,S,4096   | 동일        | 동일        |
+| KV Cache 비율  | 100%       | 25%       | 3.125%    |
+
+### 5.6 Parameter 수 비교
+
+Bias를 제외하고 $D=H_qd_h$라고 하면
+
+$$ P_Q=D^2 $$
+
+$$ P_K=P_V=DH_{kv}d_h $$
+
+$$ P_O=D^2 $$
+
+따라서
+
+$$ \boxed{ P_{\text{attn}} =2D^2+2DH_{kv}d_h } $$
+
+MHA의 경우
+
+$$ P_{\text{MHA}}=4D^2 $$
+
+GQA의 경우
+
+$$ P_{\text{GQA}} =2D^2+2D^2\frac{H_{kv}}{H_q} $$
+
+#### Attention Parameter 수 비교
+
+D=4096, Query Heads=32, Head Dimension=128 · Layer 하나 기준
+
+```{ojs}
+{
+  const D = 4096, dh = 128;
+  const rows = [["MHA", 32], ["GQA", 8], ["MQA", 1]].map(([name, hkv]) => ({name, params: (2 * D * D + 2 * D * hkv * dh) / 1e6}));
+  return Plot.plot({
+    height: 160,
+    marginLeft: 50,
+    marginRight: 70,
+    x: {label: "Attention Parameter (M)", grid: true},
+    y: {label: null, domain: rows.map((r) => r.name)},
+    marks: [
+      Plot.barX(rows, {y: "name", x: "params", fill: "#4c78a8"}),
+      Plot.text(rows, {y: "name", x: "params", text: (r) => `${r.params.toFixed(2)}M`, dx: 6, textAnchor: "start"}),
+      Plot.ruleX([0])
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 차트 제목, 조건, 값(MHA 67.11M, GQA 41.94M, MQA 34.60M)만 남아 있어 위 $P_{\text{attn}}=2D^2+2DH_{kv}d_h$ 수식으로 계산한 가로 막대 차트로 다시 그렸습니다. 차트 모양은 원본과 다를 수 있습니다.
+:::
+
+여기서 반드시 구분해야 하는 것이 있어.
+
+**GQA는 KV Cache와 K/V Projection 연산량을 줄이지만, Attention의 핵심 $QK^T$, $AV$ 연산량을 KV Head 감소 비율만큼 줄이지는 않아.**
+
+Query Head가 여전히 32개이기 때문이야.
+
+즉, GQA의 가장 중요한 장점 중 하나는 FLOPs 감소보다 메모리 이동량 감소에 있어.
+
+### 5.7 PyTorch 구현
+
+```python
+import torch
+import torch.nn.functional as F
+
+B, S, D = 1, 128, 4096
+Hq, Hkv, Dh = 32, 8, 128
+
+q = torch.randn(B, Hq, S, Dh, device="cuda")
+k = torch.randn(B, Hkv, S, Dh, device="cuda")
+v = torch.randn_like(k)
+
+# 교육용 GQA 구현
+group_size = Hq // Hkv
+
+k_expanded = k.repeat_interleave(
+    group_size, dim=1
+)
+v_expanded = v.repeat_interleave(
+    group_size, dim=1
+)
+
+scores = q @ k_expanded.transpose(-1, -2)
+scores = scores / Dh**0.5
+
+mask = torch.ones(
+    S, S,
+    device=q.device,
+    dtype=torch.bool,
+).tril()
+
+scores = scores.masked_fill(~mask, float("-inf"))
+weights = torch.softmax(scores, dim=-1)
+out = weights @ v_expanded
+```
+
+위 구현은 이해하기 쉽지만 실제 K/V Tensor를 확장하므로 GQA의 메모리 효율을 충분히 활용하지 못해.
+
+지원되는 PyTorch Backend에서는 다음과 같이 작성할 수 있어.
+
+```python
+out = F.scaled_dot_product_attention(
+    q, k, v,
+    is_causal=True,
+    enable_gqa=True,
+)
+```
+
+최적화된 GQA Kernel은 K/V를 물리적으로 반복 복사하지 않고 여러 Query Head가 공유하도록 처리할 수 있어.
+
+## 6. RoPE — Rotary Position Embedding
+
+### 6.1 Transformer는 Token의 순서를 어떻게 아는가?
+
+위에서 배운 Attention 수식 자체에는 Token Position이라는 개념이 직접 들어 있지 않아.
+
+Mask가 없는 Self-Attention은 입력 Token을 재배열하면 출력도 대응하여 재배열되는 Permutation Equivariance 성질을 가져.
+
+$$ \operatorname{Attn}(PX) =P\operatorname{Attn}(X) $$
+
+여기서 $P$는 Permutation Matrix야.
+
+Causal Mask가 순서에 따른 접근 제약을 제공하기는 하지만, Token 간 거리와 위치를 직접 표현하기 위해 별도의 Positional Encoding을 사용해.
+
+### 6.2 기존 Positional Encoding
+
+2017년 Transformer에서는 입력 Embedding에 Sinusoidal Position Encoding을 더했어.
+
+$$ PE(p,2i)= \sin\left(\frac{p}{10000^{2i/D}}\right) $$
+
+$$ PE(p,2i+1)= \cos\left(\frac{p}{10000^{2i/D}}\right) $$
+
+$$ X'=X+PE $$
+
+반면 RoPE는 위치 정보를 더하는 것이 아니라 Q와 K Vector를 회전시켜.
+
+### 6.3 2차원 Rotation Matrix
+
+2차원 Vector를 각도 $\theta$만큼 회전시키는 행렬은
+
+$$ R(\theta)= \begin{bmatrix} \cos\theta&-\sin\theta\\ \sin\theta&\cos\theta \end{bmatrix} $$
+
+이야.
+
+Token Position이 $p$라면
+
+$$ q'_p=R(p\theta)q_p $$
+
+$$ k'_p=R(p\theta)k_p $$
+
+로 변환할 수 있어.
+
+#### RoPE Vector Rotation Simulator
+
+```{ojs}
+viewof rope_qp = Inputs.range([0, 20], {value: 2, step: 1, label: "Query Position"})
+viewof rope_kp = Inputs.range([0, 20], {value: 5, step: 1, label: "Key Position"})
+viewof rope_deg = Inputs.range([0, 90], {value: 25, step: 1, label: "Token당 회전 각도 (°)"})
+```
+
+```{ojs}
+{
+  const rad = (d) => d * Math.PI / 180;
+  const aq = rad(rope_qp * rope_deg);
+  const ak = rad(rope_kp * rope_deg);
+  const q = [Math.cos(aq), Math.sin(aq)];
+  const k = [Math.cos(ak), Math.sin(ak)];
+  const dot = q[0] * k[0] + q[1] * k[1];
+  const W = 240, c = W / 2, r = 90;
+  const arrow = (v, color, label) => svg`<g><line x1=${c} y1=${c} x2=${c + r * v[0]} y2=${c - r * v[1]} stroke=${color} stroke-width="3"/><circle cx=${c + r * v[0]} cy=${c - r * v[1]} r="4" fill=${color}/><text x=${c + (r + 14) * v[0]} y=${c - (r + 14) * v[1] + 4} text-anchor="middle" font-size="12" fill=${color}>${label}</text></g>`;
+  const fig = svg`<svg viewBox="0 0 ${W} ${W}" width="100%" style="max-width:${W}px" font-family="sans-serif">
+    <circle cx=${c} cy=${c} r=${r} fill="none" stroke="#ccc"/>
+    <line x1="10" y1=${c} x2=${W - 10} y2=${c} stroke="#eee"/><line x1=${c} y1="10" x2=${c} y2=${W - 10} stroke="#eee"/>
+    ${arrow(q, "#4c78a8", "q'")}${arrow(k, "#e45756", "k'")}
+  </svg>`;
+  return html`${fig}${simCards([
+    ["상대 Position (K − Q)", `${rope_kp - rope_qp}`],
+    ["회전 후 내적", dot.toFixed(4)]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 기본값(Query Position 2, Key Position 5, Token당 회전 각도 25°)과 결과 숫자(상대 Position 3, 회전 후 내적 0.2588)만 남아 있어 위 $q'_p=R(p\theta)q_p$, $k'_p=R(p\theta)k_p$ 수식으로 다시 구현했습니다. 회전 전 q와 k는 남은 내적값($\cos 75^\circ=0.2588$)이 나오도록 둘 다 단위 Vector $[1,0]$으로 정했고, 입력 범위와 그림은 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+Query Position과 Key Position을 같은 값만큼 증가시켜 봐.
+
+두 Vector의 절대 각도는 달라지지만 상대적인 각도와 내적은 동일하게 유지돼.
+
+이것이 RoPE의 핵심 성질이야.
+
+### 6.4 상대 위치가 나타나는 수학적 이유
+
+Rotation Matrix는 다음 성질을 만족해.
+
+$$ R(\alpha)^T=R(-\alpha) $$
+
+$$ R(\alpha)R(\beta)=R(\alpha+\beta) $$
+
+따라서
+
+$$ (q'_m)^Tk'_n =(R(m\theta)q_m)^T R(n\theta)k_n $$
+
+$$ =q_m^TR(m\theta)^TR(n\theta)k_n $$
+
+$$ \boxed{ =q_m^TR((n-m)\theta)k_n } $$
+
+즉, 위치에 의한 회전 효과는 두 Token의 절대 위치가 아니라 상대 위치 차이 $n-m$에 의존해.
+
+### 6.5 고차원 RoPE
+
+실제 Head Dimension이 128이라면 Vector를 64개의 2차원 Pair로 나눌 수 있어.
+
+각 Pair는 서로 다른 회전 주파수를 사용해.
+
+$$ \theta_i=\beta^{-2i/d_h} $$
+
+$$ i=0,\ldots,\frac{d_h}{2}-1 $$
+
+여기서 $\beta$는 RoPE Base야.
+
+서로 다른 주파수의 회전을 결합하여 다양한 위치 거리의 정보를 표현한다.
+
+높은 주파수 성분은 위치 변화에 민감하고, 낮은 주파수 성분은 더 긴 거리에서 천천히 변화해.
+
+RoPE Base를 크게 설정하거나 Position Interpolation, YaRN 같은 기법을 사용하는 이유도 긴 Context에서 이러한 위치 표현을 적절하게 조정하기 위해서야.
+
+단순히 Base만 증가시킨다고 학습하지 않은 긴 Context를 완벽하게 처리할 수 있는 것은 아니야.
+
+### 6.6 PyTorch 구현
+
+```python
+import torch
+
+
+def apply_rope(x, positions, base=10000.0):
+    # x: [B, H, S, Dh]
+    d = x.shape[-1]
+    assert d % 2 == 0
+
+    inv_freq = base ** (
+        -torch.arange(
+            0, d, 2,
+            device=x.device,
+            dtype=torch.float32,
+        ) / d
+    )
+
+    angles = positions.float()[:, None] * inv_freq
+
+    cos = angles.cos()[None, None, :, :]
+    sin = angles.sin()[None, None, :, :]
+
+    even = x[..., 0::2].float()
+    odd = x[..., 1::2].float()
+
+    rotated_even = even * cos - odd * sin
+    rotated_odd = even * sin + odd * cos
+
+    out = torch.stack(
+        [rotated_even, rotated_odd],
+        dim=-1,
+    ).flatten(-2)
+
+    return out.to(x.dtype)
+```
+
+실제 모델에서는 인접한 원소를 Pair로 묶는 방식과 Vector의 앞 절반·뒤 절반을 Pair로 묶는 방식이 모두 사용돼.
+
+Checkpoint를 불러올 때는 학습에 사용된 RoPE Layout과 동일하게 구현해야 해.
+
+### 6.7 RoPE의 GPU 연산 특성
+
+RoPE는 GEMM이 아니라 주로 Elementwise 연산이야.
+
+Sin, Cos가 미리 계산되어 있다면 Pair 하나당 대략 4번의 곱셈과 2번의 덧셈·뺄셈이 필요해.
+
+따라서 Q, K에 대한 주요 연산량은
+
+$$ F_{\text{RoPE}}\approx 3BS(H_q+H_{kv})d_h $$
+
+GEMM에 비해 FLOPs는 매우 작아.
+
+하지만 Q, K를 메모리에서 읽고 다시 기록해야 하므로 별도의 Kernel로 실행하면 Memory-bound가 되기 쉬워.
+
+실제 Serving Engine에서는 RoPE와 Q/K 처리, KV Cache 기록을 Fusion하는 최적화가 유용해.
+
+## 7. MLA — Multi-head Latent Attention
+
+이전에 관심을 가졌던 DeepSeek 계열의 Attention 구조야. GQA와 MLA의 차이를 이해하려면 단순한 Head 공유와 Low-rank Compression을 구분해야 해.
+
+MLA는 2024년 [DeepSeek-V2](https://arxiv.org/abs/2405.04434)에서 제안됐어.
+
+### 7.1 GQA의 한계
+
+GQA는 KV Head의 개수를 줄이는 방식이야.
+
+$$ H_{kv}:32\rightarrow8 $$
+
+그러나 각 KV Head가 표현하는 정보의 차원은 여전히 유지돼.
+
+MLA는 다른 접근법을 사용해.
+
+**K와 V를 직접 Cache하는 대신 K와 V를 복원할 수 있는 저차원 Latent Vector를 Cache하는 것**이야.
+
+### 7.2 Low-rank Factorization
+
+일반적인 K Projection을 Column Vector 표기법으로 작성하면
+
+$$ k=W_Kh $$
+
+여기서
+
+$$ W_K\in\mathbb R^{D_K\times D} $$
+
+이야.
+
+이 행렬을 두 개의 작은 행렬로 Factorization한다고 생각해 보자.
+
+$$ W_K=W_{UK}W_{DK} $$
+
+$$ W_{DK}\in\mathbb R^{r\times D} $$
+
+$$ W_{UK}\in\mathbb R^{D_K\times r} $$
+
+그러면
+
+$$ c=W_{DK}h $$
+
+$$ k=W_{UK}c $$
+
+가 돼.
+
+중간 차원 $r$이 충분히 작다면 $c$를 저장하는 것이 전체 $k$를 저장하는 것보다 저렴해.
+
+MLA는 K와 V가 공통의 압축된 Latent를 사용하도록 설계해.
+
+$$ \boxed{ c_t^{KV}=W^{DKV}h_t } $$
+
+$$ k_t^C=W^{UK}c_t^{KV} $$
+
+$$ v_t^C=W^{UV}c_t^{KV} $$
+
+```{mermaid}
+flowchart LR
+  H["Hidden State h_t<br/>[D]"] -->|"W^DKV<br/>Down Projection"| C["Latent c_t^KV<br/>[d_c] · Cache에 저장"]
+  C -->|"W^UK<br/>Up Projection"| K["Key k_t^C"]
+  C -->|"W^UV<br/>Up Projection"| V["Value v_t^C"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 그림 설명 문장만 남고 개념도가 통째로 사라져, 바로 위 수식($c_t^{KV}=W^{DKV}h_t$, $k_t^C=W^{UK}c_t^{KV}$, $v_t^C=W^{UV}c_t^{KV}$)에 맞춰 새로 그렸습니다. 원본 그림과 다를 수 있습니다.
+:::
+
+MLA의 Joint KV Compression 개념도. 위치 정보를 위한 별도 RoPE Key는 다음 절에서 추가한다.
+
+### 7.3 그런데 복원하는 연산이 추가되지 않을까?
+
+좋은 질문이야.
+
+만약 Decode할 때마다 과거 모든 Token의 Latent를 읽어서 전체 K, V를 복원한다면 메모리는 절약되지만 추가 GEMM 비용이 커질 수 있어.
+
+MLA의 중요한 최적화는 **Matrix Absorption**이야.
+
+Key의 복원 행렬을 Query 쪽으로 이동시킬 수 있어.
+
+$$ q^Tk=q^TW_{UK}c $$
+
+행렬 곱셈의 결합법칙을 사용하면
+
+$$ q^TW_{UK}c =(W_{UK}^Tq)^Tc $$
+
+새로운 Query를
+
+$$ \tilde q=W_{UK}^Tq $$
+
+라고 정의하면
+
+$$ \boxed{ q^Tk=\tilde q^Tc } $$
+
+즉, 과거 모든 Key를 복원하지 않고 현재 Query만 Latent 공간으로 변환한 뒤 저장된 Latent와 직접 내적할 수 있어.
+
+Value도 유사해.
+
+$$ o=\sum_j a_jv_j $$
+
+$$ =\sum_j a_jW_{UV}c_j $$
+
+$$ \boxed{ =W_{UV}\left(\sum_j a_jc_j\right) } $$
+
+따라서 Latent 공간에서 가중합을 수행하고 최종 결과만 복원할 수 있어.
+
+이 복원 행렬은 적절한 방식으로 Output Projection에 흡수할 수도 있어.
+
+**일반적인 복원**
+
+```{mermaid}
+flowchart LR
+  A["과거 S개 Latent"] --> B["S개 K/V 복원"] --> C["Attention"]
+  B -.- N1["과거 Token마다 복원 비용 발생"]
+```
+
+**Matrix Absorption**
+
+```{mermaid}
+flowchart LR
+  A["현재 Q 변환"] --> B["Latent Attention"] --> C["출력 변환"]
+  B -.- N2["전체 K/V를 명시적으로 복원하지 않음"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 한 줄씩 남은 단계 라벨과 설명 문구를 그대로 써서 두 흐름도로 다시 그렸습니다. 설명 문구를 붙인 위치와 화살표 모양은 새로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+### 7.4 RoPE가 문제를 만드는 이유
+
+일반적인 RoPE를 MLA의 Key에 그대로 적용하면
+
+$$ k_j'=R_jW_{UK}c_j $$
+
+가 돼.
+
+Attention Score는
+
+$$ (q_i')^TR_jW_{UK}c_j $$
+
+인데 $R_j$는 과거 Token의 위치마다 달라.
+
+따라서 $W_{UK}$를 모든 과거 Token에 대해 동일한 Query 변환으로 흡수하기 어려워져.
+
+DeepSeek의 MLA는 이를 해결하기 위해 Content Attention과 Positional Attention을 분리하는 **Decoupled RoPE**를 사용해.
+
+$$ q_i=[q_i^C;q_i^R] $$
+
+$$ k_j=[k_j^C;k_j^R] $$
+
+Attention Score는
+
+$$ q_i^Tk_j =(q_i^C)^Tk_j^C +(q_i^R)^Tk_j^R $$
+
+Content 부분은 Matrix Absorption을 적용하고, RoPE 부분은 별도의 작은 Key Vector를 Cache해.
+
+따라서 실제 Cache는
+
+$$ \boxed{ \text{Cache}_t=[c_t^{KV};k_t^R] } $$
+
+가 돼.
+
+### 7.5 MLA의 KV Cache 크기
+
+대표적인 DeepSeek-V3 계열의 MLA 차원을 예시로 사용하면
+
+$$ d_c=512,\quad d_R=64 $$
+
+Token 하나, Layer 하나당
+
+$$ 512+64=576 $$
+
+개의 원소만 Cache하면 돼.
+
+BF16 기준
+
+$$ 576\times2=1152\text{ Bytes} $$
+
+가 되는 것이지.
+
+비교를 위해 Query Head 128개, Content Head Dimension 128, RoPE Dimension 64, Value Dimension 128인 구성을 생각해 보자.
+
+#### MLA의 Cache 압축 효과
+
+Token 하나 · Layer 하나 · BF16 · 동일한 Q/K/V Head 차원을 가정한 비교
+
+```{ojs}
+{
+  const H = 128, dK = 128 + 64, dV = 128, b = 2;
+  const perHead = (dK + dV) * b;
+  const rows = [
+    {name: "MHA", kib: H * perHead / 1024},
+    {name: "GQA (8 KV Heads)", kib: 8 * perHead / 1024},
+    {name: "MLA", kib: (512 + 64) * b / 1024},
+    {name: "MQA (1 KV Head)", kib: perHead / 1024}
+  ];
+  return Plot.plot({
+    height: 190,
+    marginLeft: 120,
+    marginRight: 70,
+    x: {label: "Token · Layer당 Cache (KiB, 로그 축)", type: "log", domain: [0.25, 160], grid: true},
+    y: {label: null, domain: rows.map((r) => r.name)},
+    marks: [
+      Plot.barX(rows, {y: "name", x1: 0.25, x2: "kib", fill: "#4c78a8"}),
+      Plot.text(rows, {y: "name", x: "kib", text: (r) => `${r.kib} KiB`, dx: 6, textAnchor: "start"})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 차트 제목, 조건, 값(MHA 80 KiB, GQA 5 KiB, MLA 1.125 KiB, MQA 0.625 KiB)만 남아 있어 차트를 다시 그렸습니다. 값은 바로 위 본문의 구성(Query Head 128개, Key 차원 128+64, Value 차원 128, BF16)과 MLA의 $512+64$ 원소로 계산했습니다. 값 차이가 커서 로그 축을 쓴 것은 임의로 정한 것이라 원본 차트와 다를 수 있습니다.
+:::
+
+실제 모델 간 성능 비교가 아닌 Cache 표현 크기의 비교다. MLA가 모든 MQA 구성보다 작은 것은 아니다.
+
+MLA의 장점은 단순히 KV Head를 공유하는 것이 아니라 여러 Head의 K/V 표현을 학습 가능한 공통 Latent에서 생성한다는 점이야.
+
+대신 Latent Attention의 연산 차원이 커질 수 있으므로 FLOPs와 Memory Bandwidth 사이의 새로운 Trade-off가 발생해.
+
+### 7.6 Matrix Absorption 직접 검증하기
+
+```python
+import torch
+
+S = 100
+r = 64
+d = 32
+
+latent = torch.randn(S, r)
+Wk = torch.randn(d, r)
+Wv = torch.randn(d, r)
+q = torch.randn(d)
+
+# 방법 1: 전체 Key, Value 복원
+k = latent @ Wk.T
+v = latent @ Wv.T
+
+scores1 = (k @ q) / d**0.5
+weights1 = scores1.softmax(dim=0)
+out1 = weights1 @ v
+
+# 방법 2: Latent 공간에서 직접 Attention
+q_latent = Wk.T @ q
+
+scores2 = (latent @ q_latent) / d**0.5
+weights2 = scores2.softmax(dim=0)
+
+latent_out = weights2 @ latent
+out2 = Wv @ latent_out
+
+torch.testing.assert_close(
+    out1, out2,
+    atol=1e-4,
+    rtol=1e-4,
+)
+```
+
+이 코드는 MLA 전체 모델이 아니라 Matrix Absorption의 수학적 동등성을 검증하는 최소 예제야.
+
+실제 MLA에는 Multi-Head 구조, Query Compression, Decoupled RoPE, Normalization 등 추가 요소가 포함될 수 있어.
+
+## 8. FFN과 SwiGLU
+
+### 8.1 Attention만 있으면 안 될까?
+
+Attention은 Token 간 정보를 섞는 데 특화되어 있어.
+
+하지만 각 Token이 전달받은 정보를 비선형적으로 가공하는 과정도 필요해.
+
+이 역할을 수행하는 것이 Feed-Forward Network야.
+
+$$ \operatorname{FFN}(x) =W_2\sigma(W_1x) $$
+
+Attention과 달리 FFN은 각 Token에 독립적으로 동일한 함수를 적용해.
+
+```{mermaid}
+flowchart LR
+  subgraph ATT["<b>Attention</b><br/>Token 간 정보 교환"]
+    direction TB
+    a1["Token 1"] <--> a2["Token 2"]
+    a2 <--> a3["Token 3"]
+    a1 <--> a3
+  end
+  subgraph FFN["<b>FFN</b><br/>Token별 Feature 변환"]
+    direction TB
+    f1["Token 1"] --> g1["f(Token 1)"]
+    f2["Token 2"] --> g2["f(Token 2)"]
+    f3["Token 3"] --> g3["f(Token 3)"]
+  end
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 남은 두 라벨(Attention: Token 간 정보 교환, FFN: Token별 Feature 변환)로 비교 그림을 다시 그렸습니다. Token 3개와 화살표 배치는 바로 위 본문(FFN은 각 Token에 독립적으로 동일한 함수를 적용)에 맞춰 새로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+### 8.2 기존 FFN
+
+원래 Transformer에서는 두 개의 Linear Layer를 사용했어.
+
+$$ \operatorname{FFN}(X) =\operatorname{ReLU}(XW_1)W_2 $$
+
+Tensor Shape:
+
+```text
+[B, S, D]
+    ↓ Up Projection
+[B, S, I]
+    ↓ Activation
+[B, S, I]
+    ↓ Down Projection
+[B, S, D]
+```
+
+일반적으로 Intermediate Dimension은 Hidden Dimension보다 커.
+
+예를 들어
+
+$$ D=4096,\quad I=16384 $$
+
+라면 4배 확장했다가 다시 원래 크기로 축소하는 구조야.
+
+Parameter 수는
+
+$$ P_{\text{FFN}}=2DI $$
+
+FLOPs는
+
+$$ F_{\text{FFN}}=4BSDI $$
+
+### 8.3 SwiGLU
+
+현대 LLM에서는 일반 FFN 대신 Gated FFN을 많이 사용해.
+
+대표적인 구조가 SwiGLU야.
+
+$$ \boxed{ \operatorname{SwiGLU}(X) = \left( \operatorname{SiLU}(XW_g) \odot XW_u \right)W_d } $$
+
+SiLU는
+
+$$ \operatorname{SiLU}(x) =x\sigma(x) =\frac{x}{1+e^{-x}} $$
+
+이야.
+
+여기서 Gate는 입력에 따라 Up Projection의 Feature를 동적으로 조절해.
+
+단, SiLU 출력은 0\~1로 제한되지 않기 때문에 단순한 확률 Gate라고 생각하면 안 돼.
+
+### 8.4 Activation Function 비교
+
+#### Activation Function
+
+```{ojs}
+viewof act_sel = Inputs.radio(["전체", "ReLU", "SiLU", "GELU"], {value: "전체"})
+```
+
+```{ojs}
+{
+  const erf = (x) => {
+    const s = Math.sign(x), a = Math.abs(x), t = 1 / (1 + 0.3275911 * a);
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a);
+    return s * y;
+  };
+  const fns = {
+    ReLU: (x) => Math.max(0, x),
+    SiLU: (x) => x / (1 + Math.exp(-x)),
+    GELU: (x) => 0.5 * x * (1 + erf(x / Math.SQRT2))
+  };
+  const names = act_sel === "전체" ? ["ReLU", "SiLU", "GELU"] : [act_sel];
+  const rows = names.flatMap((name) => d3.range(-4, 4.001, 0.05).map((x) => ({x, y: fns[name](x), name})));
+  return Plot.plot({
+    height: 260,
+    x: {label: "x", grid: true},
+    y: {label: "Activation", grid: true},
+    color: {legend: true, domain: ["ReLU", "SiLU", "GELU"]},
+    marks: [Plot.ruleX([0]), Plot.ruleY([0]), Plot.line(rows, {x: "x", y: "y", stroke: "name", strokeWidth: 2})]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 전체·ReLU·SiLU·GELU 선택 버튼과 범례 라벨만 남아 있어 세 함수의 그래프를 다시 그렸습니다. SiLU는 8.3절 수식 $x\sigma(x)$, GELU는 $x\Phi(x)$(erf 근사식으로 계산)를 썼고, x 범위(-4~4)는 임의로 정한 것이라 원본 차트와 다를 수 있습니다.
+:::
+
+### 8.5 SwiGLU의 Parameter와 FLOPs
+
+SwiGLU에는 3개의 Weight Matrix가 존재해.
+
+$$ W_g,W_u\in\mathbb R^{D\times I} $$
+
+$$ W_d\in\mathbb R^{I\times D} $$
+
+따라서
+
+$$ \boxed{ P_{\text{SwiGLU}}=3DI } $$
+
+$$ \boxed{ F_{\text{SwiGLU}}=6BSDI } $$
+
+동일한 Intermediate Dimension이라면 일반 FFN보다 Parameter와 주요 GEMM FLOPs가 50% 증가해.
+
+그래서 동일한 Parameter Budget으로 비교하려면
+
+$$ I_{\text{SwiGLU}} =\frac23I_{\text{FFN}} $$
+
+처럼 Intermediate Dimension을 조정할 수 있어.
+
+### 8.6 Attention보다 FFN이 더 큰 이유
+
+이번 챕터의 예시 모델을 사용하면
+
+$$ D=4096,\quad I=14336 $$
+
+$$ P_{\text{FFN}} =3\times4096\times14336 $$
+
+$$ =176,160,768 $$
+
+GQA Attention Parameter는 약 41.94M이었지.
+
+#### Transformer Layer 내부 Parameter 비율
+
+```{ojs}
+{
+  const D = 4096, I = 14336, hkv = 8, dh = 128;
+  const ffn = 3 * D * I, attn = 2 * D * D + 2 * D * hkv * dh, total = ffn + attn;
+  const rows = [
+    {name: "SwiGLU FFN", params: ffn},
+    {name: "GQA Attention", params: attn}
+  ];
+  return Plot.plot({
+    height: 140,
+    marginLeft: 110,
+    marginRight: 120,
+    x: {label: "Layer당 Parameter (M)", grid: true},
+    y: {label: null, domain: rows.map((r) => r.name)},
+    marks: [
+      Plot.barX(rows, {y: "name", x: (r) => r.params / 1e6, fill: "#4c78a8"}),
+      Plot.text(rows, {y: "name", x: (r) => r.params / 1e6, text: (r) => `${(r.params / 1e6).toFixed(2)}M · ${(100 * r.params / total).toFixed(1)}%`, dx: 6, textAnchor: "start"}),
+      Plot.ruleX([0])
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 값(SwiGLU FFN 176.16M · 80.8%, GQA Attention 41.94M · 19.2%)만 남아 있어 $3DI$와 $2D^2+2DH_{kv}d_h$로 계산한 가로 막대 차트로 다시 그렸습니다. 차트 모양은 원본과 다를 수 있습니다.
+:::
+
+Normalization Parameter는 상대적으로 매우 작아 제외했다.
+
+이것은 중요한 사실이야.
+
+LLM의 이름은 Transformer이고 핵심 기술은 Attention이지만, 일반적인 Dense LLM에서는 FFN이 Parameter의 대부분을 차지하는 경우가 많아.
+
+이후 Chapter 9에서 공부할 MoE는 바로 이 FFN 부분을 여러 Expert로 분리하는 대표적인 구조야.
+
+### 8.7 PyTorch 구현
+
+```python
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, dim, intermediate_dim):
+        super().__init__()
+
+        self.gate = nn.Linear(
+            dim, intermediate_dim, bias=False
+        )
+        self.up = nn.Linear(
+            dim, intermediate_dim, bias=False
+        )
+        self.down = nn.Linear(
+            intermediate_dim, dim, bias=False
+        )
+
+    def forward(self, x):
+        return self.down(
+            F.silu(self.gate(x)) * self.up(x)
+        )
+```
+
+실제 GPU Kernel에서는 Gate Projection과 Up Projection을 하나의 큰 GEMM으로 결합할 수 있어.
+
+```python
+gate_up = nn.Linear(D, 2 * I, bias=False)
+
+gate, up = gate_up(x).chunk(2, dim=-1)
+hidden = F.silu(gate) * up
+```
+
+이후 SiLU와 Elementwise Multiplication을 Fusion하면 중간 Activation의 메모리 이동을 줄일 수 있어.
+
+Chapter 2에서 배운 Kernel Fusion이 실제 LLM에서 적용되는 대표적인 사례야.
+
+## 9. RMSNorm과 Residual Connection
+
+### 9.1 Layer Normalization
+
+LayerNorm은 각 Token의 Feature 차원에 대해 평균과 분산을 계산해.
+
+$$ \mu=\frac1D\sum_{i=1}^{D}x_i $$
+
+$$ \sigma^2=\frac1D\sum_{i=1}^{D}(x_i-\mu)^2 $$
+
+$$ \operatorname{LayerNorm}(x) =\gamma\odot \frac{x-\mu}{\sqrt{\sigma^2+\epsilon}} +\beta $$
+
+Feature의 평균을 제거하고 분산을 정규화하는 구조야.
+
+### 9.2 RMSNorm
+
+RMSNorm은 평균을 제거하지 않고 Root Mean Square만 계산해.
+
+$$ \operatorname{RMS}(x) =\sqrt{\frac1D\sum_i x_i^2+\epsilon} $$
+
+$$ \boxed{ \operatorname{RMSNorm}(x) =\gamma\odot\frac{x}{\operatorname{RMS}(x)} } $$
+
+RMSNorm은 LayerNorm의 Re-centering 과정을 생략하고 Re-scaling 성질을 유지하는 접근법이야.
+
+#### LayerNorm vs RMSNorm
+
+```{ojs}
+viewof nrm_scale = Inputs.range([0.1, 5], {value: 2.0, step: 0.1, label: "입력 Scale"})
+viewof nrm_shift = Inputs.range([-5, 5], {value: 1.0, step: 0.1, label: "입력 Shift"})
+```
+
+```{ojs}
+{
+  const base = [0.9, -0.4, 1.3, -1.1, 0.2, 0.7, -0.8, -0.3, 1.0, -1.5, 0.5, -0.2];
+  const x = base.map((v) => nrm_scale * v + nrm_shift);
+  const eps = 1e-6;
+  const mu = d3.mean(x);
+  const varx = d3.mean(x, (v) => (v - mu) ** 2);
+  const ln = x.map((v) => (v - mu) / Math.sqrt(varx + eps));
+  const rms = Math.sqrt(d3.mean(x, (v) => v * v) + eps);
+  const rn = x.map((v) => v / rms);
+  const panel = (title, ys) => html`<div><div style="font-weight:600;text-align:center">${title}</div>${Plot.plot({
+    width: 230, height: 170, marginLeft: 36,
+    x: {label: "Feature index"},
+    y: {label: null, grid: true},
+    marks: [Plot.barY(ys.map((y, i) => ({i, y})), {x: "i", y: "y", fill: "#4c78a8"}), Plot.ruleY([0])]
+  })}</div>`;
+  return html`<div style="display:flex;flex-wrap:wrap;gap:12px">${panel("Input", x)}${panel("LayerNorm", ln)}${panel("RMSNorm", rn)}</div>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 기본값(입력 Scale 2.0, 입력 Shift 1.0)과 세 그래프 제목(Input, LayerNorm, RMSNorm), 아래 설명 문장만 남아 있어 9.1절과 9.2절 수식으로 다시 구현했습니다. 정규화 전 기본 입력 Vector(12개 Feature)와 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+학습 가능한 Scale은 1, Bias는 0으로 가정. 각 그래프의 세로축은 독립적으로 조정된다.
+
+Shift를 변경하면 LayerNorm은 평균을 제거하기 때문에 거의 동일한 출력을 유지해.
+
+RMSNorm은 평균을 제거하지 않으므로 출력이 달라져.
+
+### 9.3 GPU 관점에서의 RMSNorm
+
+RMSNorm은 대략 $O(BSD)$의 연산량을 가져.
+
+GEMM의 $O(BSD^2)$와 비교하면 매우 작아.
+
+하지만 전체 Activation을 읽고, Reduction을 수행하고, 다시 기록해야 해.
+
+따라서 대부분의 경우 Memory-bound Kernel이야.
+
+Chapter 2에서 구현했던 Fused RMSNorm Kernel이 여기에서 사용돼.
+
+```python
+class RMSNorm(nn.Module):
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.eps = eps
+
+    def forward(self, x):
+        dtype = x.dtype
+        x = x.float()
+
+        rms_inv = torch.rsqrt(
+            x.square().mean(dim=-1, keepdim=True)
+            + self.eps
+        )
+
+        return (
+            x * rms_inv * self.weight.float()
+        ).to(dtype)
+```
+
+FP16이나 BF16 입력을 사용하더라도 Reduction은 FP32로 계산하는 것이 수치 안정성 측면에서 일반적으로 유리해.
+
+### 9.4 Residual Connection
+
+Residual Connection은
+
+$$ y=x+F(x) $$
+
+형태의 구조야.
+
+Gradient를 계산하면
+
+$$ \frac{\partial y}{\partial x} =I+\frac{\partial F}{\partial x} $$
+
+Identity 경로가 존재하기 때문에 깊은 네트워크에서 Gradient가 전달될 수 있는 직접적인 경로를 제공해.
+
+물론 Residual이 존재한다고 Gradient 문제가 완전히 사라지는 것은 아니야.
+
+### 9.5 Pre-Norm과 Post-Norm
+
+**Post-Norm**
+
+$y=\operatorname{Norm}(x+F(x))$
+
+**Pre-Norm**
+
+$y=x+F(\operatorname{Norm}(x))$
+
+현대적인 Pre-Norm Transformer Block은 일반적으로 다음과 같이 표현할 수 있어.
+
+$$ u=x+\operatorname{Attn}(\operatorname{Norm}_1(x)) $$
+
+$$ y=u+\operatorname{FFN}(\operatorname{Norm}_2(u)) $$
+
+이 두 줄이 현대적인 Dense Decoder Block의 핵심이야.
+
+## 10. KV Cache
+
+이번 챕터에서 Serving Engineer 관점으로 가장 중요한 부분이야.
+
+### 10.1 KV Cache가 없다면?
+
+입력 Prompt가 4개의 Token이라고 하자.
+
+```text
+A B C D
+```
+
+첫 번째 Forward Pass로 E를 생성해.
+
+다음 Token F를 생성하려면
+
+```text
+A B C D E
+```
+
+를 다시 모델에 입력해야 해.
+
+그다음에는
+
+```text
+A B C D E F
+```
+
+를 다시 입력해야 하지.
+
+이 경우 이미 계산했던 A, B, C, D의 Hidden State와 K/V Projection 등을 반복 계산하게 돼.
+
+하지만 Causal Attention에서는 미래 Token이 추가되어도 이전 Token의 Hidden State는 변하지 않아.
+
+따라서 이전 Token의 K와 V를 저장해 두고 재사용할 수 있어.
+
+### 10.2 KV Cache의 동작 과정
+
+#### KV Cache 생성 과정
+
+Prompt 4 Tokens · Decode 4 Steps
+
+```{ojs}
+viewof kvs_step = Inputs.range([0, 4], {value: 2, step: 1, label: "Decode Step (0 = Prefill)"})
+```
+
+```{ojs}
+{
+  const P = 4, T = 4;
+  const names = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  const rows = d3.range(T + 1).flatMap((s) => names.map((n, i) => {
+    let state = "아직 생성되지 않음";
+    if (s === 0 && i < P) state = "새로 계산";
+    if (s > 0 && i < P + s - 1) state = "Cache 재사용";
+    if (s > 0 && i === P + s - 1) state = "새로 계산";
+    return {step: s === 0 ? "Prefill" : `Decode ${s}`, token: n, state, current: s === kvs_step};
+  }));
+  const chart = Plot.plot({
+    height: 220,
+    marginLeft: 80,
+    padding: 0.08,
+    x: {label: "Token", domain: names},
+    y: {label: null, domain: ["Prefill", "Decode 1", "Decode 2", "Decode 3", "Decode 4"]},
+    color: {domain: ["새로 계산", "Cache 재사용", "아직 생성되지 않음"], range: ["#e45756", "#4c78a8", "#f2f2f2"], legend: true},
+    marks: [
+      Plot.cell(rows, {x: "token", y: "step", fill: "state", fillOpacity: (d) => d.current ? 1 : 0.35, stroke: "#ccc"}),
+      Plot.cell(rows.filter((d) => d.current), {x: "token", y: "step", fill: "none", stroke: "#222", strokeWidth: 2}),
+      Plot.text(rows.filter((d) => d.state !== "아직 생성되지 않음"), {x: "token", y: "step", text: "token", fill: "white"})
+    ]
+  });
+  const cached = kvs_step === 0 ? P : P + kvs_step;
+  return html`${chart}${simCards([
+    ["Cache된 Token 수", `${cached}`],
+    ["현재 Forward 입력", kvs_step === 0 ? `${P} Tokens` : "1 Token"]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 조건(Prompt 4 Tokens · Decode 4 Steps), 범례(새로 계산, Cache 재사용), 결과 숫자(Cache된 Token 수 6, 현재 Forward 입력 1 Token)만 남아 있어 10.1절의 A B C D 예시로 다시 구현했습니다. 원문에 Step 기본값이 남지 않아, 현재 Token의 K/V까지 Cache에 기록한 수가 6이 되는 Decode Step 2를 기본값으로 정했습니다. 이 기본값과 그림은 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+### 10.3 왜 Q는 Cache하지 않을까?
+
+Attention Output을 다시 생각해 보자.
+
+$$ o_t= \operatorname{softmax} \left( \frac{q_tK_{\leq t}^T}{\sqrt{d_h}} \right)V_{\leq t} $$
+
+현재 Token $t$의 출력을 계산할 때 필요한 것은
+
+- 현재 Token의 Query $q_t$
+- 이전 Token들과 현재 Token의 Key
+- 이전 Token들과 현재 Token의 Value
+
+이야.
+
+과거 Query $q_1,\ldots,q_{t-1}$는 이미 과거 Token의 출력을 계산할 때 사용했어.
+
+현재 Token의 출력을 계산하는 데 다시 필요하지 않아.
+
+따라서 표준 Autoregressive Attention에서는 Q를 Cache할 이유가 없어.
+
+### 10.4 KV Cache의 Tensor Shape
+
+Layer 하나에서
+
+$$ K_{\text{cache}} \in\mathbb R^{B\times H_{kv}\times S\times d_h} $$
+
+$$ V_{\text{cache}} \in\mathbb R^{B\times H_{kv}\times S\times d_h} $$
+
+전체 L개의 Layer에 대해
+
+$$ \boxed{ M_{\text{KV}} =2LBH_{kv}Sd_hb } $$
+
+여기서 2는 Key와 Value를 의미해.
+
+Batch의 각 Sequence 길이가 다르면 $BS$ 대신 실제 Token 길이의 합을 사용할 수 있어.
+
+### 10.5 KV Cache Memory Calculator
+
+#### Interactive KV Cache Memory Calculator
+
+초기 설정: Llama 3 8B 계열 GQA 구성
+
+```{ojs}
+viewof kvm_layers = Inputs.range([1, 128], {value: 32, step: 1, label: "Transformer Layers"})
+viewof kvm_batch = Inputs.range([1, 64], {value: 1, step: 1, label: "Batch Size"})
+viewof kvm_ctx = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length (Tokens)"})
+viewof kvm_heads = Inputs.radio([1, 2, 4, 8, 16, 32, 64], {value: 8, label: "KV Heads"})
+viewof kvm_dh = Inputs.radio([64, 128, 256], {value: 128, label: "Head Dimension"})
+viewof kvm_prec = Inputs.radio(new Map([["FP32", 4], ["FP16/BF16", 2], ["FP8/INT8", 1], ["INT4", 0.5]]), {value: 2, label: "KV Cache Precision"})
+```
+
+```{ojs}
+{
+  const fmt = (bytes) => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(3)} GiB`
+    : bytes >= 2 ** 20 ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : `${(bytes / 2 ** 10).toFixed(1)} KiB`;
+  const perToken = 2 * kvm_layers * kvm_heads * kvm_dh * kvm_prec;
+  const perSeq = perToken * kvm_ctx;
+  const total = perSeq * kvm_batch;
+  return html`${simCards([
+    ["전체 KV Cache 크기", fmt(total)],
+    ["Token당 Cache", fmt(perToken)],
+    ["Sequence당 Cache", fmt(perSeq)]
+  ])}<p>24 GiB VRAM 대비 KV Cache만의 사용량: <b>${(100 * total / (24 * 2 ** 30)).toFixed(1)}%</b></p>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 항목과 선택지, 기본값(Layers 32, Batch 1, Context 8,192, Head Dimension 128, FP16/BF16), 결과 숫자(1.000 GiB, 128.0 KiB, 1.000 GiB, 4.2%)만 남아 있어 10.4절의 $M_{\text{KV}}=2LBH_{kv}Sd_hb$ 수식으로 다시 구현했습니다. KV Heads 기본값 8은 "Llama 3 8B 계열 GQA 구성"과 결과 숫자에서 정했고, Layers·Batch·Context의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+Model Weight, Activation, Workspace, Quantization Metadata, Padding 및 Allocator 오버헤드는 제외한 이론적인 크기다.
+
+기본 설정에서는 Token 하나가 128 KiB의 Cache를 필요로 해.
+
+따라서
+
+| Context Length | Batch 1 | Batch 8 |
+| -------------- | ------- | ------- |
+| 2K             | 256 MiB | 2 GiB   |
+| 8K             | 1 GiB   | 8 GiB   |
+| 32K            | 4 GiB   | 32 GiB  |
+| 128K           | 16 GiB  | 128 GiB |
+
+Model Weight는 동일한 모델을 사용하는 요청끼리 공유할 수 있지만, KV Cache는 일반적으로 각 요청의 Context에 따라 별도로 필요해.
+
+이것이 Long Context와 높은 동시 사용자 수를 지원하는 Serving Engine에서 KV Cache 관리가 중요한 이유야.
+
+### 10.6 KV Cache 구현의 문제점
+
+가장 단순한 구현은 다음과 같아.
+
+```python
+k_cache = torch.cat(
+    [k_cache, k_new], dim=2
+)
+v_cache = torch.cat(
+    [v_cache, v_new], dim=2
+)
+```
+
+하지만 매 Decode Step마다 전체 Cache를 새로운 메모리로 복사할 수 있어.
+
+이를 개선하려면 최대 Sequence Length에 맞게 미리 할당한 뒤 필요한 위치에 기록할 수 있어.
+
+```python
+k_cache[:, :, pos:pos+1, :] = k_new
+v_cache[:, :, pos:pos+1, :] = v_new
+```
+
+그런데 이 방법도 요청마다 최대 Context Length를 예약하면 메모리 낭비가 커질 수 있어.
+
+이를 해결하는 대표적인 기술이 PagedAttention이야.
+
+**Contiguous KV Cache**
+
+```{=html}
+<svg viewBox="0 0 560 130" width="100%" style="max-width:560px" font-family="sans-serif" font-size="13">
+  <g>
+    <text x="0" y="27">Request A</text>
+    <rect x="90" y="10" width="150" height="26" fill="#4c78a8"/>
+    <rect x="240" y="10" width="310" height="26" fill="#eeeeee" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="0" y="67">Request B</text>
+    <rect x="90" y="50" width="280" height="26" fill="#e45756"/>
+    <rect x="370" y="50" width="180" height="26" fill="#eeeeee" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="0" y="107">Request C</text>
+    <rect x="90" y="90" width="80" height="26" fill="#54a24b"/>
+    <rect x="170" y="90" width="380" height="26" fill="#eeeeee" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="395" y="28" fill="#777" font-size="11">예약했지만 사용하지 않는 공간</text>
+  </g>
+</svg>
+```
+
+요청마다 최대 길이를 예약하는 단순 구현에서는 사용되지 않는 공간이 많다.
+
+**Paged KV Cache**
+
+```{=html}
+<svg viewBox="0 0 560 150" width="100%" style="max-width:560px" font-family="sans-serif" font-size="12">
+  <text x="0" y="14" font-weight="600">Block Table</text>
+  <text x="0" y="38">A → 0, 5, 2</text>
+  <text x="0" y="60">B → 3, 7, 1, 9</text>
+  <text x="0" y="82">C → 6</text>
+  <text x="200" y="14" font-weight="600">물리 KV Block</text>
+  <g>
+    <rect x="200" y="24" width="56" height="40" fill="#4c78a8"/><text x="228" y="49" text-anchor="middle" fill="white">0 · A</text>
+    <rect x="260" y="24" width="56" height="40" fill="#e45756"/><text x="288" y="49" text-anchor="middle" fill="white">1 · B</text>
+    <rect x="320" y="24" width="56" height="40" fill="#4c78a8"/><text x="348" y="49" text-anchor="middle" fill="white">2 · A</text>
+    <rect x="380" y="24" width="56" height="40" fill="#e45756"/><text x="408" y="49" text-anchor="middle" fill="white">3 · B</text>
+    <rect x="440" y="24" width="56" height="40" fill="#eeeeee" stroke="#bbb"/><text x="468" y="49" text-anchor="middle" fill="#777" font-size="10">4 · 빈 Block</text>
+    <rect x="200" y="70" width="56" height="40" fill="#4c78a8"/><text x="228" y="95" text-anchor="middle" fill="white">5 · A</text>
+    <rect x="260" y="70" width="56" height="40" fill="#54a24b"/><text x="288" y="95" text-anchor="middle" fill="white">6 · C</text>
+    <rect x="320" y="70" width="56" height="40" fill="#e45756"/><text x="348" y="95" text-anchor="middle" fill="white">7 · B</text>
+    <rect x="380" y="70" width="56" height="40" fill="#eeeeee" stroke="#bbb"/><text x="408" y="95" text-anchor="middle" fill="#777" font-size="10">8 · 빈 Block</text>
+    <rect x="440" y="70" width="56" height="40" fill="#e45756"/><text x="468" y="95" text-anchor="middle" fill="white">9 · B</text>
+  </g>
+  <text x="200" y="135" fill="#777" font-size="11">빈 Block은 다른 요청이 필요할 때 바로 할당할 수 있다</text>
+</svg>
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 두 그림의 제목, 요청 라벨(Request A, B, C), 설명 문장만 남아 있어 두 그림을 새로 그렸습니다. 요청별 사용 길이, Block 번호와 Block Table 내용은 설명 문장에 맞춰 임의로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+물리적으로 연속되지 않은 Block을 요청별 Block Table로 연결하여 필요에 따라 할당한다.
+
+PagedAttention의 구체적인 내부 구조는 Chapter 4에서 자세히 다룰 거야.
+
+## 11. Prefill과 Decode
+
+LLM 추론은 동일한 모델을 사용하지만 성격이 완전히 다른 두 단계로 나뉘어.
+
+### 11.1 Prefill
+
+사용자가 입력한 Prompt 전체를 처리하는 단계야.
+
+Prompt가 2,048 Tokens라면
+
+$$ X\in\mathbb R^{B\times2048\times D} $$
+
+전체 Token에 대해 Q/K/V Projection, Attention, FFN을 수행해.
+
+동시에 모든 Layer의 KV Cache를 생성해.
+
+일반적인 생성에서는 마지막 Prompt 위치의 Logit을 이용해 첫 번째 출력 Token을 선택해.
+
+### 11.2 Decode
+
+Prefill 이후에는 새로 생성된 Token 하나를 입력해.
+
+$$ X\in\mathbb R^{B\times1\times D} $$
+
+Query Shape는
+
+$$ Q:[B,H_q,1,d_h] $$
+
+Key Cache는
+
+$$ K:[B,H_{kv},S,d_h] $$
+
+Attention Score는
+
+$$ A:[B,H_q,1,S] $$
+
+이야.
+
+```{mermaid}
+flowchart LR
+  subgraph PF["<b>Prefill</b><br/>여러 Query를 병렬 처리"]
+    direction TB
+    PQ["Q: [B, H_q, S, d_h]"] --> PA["Score: [B, H_q, S, S]"]
+    PK["K: [B, H_kv, S, d_h]"] --> PA
+  end
+  subgraph DC["<b>Decode</b><br/>새 Query 하나만 계산"]
+    direction TB
+    DQ["Q: [B, H_q, 1, d_h]"] --> DA["Score: [B, H_q, 1, S]"]
+    DK["K Cache: [B, H_kv, S, d_h]"] --> DA
+  end
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 남은 두 라벨(Prefill: 여러 Query를 병렬 처리, Decode: 새 Query 하나만 계산)로 비교 그림을 다시 그렸습니다. 그림 안의 Tensor Shape는 11.1절과 11.2절 본문의 Shape를 옮겨 넣은 것이며, 원본 그림과 다를 수 있습니다.
+:::
+
+### 11.3 FLOPs 비교
+
+Prefill Attention의 주요 FLOPs는
+
+$$ F_{\text{prefill}} \approx4BS^2D $$
+
+Causal 상삼각형을 생략하는 이상적인 구현에서는
+
+$$ F_{\text{causal prefill}} \approx2BS(S+1)D $$
+
+Decode Attention은
+
+$$ \boxed{ F_{\text{decode}}=4BSD } $$
+
+이야.
+
+Prefill은 Context Length에 대해 Quadratic, Decode 한 Step은 Linear하게 증가해.
+
+다만 Decode Step이 반복되면서 Context가 길어지므로 전체 생성 과정의 Attention 연산량은 누적돼.
+
+### 11.4 KV Cache가 시간 복잡도를 어떻게 바꾸는가?
+
+Prompt 길이를 $P$, 생성할 Token 수를 $T$라고 하자.
+
+KV Cache가 없다면 각 생성 Step에서 전체 Context를 다시 계산하므로 Attention의 주요 비용은
+
+$$ \sum_{t=0}^{T-1}(P+t)^2 $$
+
+에 비례해.
+
+KV Cache를 사용하면
+
+$$ P^2+\sum_{t=1}^{T-1}(P+t) $$
+
+에 비례해.
+
+Prompt 길이가 고정되어 있고 생성 길이 $T$가 충분히 커지면
+
+$$ \text{No Cache}:O(T^3) $$
+
+$$ \text{KV Cache}:O(T^2) $$
+
+가 돼.
+
+Projection과 FFN 연산 역시 과거 Token을 반복 계산하지 않기 때문에 크게 감소해.
+
+하지만 KV Cache를 사용한다고 전체 Attention이 $O(T)$이 되는 것은 아니야. 새 Token은 여전히 과거 Context를 참고해야 하기 때문이야.
+
+## 12. FlashAttention과 Online Softmax
+
+Chapter 2에서 배운 Tiling, Kernel Fusion, Shared Memory, Register Blocking이 모두 연결되는 부분이야.
+
+### 12.1 기존 Attention의 메모리 문제
+
+Naive Attention을 다음과 같이 구현한다고 하자.
+
+```python
+scores = q @ k.transpose(-1, -2)
+scores = scores / math.sqrt(head_dim)
+scores = scores.masked_fill(~mask, float("-inf"))
+weights = scores.softmax(dim=-1)
+output = weights @ v
+```
+
+문제는 중간 Tensor인 `scores`와 `weights`의 크기가
+
+$$ [B,H_q,S,S] $$
+
+라는 점이야.
+
+예를 들어
+
+$$ B=1,\quad H_q=32,\quad S=8192 $$
+
+BF16으로 Score Matrix 하나를 저장하면
+
+$$ 32\times8192^2\times2 =4\text{ GiB} $$
+
+야.
+
+Softmax 결과도 별도로 Materialize한다면 또 다른 큰 Tensor가 필요해.
+
+#### Attention Intermediate Memory
+
+Batch=1 · Heads=32 · Head Dimension=128 · BF16
+
+```{ojs}
+viewof aim_s = Inputs.radio(new Map([["1K", 1024], ["2K", 2048], ["4K", 4096], ["8K", 8192], ["16K", 16384], ["32K", 32768]]), {value: 8192, label: "Sequence Length"})
+```
+
+```{ojs}
+{
+  const B = 1, H = 32, dh = 128, b = 2;
+  const fmt = (bytes) => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(2)} GiB` : `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+  const score = B * H * aim_s * aim_s * b;
+  const qkvo = 4 * B * H * aim_s * dh * b;
+  return simCards([
+    ["Score Matrix", fmt(score)],
+    ["Softmax Matrix", fmt(score)],
+    ["Q + K + V + Output", fmt(qkvo)]
+  ]);
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 조건, Sequence Length 선택지(1K~32K), 결과 숫자(8K에서 Score 4.00 GiB, Softmax 4.00 GiB, Q + K + V + Output 256.0 MiB)만 남아 있어 $[B,H_q,S,S]$와 $[B,H_q,S,d_h]$ Tensor 크기로 다시 구현했습니다. 기본값 8K는 남은 결과 숫자에서 정했으며, 원본과 다를 수 있습니다.
+:::
+
+Full MHA 기준 개별 Tensor 크기. 실제 Peak Memory는 Tensor 수명, 정밀도, Kernel 구현에 따라 달라진다.
+
+### 12.2 FlashAttention의 핵심 아이디어
+
+전체 Attention Matrix를 Global Memory에 저장하지 않고 작은 Tile 단위로 계산해.
+
+**Naive Attention**
+
+```{mermaid}
+flowchart LR
+  A["Q · K · V in HBM"] --> B["QKᵀ 계산"] --> C["<b>S × S Scores를 HBM에 기록</b>"]
+  C --> D["Softmax"] --> E["S × S Weights를 HBM에 기록"] --> F["AV 계산 → Output"]
+```
+
+**FlashAttention**
+
+```{mermaid}
+flowchart LR
+  A["Q · K · V Tiles in HBM"] -->|Tile Load| S
+  subgraph S["On-chip Memory 및 Registers"]
+    direction TB
+    B["QKᵀ → Online Softmax → AV"] --> C["누적 결과 업데이트"]
+    C -->|"필요한 K/V Tile에 대해 반복"| B
+  end
+  S --> D["최종 Output을 HBM에 기록"]
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 한 줄씩 남은 단계 라벨을 원래 순서대로 이어 두 흐름도로 다시 그렸습니다. 라벨 문구는 원문 그대로이고, 상자 배치와 반복 화살표는 새로 정한 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+하지만 문제가 하나 있어.
+
+Softmax의 분모는 전체 Sequence에 대해 계산해야 하는데, 전체 Score를 저장하지 않고 어떻게 정확한 Softmax를 계산할 수 있을까?
+
+### 12.3 Online Softmax의 수학적 원리
+
+Score를 여러 Tile로 나눠서 처리한다고 하자.
+
+이전 Tile까지의 최댓값을 $m$, 정규화 분모를 $\ell$, 가중합 누적값을 $u$라고 정의해.
+
+$$ m=\max_j s_j $$
+
+$$ \ell=\sum_j e^{s_j-m} $$
+
+$$ u=\sum_j e^{s_j-m}v_j $$
+
+새로운 Tile의 Score를 $s'$라고 하면
+
+$$ m_{\text{new}}=\max(m,\max(s')) $$
+
+기존 분모를 새로운 최댓값 기준으로 보정해.
+
+$$ \boxed{ \ell_{\text{new}} =e^{m-m_{\text{new}}}\ell +\sum_j e^{s'_j-m_{\text{new}}} } $$
+
+가중합도 같은 방식으로 보정할 수 있어.
+
+$$ \boxed{ u_{\text{new}} =e^{m-m_{\text{new}}}u +\sum_j e^{s'_j-m_{\text{new}}}v'_j } $$
+
+모든 Tile을 처리한 후
+
+$$ \boxed{o=\frac{u}{\ell}} $$
+
+을 계산하면 전체 Softmax를 사용한 결과와 수학적으로 동일해.
+
+### 12.4 Online Softmax 시뮬레이션
+
+#### Online Softmax Calculator
+
+Score 6개를 2개씩 나누어 계산
+
+```{ojs}
+viewof os_done = Inputs.button([["초기화", () => 0], ["다음 Tile 계산", (v) => Math.min(v + 1, 3)]], {value: 1, label: "처리한 Tile 수"})
+```
+
+```{ojs}
+{
+  const tiles = [
+    {scores: [1, 2], values: [2, 5]},
+    {scores: [4, 3], values: [1, 3]},
+    {scores: [6, 2], values: [4, 6]}
+  ];
+  let m = -Infinity, l = 0, u = 0;
+  for (const t of tiles.slice(0, os_done)) {
+    const mNew = Math.max(m, ...t.scores);
+    const corr = Number.isFinite(m) ? Math.exp(m - mNew) : 0;
+    l = corr * l + d3.sum(t.scores, (s) => Math.exp(s - mNew));
+    u = corr * u + d3.sum(t.scores, (s, j) => Math.exp(s - mNew) * t.values[j]);
+    m = mNew;
+  }
+  const tileCards = html`<div class="sim-grid">${tiles.map((t, i) => html`<div class="sim-card">
+    <div class="sim-label">Tile ${i + 1}</div>
+    <div>Scores <b>[${t.scores.join(", ")}]</b></div>
+    <div>Values <b>[${t.values.join(", ")}]</b></div>
+    <div class="sim-label">${i < os_done ? "처리 완료" : "대기"}</div></div>`)}</div>`;
+  return html`${tileCards}${simCards([
+    ["Running Max", Number.isFinite(m) ? `${m}` : "-∞"],
+    ["Normalizer ℓ", l.toFixed(4)],
+    ["Accumulator u", u.toFixed(4)],
+    ["현재까지의 Attention Output", l > 0 ? (u / l).toFixed(5) : "—"]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 Tile 3개의 Score·Value, 처리 상태(Tile 1 처리 완료), 버튼 이름(초기화, 다음 Tile 계산), 결과 숫자(Running Max 2, ℓ 1.3679, u 5.7358, Output 4.19318)만 남아 있어 12.3절의 $m_{\text{new}}$, $\ell_{\text{new}}$, $u_{\text{new}}$ 수식으로 다시 구현했습니다. 처음 화면은 원문처럼 Tile 1까지 처리한 상태이며, Tile 3까지 처리하면 전체 Softmax 결과(3.66274)와 같아집니다. 카드 배치는 원본과 다를 수 있습니다.
+:::
+
+이 방법은 전체 Score Matrix를 저장할 필요 없이 Running Max, Normalizer, Output Accumulator만 유지하면 돼.
+
+### 12.5 실제 PyTorch 구현
+
+Single Query Head에 대한 교육용 Online Attention이야.
+
+```python
+import torch
+import math
+
+
+def online_attention(q, k, v, block_size=64):
+    # q: [Dh]
+    # k: [S, Dh]
+    # v: [S, Dv]
+
+    q = q.float()
+    k = k.float()
+    v = v.float()
+
+    m = torch.tensor(
+        float("-inf"), device=q.device
+    )
+    l = torch.zeros((), device=q.device)
+    u = torch.zeros(
+        v.shape[-1], device=q.device
+    )
+
+    for start in range(0, k.shape[0], block_size):
+        kb = k[start:start + block_size]
+        vb = v[start:start + block_size]
+
+        scores = (kb @ q) / math.sqrt(q.numel())
+
+        m_new = torch.maximum(m, scores.max())
+        correction = torch.exp(m - m_new)
+        p = torch.exp(scores - m_new)
+
+        l = correction * l + p.sum()
+        u = correction * u + p @ vb
+        # ---- 여기부터 복원한 코드 ----
+        m = m_new
+
+    return u / l
+
+
+S, Dh = 300, 64
+q = torch.randn(Dh)
+k = torch.randn(S, Dh)
+v = torch.randn(S, Dh)
+
+reference = torch.softmax(k @ q / math.sqrt(Dh), dim=0) @ v
+torch.testing.assert_close(
+    online_attention(q, k, v),
+    reference,
+    atol=1e-4,
+    rtol=1e-4,
+)
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 루프 안의 `u` 갱신 줄에서 끊겼습니다. 표시한 지점부터 Running Max를 다음 Tile로 넘기는 `m = m_new`, 12.3절의 $o=u/\ell$에 해당하는 `return u / l`, 전체 Softmax 결과와 비교하는 검증 코드를 1차 복원했습니다. 검증용 크기(S=300, Dh=64)는 임의로 정한 값이며, 원본 코드와 다를 수 있습니다.
+:::
+
+이 코드는 FlashAttention의 수학적 원리를 구현한 것이지 고성능 GPU Kernel은 아니야.
+
+실제 FlashAttention은 여러 Query Tile을 동시에 처리하고, K/V Tile의 데이터 재사용과 메모리 이동을 최적화하며, 이러한 연산을 CUDA Kernel 내부에서 수행해.
+
+### 12.6 FlashAttention은 왜 빠른가?
+
+FlashAttention은 일반적인 Dense Attention의 주요 연산 복잡도를 $O(S^2D)$에서 선형으로 바꾸는 알고리즘이 아니야.
+
+대신 중간 Attention Matrix의 HBM Materialization을 제거하고, 메모리 계층 사이의 데이터 이동을 최적화해.
+
+대표적인 FlashAttention 논문의 IO 분석에서는 SRAM 크기를 $M$개 원소, Sequence Length를 $S$, Head Dimension을 $d$라고 할 때 특정 메모리 조건에서 HBM 접근 복잡도를
+
+$$ O\left(\frac{S^2d^2}{M}\right) $$
+
+으로 분석해.
+
+핵심은 FLOPs만 줄이는 것이 아니라 IO Complexity를 개선한다는 것이야.
+
+Chapter 1의 Roofline Model에서 보면 동일한 유효 연산량을 더 적은 메모리 이동으로 처리하므로 Arithmetic Intensity가 증가하고, Chapter 2의 Tiling과 Fusion으로 실행 효율을 높이는 것이지.
+
+## 13. LLM 전체 FLOPs와 메모리 분석
+
+지금까지 배운 모든 구성 요소를 하나로 합쳐 보자.
+
+### 13.1 Parameter 수
+
+Bias가 없는 GQA + SwiGLU + RMSNorm 구조를 기준으로
+
+$$ P_{\text{layer}} =2D^2+2DH_{kv}d_h+3DI+2D $$
+
+전체 모델은
+
+$$ P_{\text{model}} =LP_{\text{layer}}+VD+P_{\text{head}}+D $$
+
+Embedding과 LM Head가 Weight를 공유하지 않는다면
+
+$$ P_{\text{head}}=VD $$
+
+공유한다면 별도의 LM Head Parameter는 추가되지 않아.
+
+#### LLM Parameter Calculator
+
+Dense Transformer · Head Dimension=128 · Bias 없음
+
+```{ojs}
+viewof pc_d = Inputs.radio([1024, 2048, 4096, 8192], {value: 4096, label: "Hidden Dimension"})
+viewof pc_l = Inputs.range([1, 96], {value: 32, step: 1, label: "Layers"})
+viewof pc_i = Inputs.range([1024, 32768], {value: 14336, step: 512, label: "FFN Intermediate Dimension"})
+viewof pc_kv = Inputs.radio([1, 2, 4, 8], {value: 8, label: "KV Heads"})
+viewof pc_v = Inputs.radio(new Map([["32,000", 32000], ["65,536", 65536], ["128,256", 128256]]), {value: 128256, label: "Vocabulary Size"})
+viewof pc_tie = Inputs.toggle({label: "Embedding과 LM Head Weight 공유", value: false})
+```
+
+```{ojs}
+{
+  const dh = 128;
+  const attn = pc_l * (2 * pc_d * pc_d + 2 * pc_d * pc_kv * dh);
+  const ffn = pc_l * 3 * pc_d * pc_i;
+  const emb = pc_v * pc_d * (pc_tie ? 1 : 2);
+  const norm = pc_l * 2 * pc_d + pc_d;
+  const total = attn + ffn + emb + norm;
+  const part = (x) => `${(x / 1e6).toFixed(2)}M · ${(100 * x / total).toFixed(1)}%`;
+  const gib = (bytesPerParam) => `${(total * bytesPerParam / 2 ** 30).toFixed(2)} GiB`;
+  return html`${simCards([["전체 Parameter", `${(total / 1e9).toFixed(3)}B`]])}${simCards([
+    ["FFN", part(ffn)],
+    ["Attention", part(attn)],
+    ["Embedding / LM Head", part(emb)],
+    ["Normalization", part(norm)]
+  ])}${simCards([
+    ["FP32 Weight Memory", gib(4)],
+    ["BF16 / FP16 Weight Memory", gib(2)],
+    ["INT8 Weight Memory", gib(1)],
+    ["INT4 Weight Memory", gib(0.5)]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 항목과 선택지, 기본값(Hidden Dimension 선택지, Layers 32, FFN Intermediate 14336), 결과 숫자(8.030B, 항목별 Parameter와 비율, 정밀도별 Weight Memory)만 남아 있어 13.1절의 $P_{\text{layer}}$, $P_{\text{model}}$ 수식으로 다시 구현했습니다. 남은 결과 숫자를 재현하도록 Hidden Dimension 4096, KV Heads 8, Vocabulary 128,256, Weight 공유 해제를 기본값으로 정했고, Layers와 FFN Intermediate의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+Quantization Scale, Zero Point 및 기타 Runtime Memory는 제외.
+
+기본 설정의 Parameter 수는 약 8.03B야.
+
+모델의 이름에 붙는 8B라는 숫자가 실제로 어디서 나오는지 이제 직접 계산할 수 있어.
+
+### 13.2 Forward Pass의 FLOPs
+
+Transformer Layer의 Linear Projection FLOPs는
+
+$$ F_{\text{linear}} =2BS(P_{\text{attn}}+P_{\text{ffn}}) $$
+
+Attention Core까지 포함하면
+
+$$ F_{\text{layer}} \approx2BS(P_{\text{attn}}+P_{\text{ffn}}) +4BS^2D $$
+
+전체 모델은 여기에 Layer 수를 곱하고 LM Head 연산을 추가하면 돼.
+
+일반적으로 사용하는 근사식이
+
+$$ \boxed{F_{\text{forward}}\approx2PN} $$
+
+이야.
+
+여기서 $P$는 실제 행렬 곱셈에 참여하는 Parameter 수, $N$은 처리하는 Token 수야.
+
+Embedding Lookup, Weight Sharing, Attention Core, 마지막 Token에만 적용하는 LM Head 등의 차이 때문에 전체 Parameter 수를 그대로 넣으면 근사치가 돼.
+
+### 13.3 학습 FLOPs의 $6PN$ 법칙
+
+Linear Layer
+
+$$ Y=XW $$
+
+의 Forward 연산량은
+
+$$ 2MNK $$
+
+이야.
+
+Backward에서는
+
+$$ \frac{\partial\mathcal L}{\partial X} = \frac{\partial\mathcal L}{\partial Y}W^T $$
+
+$$ \frac{\partial\mathcal L}{\partial W} = X^T\frac{\partial\mathcal L}{\partial Y} $$
+
+두 번의 추가 GEMM이 필요해.
+
+따라서 대략
+
+$$ F_{\text{train}} \approx3F_{\text{forward}} $$
+
+$$ \boxed{F_{\text{train}}\approx6PN} $$
+
+이라는 유명한 근사식이 나와.
+
+Activation Recomputation, Attention의 Quadratic 비용, Optimizer Update, MoE의 Active Parameter 차이 등은 별도로 고려해야 해.
+
+### 13.4 Context가 길어지면 Attention과 FFN 중 무엇이 더 비쌀까?
+
+GQA + SwiGLU 구성에서 Causal Attention의 유효 연산량을
+
+$$ F_{\text{attn core}}\approx2BS^2D $$
+
+FFN 연산량을
+
+$$ F_{\text{ffn}}=6BSDI $$
+
+라고 하면 두 연산량이 같아지는 지점은
+
+$$ 2BS^2D=6BSDI $$
+
+$$ \boxed{S=3I} $$
+
+이야.
+
+$I=14336$이라면 약 43,008 Tokens에서 Causal Attention Core와 FFN의 주요 FLOPs가 비슷해져.
+
+물론 실제 Latency가 같아진다는 뜻은 아니야. 서로 다른 Kernel의 Arithmetic Intensity와 하드웨어 효율이 다르기 때문이야.
+
+#### Context Length별 LLM 연산량
+
+8B급 GQA 모델 · Batch 1 · 32 Layers · LM Head 및 Elementwise 연산 제외
+
+```{ojs}
+viewof cf_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length (Tokens)"})
+```
+
+```{ojs}
+{
+  const B = 1, L = 32, D = 4096, I = 14336, hkv = 8, dh = 128;
+  const proj = 2 * B * cf_s * (2 * D * D + 2 * D * hkv * dh) * L;
+  const ffn = 2 * B * cf_s * 3 * D * I * L;
+  const core = 2 * B * cf_s * cf_s * D * L;
+  const total = proj + ffn + core;
+  const rows = [
+    {name: "Q/K/V/O Projection", flops: proj},
+    {name: "SwiGLU FFN", flops: ffn},
+    {name: "Causal Attention Core", flops: core}
+  ];
+  const chart = Plot.plot({
+    height: 90,
+    marginLeft: 10,
+    x: {label: "전체 Prefill 연산량 대비 비율 (%)", domain: [0, 100]},
+    color: {legend: true, domain: rows.map((r) => r.name)},
+    marks: [Plot.barX(rows, Plot.stackX({x: (r) => 100 * r.flops / total, fill: "name"}))]
+  });
+  const tf = (x) => `${(x / 1e12).toFixed(2)} TFLOPs`;
+  return html`${chart}${simCards(rows.map((r) => [r.name, `${tf(r.flops)} · ${(100 * r.flops / total).toFixed(1)}%`]))}${simCards([["전체 Prefill 연산량", tf(total)]])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 조건, 기본값(8,192 Tokens), 결과 숫자(21.99, 92.36, 17.59, 131.94 TFLOPs와 비율)만 남아 있어 13.2절의 Linear FLOPs($2BS\cdot P$)와 13.4절의 Causal Attention Core($2BS^2D$)를 32 Layer에 대해 더하는 방식으로 다시 구현했습니다. Context 입력 범위와 누적 막대 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+짧은 Context에서는 FFN이 연산량의 대부분을 차지할 수 있지만, Context가 충분히 길어지면 Attention Core의 비중이 커져.
+
+이것이 Long Context 모델에서 Sparse Attention, Sliding Window, Linear Attention 등의 연구가 활발한 이유 중 하나야.
+
+## 14. GPU Roofline 기반 LLM 성능 분석
+
+이번 챕터의 모든 내용을 Chapter 1의 Roofline Model과 연결해 보자.
+
+$$ \boxed{ P_{\text{achievable}} \leq\min(P_{\text{peak}},BW\times AI) } $$
+
+$$ AI=\frac{\text{FLOPs}}{\text{Bytes transferred}} $$
+
+### 14.1 GEMM의 Arithmetic Intensity
+
+Linear Layer를
+
+$$ [M,K]\times[K,N]\rightarrow[M,N] $$
+
+이라고 하자.
+
+연산량은
+
+$$ F=2MNK $$
+
+입력과 Weight를 한 번씩 읽고 Output을 한 번 기록한다는 이상적인 메모리 모델에서는
+
+$$ Q=b(MK+KN+MN) $$
+
+따라서
+
+$$ \boxed{ AI_{\text{GEMM}} =\frac{2MNK}{b(MK+KN+MN)} } $$
+
+LLM에서는
+
+$$ M=B\times S $$
+
+가 될 수 있어.
+
+### 14.2 Decode의 Arithmetic Intensity
+
+Batch 1, Token 1개를 처리한다면
+
+$$ M=1 $$
+
+Weight Matrix가 충분히 크면
+
+$$ KN\gg K+N $$
+
+이므로
+
+$$ AI\approx\frac{2KN}{bKN} $$
+
+$$ \boxed{AI_{\text{decode}}\approx\frac2b} $$
+
+FP16/BF16이면 $b=2$이므로
+
+$$ AI\approx1\text{ FLOP/Byte} $$
+
+야.
+
+GPU의 연산 능력이 아무리 높더라도 Weight를 읽는 속도가 느리면 연산 유닛이 기다리게 돼.
+
+이것이 Single-request Decode가 Memory-bound인 대표적인 이유야.
+
+### 14.3 Prefill의 Arithmetic Intensity
+
+Prefill에서는 $M$이 커져.
+
+예를 들어 Prompt가 2,048 Tokens라면
+
+$$ M=2048 $$
+
+같은 Weight Matrix를 여러 Token이 재사용할 수 있어.
+
+따라서 Arithmetic Intensity가 크게 증가하고 Tensor Core를 효율적으로 사용할 가능성이 높아져.
+
+### 14.4 RTX 3090에서 Roofline 분석
+
+이전에 사용했던 RTX 3090 환경을 기준으로 계산해 보자.
+
+대표적인 이론적 하드웨어 수치를 사용하면
+
+| 항목                          | 값                |
+| --------------------------- | ---------------- |
+| FP16 Dense Tensor Core Peak | 142 TFLOPS · 근사  |
+| Memory Bandwidth            | 936 GB/s         |
+| VRAM                        | 24 GiB           |
+| Ridge Point                 | 151.7 FLOP/Byte  |
+
+::: {.callout-warning .fact-check title="사실 확인 필요"}
+NVIDIA GA102 백서(Appendix A)에 따르면 GeForce RTX 3090의 Dense Tensor Core 성능은 FP16 입력·FP16 누산일 때 142 TFLOPS이고, FP16 입력·FP32 누산이나 BF16(FP32 누산)일 때는 그 절반인 71 TFLOPS입니다. PyTorch의 FP16·BF16 GEMM은 보통 FP32로 누산하므로, 이 챕터처럼 BF16 Weight를 쓰는 경우에는 71 TFLOPS와 Ridge Point 약 75.9 FLOP/Byte가 더 현실적인 기준일 수 있습니다. Memory Bandwidth 936 GB/s와 24 GB(24,576 MB) VRAM은 백서와 일치합니다. 출처: [NVIDIA Ampere GA102 GPU Architecture 백서](https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf)
+:::
+
+Ridge Point는
+
+$$ AI_{\text{ridge}}=\frac{142\times10^{12}}{936\times10^9} $$
+
+$$ \approx151.7\text{ FLOP/Byte} $$
+
+야.
+
+Arithmetic Intensity가 이 값보다 작다면 해당 이상적 Roofline에서는 Memory-bound 영역에 위치해.
+
+#### LLM GEMM Roofline Simulator
+
+RTX 3090 · FP16 Dense Tensor Core · 이론적 Roofline
+
+```{ojs}
+viewof rf_m = Inputs.range([1, 4096], {value: 1, step: 1, transform: Math.log, label: "M — 동시에 처리하는 Token 수"})
+viewof rf_k = Inputs.radio([1024, 4096, 8192], {value: 4096, label: "K — Input Dimension"})
+viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Output Dimension"})
+```
+
+```{ojs}
+{
+  const peak = 142e12, bw = 936e9, b = 2;
+  const F = 2 * rf_m * rf_n * rf_k;
+  const Q = b * (rf_m * rf_k + rf_k * rf_n + rf_m * rf_n);
+  const ai = F / Q;
+  const perf = Math.min(peak, bw * ai);
+  const time = Math.max(F / peak, Q / bw);
+  const ridge = peak / bw;
+  const xs = d3.range(-1, 4.01, 0.05).map((e) => 10 ** e);
+  const chart = Plot.plot({
+    height: 260,
+    marginLeft: 55,
+    x: {type: "log", label: "Arithmetic Intensity (FLOP/Byte)", domain: [0.1, 10000], grid: true},
+    y: {type: "log", label: "성능 상한 (TFLOPS)", domain: [0.05, 300], grid: true},
+    marks: [
+      Plot.line(xs.map((x) => ({x, y: Math.min(peak, bw * x) / 1e12})), {x: "x", y: "y", stroke: "#4c78a8", strokeWidth: 2}),
+      Plot.ruleX([ridge], {stroke: "#999", strokeDasharray: "4 3"}),
+      Plot.dot([{x: ai, y: perf / 1e12}], {x: "x", y: "y", r: 6, fill: "#e45756"})
+    ]
+  });
+  return html`<p>M = <b>${rf_m}</b> Tokens${rf_m === 1 ? " (Single Decode)" : ""}</p>${chart}${simCards([
+    ["Arithmetic Intensity", `${ai.toFixed(2)} FLOP/Byte`],
+    ["Roofline 성능 상한", `${(perf / 1e12).toFixed(2)} TFLOPS`],
+    ["이론적 병목", ai < ridge ? "Memory" : "Compute"],
+    ["실행 시간 하한", `${(time * 1e6).toFixed(2)} μs`]
+  ])}`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 항목과 선택지, 기본값(M 1, Single Decode), 결과 숫자(1.00 FLOP/Byte, 0.94 TFLOPS, Memory, 35.87 μs)만 남아 있어 14.1절의 $AI_{\text{GEMM}}$ 수식과 14.4절의 하드웨어 수치로 다시 구현했습니다. 남은 결과 숫자를 재현하도록 K=4096, N=4096을 기본값으로 정했고, M의 범위(1~4096, 로그 슬라이더)와 Roofline 차트는 임의로 정한 것이라 원본과 다를 수 있습니다.
+:::
+
+Weight와 입력을 한 번씩 읽는 이상적인 모델. 실제 GEMM의 Cache, Tiling, Tensor Core 활용률, Launch Overhead는 별도 고려가 필요하다.
+
+M을 1에서 2048로 변경해 봐.
+
+동일한 Weight Matrix를 사용하는 연산인데도 Arithmetic Intensity가 크게 증가하고 병목의 성격이 달라져.
+
+### 14.5 Batching이 Decode 성능을 높이는 이유
+
+Batch Size가 1이면 각 Decode Step에서 Weight를 읽고 Token 하나를 처리해.
+
+Batch Size가 16이면 동일한 Weight를 사용하여 16개 요청의 Token을 처리할 수 있어.
+
+이상적으로 Weight 이동량이 지배적이라면
+
+$$ AI_{\text{decode}}\approx\frac{2B}{b} $$
+
+가 돼.
+
+따라서 Batching은 단순히 여러 사용자를 동시에 처리하는 것이 아니라 GPU가 읽은 Weight의 재사용률을 높이는 기술이기도 해.
+
+하지만 Batch가 증가하면 KV Cache의 읽기 비용도 증가하므로 무한히 효율이 좋아지는 것은 아니야.
+
+### 14.6 Decode Attention 자체의 Arithmetic Intensity
+
+Query Head가 $H_q$, KV Head가 $H_{kv}$라고 하자.
+
+Decode Attention의 주요 FLOPs는
+
+$$ F=4BSH_qd_h $$
+
+KV Cache 읽기 비용은 이상적으로
+
+$$ Q=2BSH_{kv}d_hb $$
+
+따라서
+
+$$ \boxed{ AI_{\text{decode attn}} \approx\frac{2H_q}{bH_{kv}} } $$
+
+BF16 기준으로
+
+| 구조               | Arithmetic Intensity |
+| ---------------- | -------------------- |
+| MHA, 32 KV Heads | 1 FLOP/B             |
+| GQA, 8 KV Heads  | 4 FLOP/B             |
+| GQA, 4 KV Heads  | 8 FLOP/B             |
+| MQA, 1 KV Head   | 32 FLOP/B            |
+
+이는 여러 Query Head가 동일한 K/V를 효율적으로 재사용할 수 있다고 가정한 값이야.
+
+GQA가 FLOPs를 크게 줄이지 않더라도 Arithmetic Intensity를 높여 Memory-bound Attention의 성능을 개선할 수 있는 이유가 바로 이것이야.
+
+### 14.7 LLM Tokens/s의 이론적 상한
+
+8B급 모델의 BF16 Weight가 약 16GB라고 가정해 보자.
+
+GPU Memory Bandwidth가 936GB/s이고 매 Decode Step에서 Weight를 한 번 읽어야 한다면
+
+$$ T_{\text{step}}\geq\frac{16}{936} $$
+
+$$ \approx17.1\text{ ms} $$
+
+Batch 1의 이론적 생성 속도 상한은
+
+$$ \boxed{ \text{Tokens/s}\lesssim58.5 } $$
+
+가 돼.
+
+물론 여기에는 KV Cache 읽기 비용도 포함해야 해.
+
+#### LLM Decode Throughput Estimator
+
+Dense 8B급 구조의 단순 Roofline 모델 · FP16 Tensor Core Compute Roof
+
+```{ojs}
+viewof tp_p = Inputs.radio(new Map([["3B", 3e9], ["7B", 7e9], ["8B", 8e9], ["14B", 14e9], ["32B", 32e9], ["70B", 70e9]]), {value: 8e9, label: "Streaming Weight Parameter 수"})
+viewof tp_bits = Inputs.radio(new Map([["16-bit", 2], ["8-bit", 1], ["4-bit", 0.5]]), {value: 2, label: "Weight Precision"})
+viewof tp_b = Inputs.range([1, 256], {value: 1, step: 1, label: "Batch Size"})
+viewof tp_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length"})
+viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cache)"})
+```
+
+```{ojs}
+{
+  const L = 32, D = 4096, dh = 128, bw = 936e9, peak = 142e12;
+  const wBytes = tp_p * tp_bits;
+  const kvBytes = 2 * L * tp_b * tp_kv * tp_s * dh * 2;
+  const memTime = (wBytes + kvBytes) / bw;
+  const flops = tp_b * (2 * tp_p + 4 * tp_s * D * L);
+  const compTime = flops / peak;
+  const step = Math.max(memTime, compTime);
+  return html`<p>Memory Bandwidth <b>936 GB/s</b> · Decode Step당 메모리 읽기: Weight <b>${(wBytes / 1e9).toFixed(2)} GB</b>, KV <b>${(kvBytes / 1e9).toFixed(2)} GB</b></p>${simCards([
+    ["Step Latency 하한", `${(step * 1e3).toFixed(2)} ms`],
+    ["요청당 생성 속도 상한", `${(1 / step).toFixed(1)} tokens/s`],
+    ["전체 Throughput 상한", `${(tp_b / step).toFixed(1)} tokens/s`],
+    ["Weight + KV Cache", `${((wBytes + kvBytes) / 2 ** 30).toFixed(2)} GiB`]
+  ])}<p>이론적 병목: <b>${memTime >= compTime ? "Memory" : "Compute"}</b></p>`;
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 입력 항목과 선택지, 기본값(Batch 1, Context 8,192, 936 GB/s), 결과 숫자(Weight 16.00 GB, KV 1.07 GB, 18.24 ms, 54.8 tokens/s, 15.90 GiB)만 남아 있어 다시 구현했습니다. Step Latency는 (Weight + KV Cache 읽기량) ÷ 936 GB/s와 (Batch × ($2P$ + Decode Attention $4SDL$) FLOPs) ÷ 142 TFLOPS 중 큰 값으로 계산했고, 이 계산 방식은 아래 설명 문장(FP16 Tensor Core Compute Roof)에서 추정한 것입니다. 남은 결과 숫자를 재현하도록 8B, 16-bit, KV Heads 8을 기본값으로 정했으며, Batch와 Context의 입력 범위는 임의로 정한 값이라 원본과 다를 수 있습니다.
+:::
+
+Layer=32, D=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
+
+### 14.8 Quantization과의 관계
+
+이전에 궁금해했던 양자화와 실제 추론 속도의 관계도 여기에서 설명할 수 있어.
+
+Weight를 BF16에서 INT4로 변경하면 이론적으로 Weight Memory는 4분의 1이 돼.
+
+Memory-bound Decode에서는 Weight 읽기 비용이 줄어들기 때문에 상당한 속도 향상을 기대할 수 있어.
+
+하지만 Compute-bound Prefill에서는 Weight Memory 감소가 직접적인 성능 향상으로 연결되지 않을 수 있어.
+
+특히 Weight-only Quantization은 낮은 Bit로 저장된 Weight를 연산 전에 FP16/BF16 등으로 복원하는 Kernel을 사용할 수 있어.
+
+따라서
+
+$$ \text{저장 Bit 수 감소} \neq \text{실제 연산 Bit 수 감소} $$
+
+야.
+
+| 최적화                   | Prefill                 | Decode                  |
+| --------------------- | ----------------------- | ----------------------- |
+| Weight Quantization   | Kernel에 따라 다름           | Weight Bandwidth 절감     |
+| KV Cache Quantization | Cache 저장 비용 절감          | KV 읽기 비용 절감             |
+| FlashAttention        | 중간 Tensor 및 IO 감소       | 전용 Decode Kernel 활용     |
+| Batching              | GEMM 크기 증가              | Weight 재사용 증가           |
+| CUDA Graph            | Launch 비용 감소            | 반복 Launch 비용 감소         |
+| GQA / MLA             | K/V Projection·저장 비용 변화 | KV Cache 및 Bandwidth 절감 |
+
+결국 최적화 효과는 현재 Workload가 어떤 병목을 가지고 있는지에 따라 달라져.
+
+## 15. PyTorch로 현대적인 LLM 직접 구현하기
+
+지금까지 배운 모든 내용을 하나의 작은 Decoder-only Transformer로 구현해 보자.
+
+포함하는 기능은 GQA, RoPE, SwiGLU, RMSNorm, Pre-Norm Residual, Causal Attention, KV Cache, Autoregressive Generation이야.
+
+실제 Pretrained Llama Checkpoint를 불러오는 구현은 아니고, 아키텍처와 실행 원리를 이해하기 위한 독립적인 학습용 모델이야.
+
+### 15.1 전체 구현
+
+```python
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from dataclasses import dataclass
+
+
+@dataclass
+class Config:
+    vocab_size: int = 4096
+    dim: int = 512
+    layers: int = 6
+    heads: int = 8
+    kv_heads: int = 2
+    intermediate_dim: int = 1536
+    rope_base: float = 10000.0
+
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.eps = eps
+
+    def forward(self, x):
+        dtype = x.dtype
+        x = x.float()
+        x = x * torch.rsqrt(
+            x.square().mean(-1, keepdim=True)
+            + self.eps
+        )
+        return (x * self.weight.float()).to(dtype)
+
+
+# ---- 여기부터 복원한 코드 ----
+def apply_rope(x, positions, base):
+    d = x.shape[-1]
+    inv_freq = base ** (
+        -torch.arange(
+            0, d, 2,
+            device=x.device,
+            dtype=torch.float32,
+        ) / d
+    )
+    angles = positions.float()[:, None] * inv_freq
+    cos = angles.cos()[None, None, :, :]
+    sin = angles.sin()[None, None, :, :]
+
+    even = x[..., 0::2].float()
+    odd = x[..., 1::2].float()
+
+    out = torch.stack(
+        [even * cos - odd * sin, even * sin + odd * cos],
+        dim=-1,
+    ).flatten(-2)
+    return out.to(x.dtype)
+
+
+class Attention(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        assert cfg.dim % cfg.heads == 0
+        assert cfg.heads % cfg.kv_heads == 0
+
+        self.heads = cfg.heads
+        self.kv_heads = cfg.kv_heads
+        self.head_dim = cfg.dim // cfg.heads
+        self.rope_base = cfg.rope_base
+
+        self.q_proj = nn.Linear(
+            cfg.dim, cfg.heads * self.head_dim, bias=False
+        )
+        self.k_proj = nn.Linear(
+            cfg.dim, cfg.kv_heads * self.head_dim, bias=False
+        )
+        self.v_proj = nn.Linear(
+            cfg.dim, cfg.kv_heads * self.head_dim, bias=False
+        )
+        self.o_proj = nn.Linear(
+            cfg.heads * self.head_dim, cfg.dim, bias=False
+        )
+
+    def forward(self, x, cache=None):
+        B, T, _ = x.shape
+
+        q = self.q_proj(x).view(B, T, self.heads, self.head_dim).transpose(1, 2)
+        k = self.k_proj(x).view(B, T, self.kv_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(x).view(B, T, self.kv_heads, self.head_dim).transpose(1, 2)
+
+        past = 0 if cache is None else cache[0].shape[2]
+        positions = torch.arange(past, past + T, device=x.device)
+
+        q = apply_rope(q, positions, self.rope_base)
+        k = apply_rope(k, positions, self.rope_base)
+
+        if cache is not None:
+            k = torch.cat([cache[0], k], dim=2)
+            v = torch.cat([cache[1], v], dim=2)
+        new_cache = (k, v)
+
+        group = self.heads // self.kv_heads
+        k_rep = k.repeat_interleave(group, dim=1)
+        v_rep = v.repeat_interleave(group, dim=1)
+
+        key_positions = torch.arange(k.shape[2], device=x.device)
+        mask = key_positions[None, :] <= positions[:, None]
+
+        out = F.scaled_dot_product_attention(
+            q, k_rep, v_rep,
+            attn_mask=mask,
+        )
+        out = out.transpose(1, 2).reshape(B, T, -1)
+        return self.o_proj(out), new_cache
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, dim, intermediate_dim):
+        super().__init__()
+        self.gate = nn.Linear(dim, intermediate_dim, bias=False)
+        self.up = nn.Linear(dim, intermediate_dim, bias=False)
+        self.down = nn.Linear(intermediate_dim, dim, bias=False)
+
+    def forward(self, x):
+        return self.down(F.silu(self.gate(x)) * self.up(x))
+
+
+class Block(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.attn_norm = RMSNorm(cfg.dim)
+        self.attn = Attention(cfg)
+        self.ffn_norm = RMSNorm(cfg.dim)
+        self.ffn = SwiGLU(cfg.dim, cfg.intermediate_dim)
+
+    def forward(self, x, cache=None):
+        h, new_cache = self.attn(self.attn_norm(x), cache)
+        x = x + h
+        x = x + self.ffn(self.ffn_norm(x))
+        return x, new_cache
+
+
+class Transformer(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
+        self.blocks = nn.ModuleList(
+            [Block(cfg) for _ in range(cfg.layers)]
+        )
+        self.norm = RMSNorm(cfg.dim)
+        self.lm_head = nn.Linear(cfg.dim, cfg.vocab_size, bias=False)
+
+    def forward(self, ids, caches=None, use_cache=False, last_only=False):
+        x = self.embed(ids)
+
+        if caches is None:
+            caches = [None] * len(self.blocks)
+
+        new_caches = []
+        for block, cache in zip(self.blocks, caches):
+            x, new_cache = block(x, cache)
+            new_caches.append(new_cache)
+
+        x = self.norm(x)
+        if last_only:
+            x = x[:, -1:, :]
+
+        logits = self.lm_head(x)
+        return logits, (new_caches if use_cache else None)
+
+    @torch.inference_mode()
+    def generate(self, ids, max_new_tokens, temperature=1.0):
+        logits, caches = self(ids, use_cache=True, last_only=True)
+        out = [ids]
+
+        for _ in range(max_new_tokens):
+            probs = torch.softmax(
+                logits[:, -1, :].float() / temperature, dim=-1
+            )
+            next_id = torch.multinomial(probs, num_samples=1)
+            out.append(next_id)
+
+            logits, caches = self(
+                next_id,
+                caches=caches,
+                use_cache=True,
+                last_only=True,
+            )
+
+        return torch.cat(out, dim=1)
+
+
+if __name__ == "__main__":
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    cfg = Config()
+    model = Transformer(cfg).to(device)
+
+    ids = torch.randint(0, cfg.vocab_size, (1, 8), device=device)
+    print(model.generate(ids, max_new_tokens=16).shape)
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 `Config`와 `RMSNorm`만 남고 끊겼습니다. 표시한 지점부터는 15장 도입부가 밝힌 구성(GQA, RoPE, SwiGLU, RMSNorm, Pre-Norm Residual, Causal Attention, KV Cache, Autoregressive Generation)과 15.2절·15.3절·16.1절 코드가 쓰는 호출 방식(`model(ids, caches=..., use_cache=True, last_only=True)`가 `(logits, caches)`를 반환)에 맞춰 1차 복원한 코드입니다. 16.1절 설명대로 Cache는 `torch.cat()`으로 늘리고 K/V는 `repeat_interleave`로 반복 복사하며, 15.2절의 주의 사항에 따라 Decode에서는 `is_causal=True` 대신 Query 위치 기준의 Mask를 만들어 씁니다. 이 환경에 PyTorch가 없어 실행하지는 못했고 Python 문법만 확인했으며, 원본 코드와 다를 수 있습니다.
+:::
+
+위 코드는 학습되지 않은 Random Weight 모델이므로 의미 있는 문장을 생성하지는 않아.
+
+하지만 실제 LLM의 Forward Pass와 KV Cache의 동작 구조를 실험할 수 있어.
+
+### 15.2 KV Cache의 정확성 검증
+
+KV Cache를 사용한 결과와 전체 Context를 다시 계산한 결과가 일치하는지 확인해야 해.
+
+```python
+@torch.inference_mode()
+def test_kv_cache(model, ids):
+    model.eval()
+
+    # 전체 Sequence를 한 번에 처리
+    full_logits, _ = model(ids)
+
+    # Token 단위로 처리하면서 Cache 사용
+    caches = None
+    parts = []
+
+    for i in range(ids.shape[1]):
+        logits, caches = model(
+            ids[:, i:i+1],
+            caches=caches,
+            use_cache=True,
+        )
+        parts.append(logits)
+
+    cached_logits = torch.cat(parts, dim=1)
+
+    torch.testing.assert_close(
+        full_logits,
+        cached_logits,
+        atol=1e-4,
+        rtol=1e-3,
+    )
+
+    print("KV Cache correctness test passed")
+```
+
+여기서 결과가 다르다면 다음을 의심해야 해.
+
+- RoPE Position Offset이 잘못되었는지
+- Cached K에 RoPE를 중복 적용했는지
+- Causal Mask의 Query/Key 위치가 잘못되었는지
+- Cache의 Sequence Dimension을 올바르게 사용했는지
+- GQA Head Mapping이 일치하는지
+
+특히 Decode에서 `is_causal=True`를 무조건 사용하면 비정사각형 Attention Mask의 정렬 방식 때문에 잘못된 결과가 나올 수 있어.
+
+### 15.3 Training Loop
+
+```python
+model.train()
+
+optimizer = torch.optim.AdamW(
+    model.parameters(),
+    lr=3e-4,
+)
+
+tokens = torch.randint(
+    0, cfg.vocab_size,
+    (4, 129),
+    device=device,
+)
+
+inputs = tokens[:, :-1]
+targets = tokens[:, 1:]
+
+logits, _ = model(inputs)
+
+loss = F.cross_entropy(
+    logits.reshape(-1, cfg.vocab_size),
+    targets.reshape(-1),
+)
+
+optimizer.zero_grad(set_to_none=True)
+loss.backward()
+optimizer.step()
+
+print("Loss:", loss.item())
+```
+
+이 예제는 Random Token으로 Training Step의 실행만 확인하는 코드야.
+
+실제로 언어 모델을 학습하려면 Tokenizer, Dataset, 적절한 Weight Initialization, Learning Rate Schedule, Mixed Precision Training 등을 추가해야 해.
+
+## 16. 벤치마크 및 GPU Profiling 실습
+
+### 16.1 Prefill과 Decode Latency 측정
+
+앞에서 작성한 모델을 `model.py`로 저장했다고 가정할게.
+
+```python
+import torch
+import triton
+
+from model import Config, Transformer
+
+cfg = Config()
+model = Transformer(cfg).cuda().half().eval()
+
+with torch.inference_mode():
+    for S in [128, 512, 1024, 2048, 4096]:
+        ids = torch.randint(
+            0, cfg.vocab_size,
+            (1, S),
+            device="cuda",
+        )
+        next_id = torch.randint(
+            0, cfg.vocab_size,
+            (1, 1),
+            device="cuda",
+        )
+
+        # Warmup & Prefill
+        _, caches = model(
+            ids,
+            use_cache=True,
+            last_only=True,
+        )
+
+        prefill_ms = triton.testing.do_bench(
+            lambda: model(
+                ids,
+                use_cache=True,
+                # ---- 여기부터 복원한 코드 ----
+                last_only=True,
+            )
+        )
+
+        decode_ms = triton.testing.do_bench(
+            lambda: model(
+                next_id,
+                caches=caches,
+                use_cache=True,
+                last_only=True,
+            )
+        )
+
+        print(
+            f"S={S:5d} | "
+            f"Prefill {prefill_ms:8.3f} ms | "
+            f"Decode {decode_ms:8.3f} ms"
+        )
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 코드는 Prefill을 측정하는 `do_bench` 호출 중간에서 끊겼습니다. 표시한 지점부터는 앞에서 만든 `caches`와 `next_id`를 쓰는 Decode 측정, 결과 출력 코드를 아래 본문(고정된 Context에서 한 Step의 Latency 측정)에 맞춰 1차 복원했습니다. 15.1절의 복원한 모델은 `torch.cat()`으로 새 Cache를 만들기 때문에 반복 측정해도 Context 길이가 늘지 않습니다. 출력 형식은 임의로 정한 것이라 원본 코드와 다를 수 있습니다.
+:::
+
+이 코드는 고정된 Context에서 한 Step의 Latency를 측정해. 전체 생성 과정의 평균 Latency를 측정하는 것은 아니야.
+
+또한 교육용 모델이 `torch.cat()`과 K/V 반복 복사를 사용하므로 실제 최적화된 Serving Engine보다 메모리 접근량이 많을 수 있어.
+
+### 16.2 Attention Backend 비교
+
+PyTorch SDPA는 하드웨어와 Tensor 조건에 따라 여러 Backend를 사용할 수 있어.
+
+```python
+from torch.nn.attention import (
+    sdpa_kernel,
+    SDPBackend,
+)
+
+with sdpa_kernel(SDPBackend.MATH):
+    out_math = F.scaled_dot_product_attention(
+        q, k, v,
+        is_causal=True,
+    )
+
+with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+    out_flash = F.scaled_dot_product_attention(
+        q, k, v,
+        is_causal=True,
+    )
+```
+
+지원되는 GPU, dtype, Head Dimension에서 두 구현의 성능과 Peak Memory를 비교해 봐.
+
+```python
+torch.cuda.synchronize()
+torch.cuda.reset_peak_memory_stats()
+
+out = F.scaled_dot_product_attention(
+    q, k, v,
+    is_causal=True,
+)
+
+torch.cuda.synchronize()
+
+print(
+    torch.cuda.max_memory_allocated()
+    / 1024**2,
+    "MiB",
+)
+```
+
+정확한 비교를 위해서는 이전 Output Tensor의 수명과 기존 할당 메모리를 고려하고, 동일한 입력을 사용해야 해.
+
+### 16.3 Nsight Systems
+
+```bash
+nsys profile \
+  --trace=cuda,nvtx,osrt \
+  -o transformer_timeline \
+  python benchmark.py
+```
+
+실제 Timeline에서는 대략 다음과 같은 Kernel들이 반복되는 것을 확인할 수 있어.
+
+#### Transformer Layer GPU Timeline
+
+실제 Profiler 측정값이 아닌 실행 순서 개념도
+
+```{ojs}
+{
+  const kernels = [
+    ["RMSNorm", "Elementwise / Norm", 1],
+    ["QKV Projection", "Projection", 4],
+    ["RoPE", "RoPE / Attention", 1],
+    ["Attention", "RoPE / Attention", 4],
+    ["O Projection", "Projection", 2.5],
+    ["Residual Add", "Elementwise / Norm", 0.7],
+    ["RMSNorm", "Elementwise / Norm", 1],
+    ["Gate/Up GEMM", "FFN GEMM", 7],
+    ["SiLU × Up", "Elementwise / Norm", 1],
+    ["Down GEMM", "FFN GEMM", 4],
+    ["Residual Add", "Elementwise / Norm", 0.7]
+  ];
+  let t = 0;
+  const rows = kernels.map(([name, kind, w]) => {
+    const r = {name, kind, x1: t, x2: t + w};
+    t += w + 0.15;
+    return r;
+  });
+  return Plot.plot({
+    height: 150,
+    marginLeft: 10,
+    marginRight: 10,
+    x: {label: "실행 순서 (길이는 개념적인 표현)", ticks: []},
+    y: {axis: null},
+    color: {legend: true, domain: ["Elementwise / Norm", "Projection", "RoPE / Attention", "FFN GEMM"], range: ["#bab0ac", "#4c78a8", "#e45756", "#54a24b"]},
+    marks: [
+      Plot.rectX(rows, {x1: "x1", x2: "x2", y1: 0, y2: 1, fill: "kind"}),
+      Plot.text(rows, {x: (d) => (d.x1 + d.x2) / 2, y: 1.35, text: "name", rotate: -30, textAnchor: "start", fontSize: 10})
+    ]
+  });
+}
+```
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에는 그림 설명 문장과 범례 4개(Elementwise / Norm, Projection, RoPE / Attention, FFN GEMM)만 남아 있어 9.5절의 Pre-Norm Block 순서(RMSNorm → Attention → Residual → RMSNorm → SwiGLU FFN → Residual)대로 Kernel을 나열한 개념도를 새로 그렸습니다. 막대 길이는 측정값이 아니라 임의로 정한 값이며, 원본 그림과 다를 수 있습니다.
+:::
+
+Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 좋아.
+
+| 측정 지표                   | 확인할 내용                      |
+| ----------------------- | --------------------------- |
+| GEMM Shape              | Prefill과 Decode의 M 차원 차이    |
+| Tensor Core Utilization | 실제 연산 유닛 활용률                |
+| DRAM Throughput         | Decode의 Memory Bandwidth 병목 |
+| Kernel Duration         | FFN과 Attention의 시간 비중       |
+| Kernel Launch Count     | Fusion의 필요성                 |
+| KV Cache Memory         | Context 및 Batch 증가에 따른 변화   |
+| L2 Cache Hit Rate       | Weight와 KV 데이터 재사용          |
+| Peak VRAM               | Attention Backend별 메모리 차이   |
+
+## 17. 이해도 평가
+
+단순히 용어를 기억하는 것이 아니라 수학적 원리와 실제 GPU 동작을 연결해서 이해했는지 확인하는 문제야.
+
+### Chapter 3 이해도 테스트
+
+**Q1. QKᵀ 연산의 역할은 무엇인가?**
+
+- Value의 Feature Dimension을 확장한다.
+- Query와 Key의 관련도를 계산한다.
+- KV Cache를 압축한다.
+- Token을 Vocabulary ID로 변환한다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Query와 Key의 관련도를 계산한다.
+
+해설(3.3절): $QK^T$는 Token 간 관련도를 계산하는 첫 번째 GEMM이고, 그 결과를 Softmax한 가중치로 두 번째 GEMM에서 Value를 가중합해.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q2. Head Dimension이 128일 때 √128로 내적을 나누는 주요 이유는?**
+
+- Parameter 수를 줄이기 위해
+- KV Cache를 줄이기 위해
+- 내적의 분산 증가와 Softmax 포화를 완화하기 위해
+- Causal Mask를 제거하기 위해
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 내적의 분산 증가와 Softmax 포화를 완화하기 위해
+
+해설(3.5절): 성분이 독립이고 분산이 1이면 $q\cdot k$의 분산은 $d_h$가 돼. $\sqrt{d_h}$로 나누면 분산이 1로 돌아와서 Softmax가 지나치게 뾰족해지는 것을 막을 수 있어.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q3. Query Head 32개, KV Head 8개의 GQA에서 하나의 KV Head를 공유하는 Query Head 수는?**
+
+- 1개
+- 4개
+- 8개
+- 32개
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 4개
+
+해설(5.4절): $g=H_q/H_{kv}=32/8=4$이므로 Query Head 4개가 KV Head 하나를 공유해.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q4. MHA를 GQA로 변경할 때 KV Head가 4분의 1이 되면 QKᵀ와 AV의 FLOPs는?**
+
+- 반드시 4분의 1로 감소한다.
+- Query Head 수가 동일하다면 주요 FLOPs는 거의 동일하다.
+- 항상 4배 증가한다.
+- 0이 된다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Query Head 수가 동일하다면 주요 FLOPs는 거의 동일하다.
+
+해설(5.6절): GQA는 KV Cache와 K/V Projection을 줄이지만, Query Head가 여전히 32개라서 $QK^T$와 $AV$ 연산량은 KV Head 감소 비율만큼 줄지 않아.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q5. RoPE에서 Q와 K의 Position을 모두 동일하게 10 증가시키면 위치 회전에 의한 내적은?**
+
+- 동일하게 유지된다.
+- 10배 증가한다.
+- 항상 0이 된다.
+- Softmax를 계산해야만 알 수 있다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 동일하게 유지된다.
+
+해설(6.4절): 회전에 의한 효과는 $q_m^TR((n-m)\theta)k_n$처럼 상대 위치 차이 $n-m$에만 의존하므로, 두 Position을 똑같이 10 늘려도 내적은 변하지 않아.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q6. MLA의 Matrix Absorption이 가능한 핵심 수학적 성질은?**
+
+- Softmax의 선형성
+- 행렬 곱셈의 결합법칙
+- ReLU의 미분
+- 행렬의 교환법칙
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 행렬 곱셈의 결합법칙
+
+해설(7.3절): $q^TW_{UK}c=(W_{UK}^Tq)^Tc$처럼 결합 순서를 바꿔서 Key 복원 행렬을 Query 쪽으로 옮길 수 있어.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q7. SwiGLU의 Parameter 수는 D와 I를 사용하면?**
+
+- DI
+- 2DI
+- 3DI
+- 4DI
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 3DI
+
+해설(8.5절): SwiGLU에는 $W_g$, $W_u$($D\times I$)와 $W_d$($I\times D$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3DI$야.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q8. RMSNorm과 LayerNorm의 주요 차이는?**
+
+- RMSNorm은 평균을 제거하지 않는다.
+- RMSNorm은 행렬 곱셈이다.
+- LayerNorm은 Token 간 Attention을 수행한다.
+- RMSNorm은 Parameter가 반드시 없다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: RMSNorm은 평균을 제거하지 않는다.
+
+해설(9.2절): RMSNorm은 LayerNorm의 Re-centering(평균 제거)을 생략하고 Root Mean Square로 Re-scaling만 해.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q9. 32 Layers, KV Heads 8개, Head Dimension 128, BF16인 모델의 Token당 KV Cache는?**
+
+- 32 KiB
+- 64 KiB
+- 128 KiB
+- 512 KiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 128 KiB
+
+해설(10.5절): $2\times32\times8\times128\times2=131{,}072$ Bytes $=128$ KiB야. 앞의 2는 Key와 Value, 마지막 2는 BF16의 원소당 Byte 수야.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q10. 과거 Query를 KV Cache에 저장하지 않는 이유는?**
+
+- Query는 Parameter가 아니기 때문에
+- 현재 Token의 Attention에는 현재 Q와 과거 K/V만 필요하기 때문에
+- Query는 항상 0이기 때문에
+- RoPE가 Query를 삭제하기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 현재 Token의 Attention에는 현재 Q와 과거 K/V만 필요하기 때문에
+
+해설(10.3절): 과거 Query는 과거 Token의 출력을 계산할 때 이미 사용했고, 현재 Token의 출력에는 현재 Query $q_t$와 지금까지의 Key·Value만 필요해.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q11. FlashAttention이 빠른 가장 중요한 이유는?**
+
+- Attention의 결과를 무작위로 근사하기 때문에
+- 모든 연산량을 선형으로 바꾸기 때문에
+- 전체 Score Matrix의 HBM Materialization을 피하고 IO를 최적화하기 때문에
+- KV Cache를 무조건 제거하기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 전체 Score Matrix의 HBM Materialization을 피하고 IO를 최적화하기 때문에
+
+해설(12.6절): FlashAttention은 Dense Attention의 연산 복잡도를 바꾸지 않아. 대신 $S\times S$ 중간 행렬을 HBM에 쓰지 않고 Tile 단위로 처리해서 IO Complexity를 줄여.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q12. Single-token Decode에서 FP16 Weight GEMM의 Arithmetic Intensity가 약 1 FLOP/B인 이유는?**
+
+- Weight 하나당 약 2 FLOPs를 수행하고 2 Bytes를 읽기 때문에
+- FP16은 연산을 수행하지 않기 때문에
+- Tensor Core가 비활성화되기 때문에
+- Context Length가 항상 1이기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Weight 하나당 약 2 FLOPs를 수행하고 2 Bytes를 읽기 때문에
+
+해설(14.2절): $M=1$이면 $AI\approx2KN/(bKN)=2/b$이고, FP16은 $b=2$이므로 약 1 FLOP/Byte가 돼.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q13. Batch Size를 늘리면 Decode Throughput이 증가할 수 있는 핵심 이유는?**
+
+- 모델 Parameter가 감소한다.
+- 동일한 Weight를 여러 Token이 재사용한다.
+- Attention이 제거된다.
+- GPU VRAM이 물리적으로 증가한다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 동일한 Weight를 여러 Token이 재사용한다.
+
+해설(14.5절): Batch가 $B$이면 한 번 읽은 Weight로 $B$개 요청의 Token을 처리하므로 $AI_{\text{decode}}\approx2B/b$로 커져.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+**Q14. 일반적인 Dense LLM의 Forward FLOPs를 2PN, Training FLOPs를 6PN으로 근사하는 이유는?**
+
+- Backward에서 두 개의 추가 GEMM이 필요하기 때문에
+- Backward에서 Parameter가 3배 증가하기 때문에
+- Training은 항상 Batch Size가 3이기 때문에
+- Softmax가 항상 4PN을 사용하기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Backward에서 두 개의 추가 GEMM이 필요하기 때문에
+
+해설(13.3절): Backward에서는 입력 Gradient($\partial\mathcal L/\partial X$)와 Weight Gradient($\partial\mathcal L/\partial W$)를 구하는 GEMM이 하나씩 더 필요해서 $F_{\text{train}}\approx3F_{\text{forward}}=6PN$이 돼.
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문 퀴즈에는 문항과 보기만 남아 있어 정답과 해설을 본문 내용에 근거해 새로 작성했습니다. 원본 퀴즈의 정답 표시와 다를 수 있습니다.
+:::
+:::
+
+
+## 18. 주요 논문 및 추가 학습 자료
+
+이번 챕터의 기술들은 한 번에 등장한 것이 아니라 Transformer의 여러 문제를 해결하는 과정에서 발전해 왔어.
+
+| 연도 | 논문 | 핵심 내용 |
+| ---- | ---- | ---- |
+| 2017 | Attention Is All You Need | Transformer와 Scaled Dot-Product Attention |
+| 2019 | Root Mean Square Layer Normalization | LayerNorm의 Re-centering을 제거한 RMSNorm |
+| 2019 | Fast Transformer Decoding: One Write-Head is All You Need | KV Cache 비용을 줄이기 위한 MQA |
+| 2020 | GLU Variants Improve Transformer | SwiGLU 등 Gated FFN 구조 |
+| 2021 | RoFormer: Enhanced Transformer with Rotary Position Embedding | RoPE의 상대 위치 표현 원리 |
+| 2022 | FlashAttention | IO-aware Exact Attention과 Tiling |
+| 2023 | GQA: Training Generalized Multi-Query Transformer Models | MHA와 MQA 사이의 Grouped Query 구조 |
+| 2023 | Efficient Memory Management for Large Language Model Serving with PagedAttention | KV Cache의 Paged Memory Management |
+| 2024 | DeepSeek-V2 | MLA, Low-rank KV Compression, Decoupled RoPE |
+
+구현과 함께 공부하기 좋은 자료도 있어.
+
+| 자료                                                                                                                                          | 학습 내용                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| [nanoGPT](https://github.com/karpathy/nanoGPT)                                                                       | 최소한의 GPT 구현 및 학습            |
+| [PyTorch SDPA](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html) | Attention Backend 및 GQA     |
+| [FlashAttention GitHub](https://github.com/Dao-AILab/flash-attention)                                                | 실제 CUDA Attention Kernel    |
+| [FlashMLA](https://github.com/deepseek-ai/FlashMLA)                                                                  | MLA 전용 고성능 Kernel           |
+| [FlashInfer](https://github.com/flashinfer-ai/flashinfer)                                                            | LLM 추론용 Attention Kernel    |
+| [Triton Fused Attention Tutorial](https://triton-lang.org/main/getting-started/tutorials/06-fused-attention.html)    | FlashAttention 계열 Triton 구현 |
+
+특히 Triton Fused Attention Tutorial을 추천해. Chapter 2에서 배운 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이번 챕터의 Attention과 어떻게 결합되는지 확인할 수 있어.
+
+## 19. 포트폴리오 실습 프로젝트
+
+이번에는 직접 작은 LLM Inference Runtime을 만들어 보는 것이 좋아.
+
+Chapter 1과 Chapter 2에서 GPU Kernel을 구현했다면, 이번 Chapter부터는 그 Kernel들을 조합해 실제 모델을 실행하는 방향으로 발전시키는 거야.
+
+```text
+mini-llm/
+├── model/
+│   ├── transformer.py
+│   ├── attention.py
+│   ├── mha.py
+│   ├── mqa.py
+│   ├── gqa.py
+│   ├── mla.py
+│   ├── rope.py
+│   ├── swiglu.py
+│   └── rmsnorm.py
+├── cache/
+│   ├── dynamic_cache.py
+│   └── static_cache.py
+├── kernels/
+│   ├── fused_rmsnorm.py
+│   ├── fused_rope.py
+│   ├── online_softmax.py
+│   └── flash_attention.py
+├── inference/
+│   ├── prefill.py
+│   ├── decode.py
+│   └── generate.py
+├── tests/
+├── benchmarks/
+├── profiling/
+└── README.md
+```
+
+### Chapter 3 실습 체크리스트
+
+**Level 1 — Transformer Architecture**
+
+- [ ] Scaled Dot-Product Attention 직접 구현
+- [ ] MHA, MQA, GQA 구현 및 Shape 검증
+- [ ] RoPE 상대 위치 성질 검증
+- [ ] SwiGLU와 RMSNorm 구현
+- [ ] Decoder-only Transformer 조립
+
+**Level 2 — Inference**
+
+- [ ] KV Cache 없는 Generation 구현
+- [ ] Dynamic KV Cache 구현
+- [ ] Static KV Cache 구현
+- [ ] Cache 유무에 따른 Logit 일치 검증
+- [ ] Prefill / Decode Latency 측정
+
+**Level 3 — Advanced Attention**
+
+- [ ] MLA Matrix Absorption 검증
+- [ ] Decoupled RoPE 구현
+- [ ] Online Softmax 구현
+- [ ] Triton Fused Attention Tutorial 실습
+- [ ] Naive Attention과 FlashAttention 비교
+
+**Level 4 — GPU Performance**
+
+- [ ] Context Length별 KV Cache 측정
+- [ ] Batch Size별 Throughput 측정
+- [ ] FLOPs 및 Arithmetic Intensity 계산
+- [ ] Nsight Systems / Compute 분석
+- [ ] Roofline 기반 성능 보고서 작성
+
+
+이 프로젝트를 이후 Chapter 4에서 PagedAttention, Continuous Batching, Scheduler, CUDA Graph 등을 추가하여 Mini-vLLM 형태로 발전시킬 수 있어.
+
+이번 챕터의 코드들은 학습용으로 작성했으며 실제 NVIDIA GPU에서 실행 검증하지는 않았어. 또한 FLOPs와 Roofline 계산은 주요 연산과 이상적인 데이터 이동을 기준으로 단순화했기 때문에 실제 측정값과 구분해야 해.
+
+## 20. 이번 챕터 핵심 정리
+
+### 반드시 기억해야 하는 수식
+
+**① Scaled Dot-Product Attention**
+
+$$ A=\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}+M\right)V $$
+
+Token 간 관련도를 계산하고 Value를 가중합한다.
+
+**② Attention FLOPs**
+
+$$ F_{\text{prefill}}\approx4BS^2D $$
+
+$$ F_{\text{decode}}\approx4BSD $$
+
+전체 Dense Attention 기준. Causal Prefill에서 불필요한 삼각 영역을 생략하면 약 절반으로 감소한다.
+
+**③ GQA Parameter 수**
+
+$$ P_{\text{attn}}=2D^2+2DH_{kv}d_h $$
+
+KV Head를 줄이면 Projection Parameter와 Cache 비용이 감소한다.
+
+**④ RoPE**
+
+$$ (R_mq)^T(R_nk)=q^TR_{n-m}k $$
+
+회전에 의한 위치 효과가 상대 위치 차이로 표현된다.
+
+**⑤ MLA Matrix Absorption**
+
+$$ q^TWc=(W^Tq)^Tc $$
+
+전체 Key를 복원하지 않고 Latent 공간에서 Attention을 계산할 수 있다.
+
+**⑥ SwiGLU**
+
+$$ y=(\operatorname{SiLU}(XW_g)\odot XW_u)W_d $$
+
+$$ P=3DI,\quad F=6BSDI $$
+
+**⑦ RMSNorm**
+
+$$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
+
+**⑧ KV Cache Memory**
+
+$$ M_{\text{KV}}=2LBH_{kv}Sd_hb $$
+
+**⑨ Dense LLM FLOPs 근사**
+
+$$ F_{\text{forward}}\approx2PN $$
+
+$$ F_{\text{training}}\approx6PN $$
+
+**⑩ GEMM Arithmetic Intensity**
+
+$$ AI=\frac{2MNK}{b(MK+KN+MN)} $$
+
+Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식.
+
+### 세 챕터의 연결 관계
+
+::::: {.layer-stack}
+::: {.layer}
+Chapter 1 — Hardware
+
+**GPU Architecture & Roofline**
+
+GPU가 얼마나 빠르게 연산하고 데이터를 이동할 수 있는가?
+:::
+
+::: {.layer}
+Chapter 2 — Kernel
+
+**CUDA & Triton**
+
+어떻게 연산을 배치해야 하드웨어의 성능을 최대한 활용할 수 있는가?
+:::
+
+::: {.layer}
+Chapter 3 — Model
+
+**Transformer & LLM**
+
+모델은 어떤 연산을 수행하고, 각 연산의 병목은 무엇인가?
+:::
+
+::: {.layer}
+Chapter 4 — System
+
+**LLM Serving Engine**
+
+여러 사용자의 요청과 모델 실행을 어떻게 관리해야 전체 시스템 성능이 극대화되는가?
+:::
+:::::
+
+::: {.callout-caution .restored title="복원한 내용"}
+원문에 한 줄씩 남은 Chapter 1~4의 라벨, 제목, 질문을 원래 순서대로 묶어 단계 그림으로 다시 배치했습니다. 문구는 원문 그대로이고, 상자 모양과 배치는 새로 만든 것이라 원본 그림과 다를 수 있습니다.
+:::
+
+지금까지는 하나의 모델이 하나의 GPU에서 실행되는 원리를 주로 공부했어.
+
+다음 챕터에서는 모델 자체를 변경하지 않고도 vLLM이나 SGLang 같은 Serving Engine이 어떻게 훨씬 높은 Throughput을 달성하는지 공부할 거야.
+
+AI Engineer 학습 과정 Chapter 3 / 13
+
+다음 학습 주제
+
+## Chapter 4. Model Serving Engine 내부 구조
+
+vLLM, SGLang, TensorRT-LLM이 실제로 어떻게 동작하는지 공부할 차례야.
+
+PagedAttention, Continuous Batching, Chunked Prefill, Prefix Caching, RadixAttention, CUDA Graph, Speculative Decoding, Prefill-Decode Disaggregation, Request Scheduling, TTFT, TPOT, Throughput, Goodput까지 내부 알고리즘과 실제 구현을 연결해서 분석할 거야.
