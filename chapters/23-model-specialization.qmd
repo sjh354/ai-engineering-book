@@ -1259,19 +1259,19 @@ $$ \|g_B\|^2= \sum_{r=1}^{R}\|g_{B,r}\|^2 $$
 
 동일한 Base Model에서 여러 전문 모델을 학습했다고 하자.
 
-$$ \theta_{\text{code}} = \theta_0+\tau_{\text{code}} $$
+$$ \theta_{\text{code}} = \theta_0+v_{\text{code}} $$
 
-$$ \theta_{\text{math}} = \theta_0+\tau_{\text{math}} $$
+$$ \theta_{\text{math}} = \theta_0+v_{\text{math}} $$
 
-$$ \theta_{\text{medical}} = \theta_0+\tau_{\text{medical}} $$
+$$ \theta_{\text{medical}} = \theta_0+v_{\text{medical}} $$
 
 Task Vector는 Fine-tuning 이후의 파라미터 변화량이다.
 
-$$ \boxed{\tau_i=\theta_i-\theta_0} $$
+$$ \boxed{v_i=\theta_i-\theta_0} $$
 
 Task Arithmetic은 이러한 Vector를 더하거나 빼는 방식이다.
 
-$$ \boxed{ \theta_{\text{merged}} = \theta_0+\sum_i\lambda_i\tau_i } $$
+$$ \boxed{ \theta_{\text{merged}} = \theta_0+\sum_i\lambda_iv_i } $$
 
 Task Vector를 더해 두 전문 능력을 하나의 모델에 결합하려는 방법이다. 실제 능력이 선형적으로 더해진다는 보장은 없다.
 
@@ -1279,17 +1279,17 @@ Task Vector를 더해 두 전문 능력을 하나의 모델에 결합하려는 �
 
 모델 함수에 대해 1차 Taylor Expansion을 적용하면,
 
-$$ f_{\theta_0+\tau}(x) \approx f_{\theta_0}(x)+J_{\theta_0}(x)\tau $$
+$$ f_{\theta_0+v}(x) \approx f_{\theta_0}(x)+J_{\theta_0}(x)v $$
 
 여러 Task Vector를 더하면,
 
-$$ f_{\theta_0+\tau_1+\tau_2}(x) \approx f_{\theta_0}(x) +J\tau_1+J\tau_2 $$
+$$ f_{\theta_0+v_1+v_2}(x) \approx f_{\theta_0}(x) +Jv_1+Jv_2 $$
 
 Base Model 주변에서 함수가 충분히 선형적으로 행동한다면 각 작업의 변화가 근사적으로 합쳐질 수 있다.
 
 하지만 2차항에는 다음과 같은 상호작용이 존재한다.
 
-$$ \tau_1^\top H\tau_2 $$
+$$ v_1^\top Hv_2 $$
 
 이 항이 크다면 두 Task Vector가 서로 간섭한다.
 
@@ -1311,17 +1311,17 @@ $$ \theta_{\text{TA}} = \theta_0+\sum_i\lambda_i(\theta_i-\theta_0) $$
 
 Task Vector가 하나뿐인 가장 단순한 경우를 보자. Base Model과 Fine-tuned Model 사이를 선형 보간한다.
 
-$$ \boxed{ \theta(\beta)=(1-\beta)\theta_0+\beta\theta_{\text{ft}}=\theta_0+\beta\tau } $$
+$$ \boxed{ \theta(\beta)=(1-\beta)\theta_0+\beta\theta_{\text{ft}}=\theta_0+\beta v } $$
 
 $\beta=0$이면 Base Model, $\beta=1$이면 Fine-tuned Model이다. Task Arithmetic에서 $\lambda=\beta$로 둔 것과 같다. Wortsman et al.(CVPR 2022, [*Robust fine-tuning of zero-shot models*](https://arxiv.org/abs/2109.01903))은 CLIP의 Zero-shot Weight와 Fine-tuned Weight를 이렇게 보간하는 방법을 WiSE-FT라고 불렀다. ImageNet에서 파생된 5개 분포 변화 평가에서 기존 방법보다 정확도를 4~6%p 높이면서 ImageNet 자체 정확도도 1.6%p 높였고, 학습과 추론에 추가 연산이 들지 않는다.
 
 [@sec-spec-learning-rate]의 2차 근사로 보간의 효과를 계산할 수 있다. $\theta_0=\theta_A^*$에서 $g_A\approx0$이고, $\theta_{\text{ft}}$가 작업 B의 최적점 근처라서 $g_B(\theta_{\text{ft}})\approx0$이라고 가정하면,
 
-$$ \Delta\mathcal L_A(\beta)\approx\frac{\beta^2}{2}\tau^\top H_A\tau,\qquad \mathcal L_B(\theta(\beta))-\mathcal L_B(\theta_{\text{ft}})\approx\frac{(1-\beta)^2}{2}\tau^\top H_B\tau $$
+$$ \Delta\mathcal L_A(\beta)\approx\frac{\beta^2}{2}v^\top H_Av,\qquad \mathcal L_B(\theta(\beta))-\mathcal L_B(\theta_{\text{ft}})\approx\frac{(1-\beta)^2}{2}v^\top H_Bv $$
 
 $\beta$를 1에서 0.8로 줄이면 작업 A의 손실 증가는 $0.8^2=0.64$배로 36% 줄어든다. 작업 B는 Base에서 Fine-tuned Model까지 얻은 손실 감소분 중 $0.2^2=4\%$만 잃는다. 작업 B의 최적점에서는 1차항이 0이라서 그 근처의 작은 후퇴가 거의 비용이 없기 때문이다. 실제 Benchmark 점수는 손실의 2차 근사를 따르지 않으므로, $\beta$는 0.25, 0.5, 0.75, 1.0 정도의 후보로 일반 능력과 전문 성능을 측정해서 고른다.
 
-LoRA에서는 Task Vector가 [@sec-train-lora-math] 표기로 $\tau=\frac{\alpha}{r}BA$이므로, Scale $\frac{\alpha}{r}$에 $\beta$를 곱하는 것만으로 같은 보간이 된다. 학습을 다시 하지 않고 Adapter를 Base에 병합하거나 불러올 때 Scale만 바꿔서 여러 $\beta$를 비교할 수 있다.
+LoRA에서는 Task Vector가 [@sec-train-lora-math] 표기로 $v=\frac{\alpha}{r}BA$이므로, Scale $\frac{\alpha}{r}$에 $\beta$를 곱하는 것만으로 같은 보간이 된다. 학습을 다시 하지 않고 Adapter를 Base에 병합하거나 불러올 때 Scale만 바꿔서 여러 $\beta$를 비교할 수 있다.
 
 ## 9. TIES-Merging
 
@@ -1370,21 +1370,21 @@ TIES는 이러한 문제를 세 단계로 해결하려고 한다.
 
 수식으로 표현하면 Trim은,
 
-$$ \hat\tau_{i,j} = \tau_{i,j} \mathbf1[|\tau_{i,j}|\ge q_i] $$
+$$ \hat v_{i,j} = v_{i,j} \mathbf1[|v_{i,j}|\ge q_i] $$
 
 Elect Sign은,
 
-$$ s_j=\operatorname{sign} \left(\sum_i\hat\tau_{i,j}\right) $$
+$$ s_j=\operatorname{sign} \left(\sum_i\hat v_{i,j}\right) $$
 
 Disjoint Merge는,
 
-$$ M_j= \{i:\operatorname{sign}(\hat\tau_{i,j})=s_j, \hat\tau_{i,j}\ne0\} $$
+$$ M_j= \{i:\operatorname{sign}(\hat v_{i,j})=s_j, \hat v_{i,j}\ne0\} $$
 
-$$ \tau_{\text{merged},j} = \frac{1}{|M_j|} \sum_{i\in M_j}\hat\tau_{i,j} $$
+$$ v_{\text{merged},j} = \frac{1}{|M_j|} \sum_{i\in M_j}\hat v_{i,j} $$
 
 최종 모델은,
 
-$$ \theta_{\text{merged}} = \theta_0+\lambda\tau_{\text{merged}} $$
+$$ \theta_{\text{merged}} = \theta_0+\lambda v_{\text{merged}} $$
 
 이다.
 
@@ -1440,17 +1440,17 @@ Drop Probability를 $p$라고 하자.
 
 $$ m_i\sim\operatorname{Bernoulli}(1-p) $$
 
-$$ \boxed{ \hat\tau_i=\frac{m_i\tau_i}{1-p} } $$
+$$ \boxed{ \hat v_i=\frac{m_iv_i}{1-p} } $$
 
 기댓값을 계산하면,
 
-$$ \mathbb E[\hat\tau_i] = \frac{(1-p)\tau_i}{1-p} = \tau_i $$
+$$ \mathbb E[\hat v_i] = \frac{(1-p)v_i}{1-p} = v_i $$
 
 즉, 평균적으로 기존 Task Vector를 유지한다.
 
 하지만 분산은 증가한다.
 
-$$ \boxed{ \operatorname{Var}(\hat\tau_i) = \frac{p}{1-p}\tau_i^2 } $$
+$$ \boxed{ \operatorname{Var}(\hat v_i) = \frac{p}{1-p}v_i^2 } $$
 
 Drop Probability가 지나치게 높아지면 변화량의 분산이 커진다.
 
@@ -1586,9 +1586,9 @@ flowchart LR
 - **경로 1: Base → DAPT → Instruction Tuning.** DAPT는 Base Model에 하고, 그 뒤 SFT와 Preference Optimization을 다시 한다. 결과가 가장 확실하지만 Instruction·Preference 데이터와 Alignment 파이프라인이 필요하다.
 - **경로 2: Chat Vector.** Huang et al.(ACL 2024, [*Chat Vector: A Simple Approach to Equip LLMs with Instruction Following and Model Alignment in New Languages*](https://arxiv.org/abs/2310.04799))은 Instruct Model과 Base Model의 차이를 하나의 Task Vector로 보고 DAPT 모델에 더했다.
 
-$$ \tau_{\text{chat}}=\theta_{\text{chat}}-\theta_{\text{base}},\qquad \theta_{\text{new}}=\theta_{\text{CP}}+\tau_{\text{chat}} $$
+$$ v_{\text{chat}}=\theta_{\text{chat}}-\theta_{\text{base}},\qquad \theta_{\text{new}}=\theta_{\text{CP}}+v_{\text{chat}} $$
 
-추가 학습 없이 Parameter 덧셈만으로 새 언어에 지시 이행과 Safety 행동을 옮기는 방법이다. 논문은 LLaMA-2 13B를 번체 중국어로 Continual Pre-training한 모델을 중심으로 실험했고, 한국어 모델(llama-2-ko-7b)과 Mistral 기반 모델에도 적용했다. $\theta_{\text{new}}=\theta_{\text{base}}+\tau_{\text{CP}}+\tau_{\text{chat}}$이므로 [@sec-spec-task-vector]의 Task Arithmetic에서 두 Task Vector를 계수 1로 더한 경우이고, [@sec-spec-merging-why-works]의 조건(같은 Base Checkpoint, 같은 구조)과 간섭항 $\tau_{\text{CP}}^\top H\tau_{\text{chat}}$이 그대로 적용된다. DAPT 중에 Tokenizer를 확장했다면 새로 추가된 Embedding 행에는 더할 Chat Vector 성분이 없다.
+추가 학습 없이 Parameter 덧셈만으로 새 언어에 지시 이행과 Safety 행동을 옮기는 방법이다. 논문은 LLaMA-2 13B를 번체 중국어로 Continual Pre-training한 모델을 중심으로 실험했고, 한국어 모델(llama-2-ko-7b)과 Mistral 기반 모델에도 적용했다. $\theta_{\text{new}}=\theta_{\text{base}}+v_{\text{CP}}+v_{\text{chat}}$이므로 [@sec-spec-task-vector]의 Task Arithmetic에서 두 Task Vector를 계수 1로 더한 경우이고, [@sec-spec-merging-why-works]의 조건(같은 Base Checkpoint, 같은 구조)과 간섭항 $v_{\text{CP}}^\top Hv_{\text{chat}}$이 그대로 적용된다. DAPT 중에 Tokenizer를 확장했다면 새로 추가된 Embedding 행에는 더할 Chat Vector 성분이 없다.
 
 두 경로 모두 결과 모델을 [@sec-spec-benchmark]의 지시 이행과 안전성 항목으로 다시 평가해야 한다.
 
@@ -1770,11 +1770,11 @@ $$ F_{\text{total}} \approx (4+2\rho)P_mN_{\text{tok}} $$
 
 즉, Teacher 모델을 별도로 저장하지 않아도 Teacher Forward 연산 비용은 여전히 발생한다.
 
-## 13. Multi-Agent Reinforcement Learning
+## 14. Multi-Agent Reinforcement Learning
 
 여기부터는 Agent Framework 사용법을 넘어 Multi-Agent 자체를 어떻게 학습시킬 것인가에 대한 연구 영역이다.
 
-### 13.1 Markov Game
+### 14.1 Markov Game
 
 Single-Agent MDP를 여러 Agent로 확장하면 Markov Game 또는 Stochastic Game을 정의할 수 있다.
 
@@ -1813,7 +1813,7 @@ $$ \mathcal M_{\text{Dec}}= (\mathcal S, \{\mathcal A_i\}_{i=1}^N, P, R, \{\Omeg
 
 각 Agent는 자신의 관측 $o_i$(또는 관측 기록 $h_i$)만으로 행동한다. 11.3과 11.4에서 Policy를 $\pi_i(a_i|o_i)$로 쓰는 이유가 이것이다. LLM Multi-Agent에서도 각 Agent는 자기 Context에 들어온 메시지만 볼 수 있으므로 같은 구조다.
 
-### 13.2 Joint Action Space Explosion
+### 14.2 Joint Action Space Explosion
 
 Agent마다 가능한 행동이 $K$개라면 Joint Action의 개수는,
 
@@ -1834,7 +1834,7 @@ simCards([
 
 LLM Agent의 행동은 자연어 생성과 Tool Argument까지 포함할 수 있으므로 실제 Action Space는 훨씬 복잡하다.
 
-### 13.3 Centralized Training, Decentralized Execution {#sec-spec-centralized-training-decentralized-execution}
+### 14.3 Centralized Training, Decentralized Execution {#sec-spec-centralized-training-decentralized-execution}
 
 #### Independent Learner와 Non-stationarity
 
@@ -1873,7 +1873,7 @@ flowchart TB
 
 이 구조를 사용하는 대표적인 알고리즘에는 MADDPG와 MAPPO가 있다.
 
-### 13.4 Multi-Agent Policy Gradient
+### 14.4 Multi-Agent Policy Gradient
 
 각 Agent의 Policy가 독립적으로 Factorization된다고 가정하자.
 
@@ -1895,7 +1895,7 @@ $$ \log\pi_\theta(a_i|h_i) = \sum_{k=1}^{L_i} \log p_\theta(a_{i,k}|h_i,a_{i,<k}
 
 따라서 Tool Calling, Task Routing, Message Generation 등을 Policy Optimization의 대상으로 생각할 수 있다.
 
-### 13.5 Credit Assignment Problem {#sec-spec-credit-assignment-problem}
+### 14.5 Credit Assignment Problem {#sec-spec-credit-assignment-problem}
 
 여러 Agent가 협력해서 작업에 성공했다고 하자.
 
@@ -1913,7 +1913,7 @@ $$ A_i(s,\mathbf a) = Q(s,\mathbf a) - \sum_{a_i'} \pi_i(a_i'|o_i) Q(s,(\mathbf 
 
 이것은 Multi-Agent 시스템을 학습시키는 데 있어 핵심적인 문제다.
 
-### 13.6 PyTorch Multi-Agent REINFORCE 실습
+### 14.6 PyTorch Multi-Agent REINFORCE 실습
 
 두 Agent가 같은 행동을 선택하면 Reward를 받는 Coordination Game을 구현해 보자.
 
@@ -1986,7 +1986,7 @@ for i, agent in enumerate(agents):
 
 실제 LLM Multi-Agent 학습에서는 Reward Model, Trajectory Collection, PPO 계열 알고리즘, 분산 Rollout, Credit Assignment 등이 추가된다.
 
-### 13.7 주요 MARL 알고리즘 비교
+### 14.7 주요 MARL 알고리즘 비교
 
 | 알고리즘                   | 핵심 특징                            |
 | ---------------------- | -------------------------------- |
@@ -2010,9 +2010,9 @@ $$ \frac{\partial Q_{\text{tot}}}{\partial Q_i} \ge0 $$
 
 다만 모든 LLM Multi-Agent 시스템에 MARL이 필요한 것은 아니다. 대부분의 초기 서비스는 Prompt, Router, Workflow, 검증기만으로 시작하는 것이 합리적이다.
 
-## 14. Distillation 성능 평가
+## 15. Distillation 성능 평가
 
-### 14.1 Teacher와 Student의 성능을 어떻게 비교하는가?
+### 15.1 Teacher와 Student의 성능을 어떻게 비교하는가?
 
 Distillation의 목적은 Teacher를 그대로 복제하는 것만은 아니다.
 
@@ -2033,7 +2033,7 @@ Distillation의 목적은 Teacher를 그대로 복제하는 것만은 아니다.
 
 Benchmark의 오염 여부, 평가 Prompt, Sampling 설정, 최대 출력 길이, 평가 데이터 버전 등을 통제해야 한다.
 
-### 14.2 Knowledge Retention
+### 15.2 Knowledge Retention
 
 Teacher 대비 성능 유지율을 단순하게 정의하면:
 
@@ -2068,7 +2068,7 @@ Teacher 점수가 80점이고 Student가 70점이라면 단순 유지율은 87.5
 
 단순 비율만 보고 모델의 지식이 얼마나 보존되었는지 단정하면 안 된다.
 
-### 14.3 Pareto Frontier
+### 15.3 Pareto Frontier
 
 실무에서는 가장 정확한 모델이 아니라 주어진 비용에서 가장 좋은 모델을 선택하는 경우가 많다.
 
@@ -2119,7 +2119,7 @@ Teacher보다 정확도가 조금 낮더라도 Latency와 비용이 크게 줄�
 
 반대로 Teacher와 거의 동일한 정확도를 달성했지만 실제 GPU에서 속도 차이가 없다면 시스템 관점에서는 기대한 목적을 달성하지 못한 것이다.
 
-### 14.4 Distillation 비용의 손익분기점
+### 15.4 Distillation 비용의 손익분기점
 
 Distillation을 위해 추가로 지불한 비용을 $C_{\text{KD}}$, Teacher와 Student의 요청당 비용 차이를 $\Delta C$라고 하자.
 
@@ -2154,13 +2154,13 @@ viewof be_daily = Inputs.number([0, Infinity], {value: 1, step: 0.1, label: "일
 
 Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가치가 커질 수 있다.
 
-## 15. 일반 능력 보존 평가
+## 16. 일반 능력 보존 평가
 
 모델 전문화에서 가장 위험한 실수는 전문 분야 Benchmark 하나만 확인하는 것이다.
 
 예를 들어 코딩 점수가 50점에서 80점으로 올라갔다고 해도 수학, 언어, 추론, 지시 이행 능력이 모두 크게 떨어졌다면 좋은 범용 전문화 모델이라고 보기 어렵다.
 
-### 15.1 평가 Benchmark 구성 {#sec-spec-benchmark}
+### 16.1 평가 Benchmark 구성 {#sec-spec-benchmark}
 
 | 능력     | 대표 Benchmark               |
 | ------ | -------------------------- |
@@ -2178,7 +2178,7 @@ Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가�
 
 특정 Benchmark가 학습 데이터에 포함되었는지 확인하는 Contamination 검사도 필요하다.
 
-### 15.2 General Ability Retention
+### 16.2 General Ability Retention
 
 기존 점수를 $s_i^0$, 전문화 이후 점수를 $s_i^\theta$라고 하면,
 
@@ -2235,7 +2235,7 @@ $$ R_{\text{general}} = \sum_iw_iR_i $$
 
 단, 비율 기반 지표는 기존 점수가 0에 가깝거나 Benchmark의 Chance Level이 높을 때 왜곡될 수 있다. 실제로는 절대 점수 변화, 정규화된 점수 변화, 최악의 작업 성능을 함께 기록하는 것이 좋다.
 
-### 15.3 Backward Transfer (BWT) {#sec-spec-backward-transfer-bwt}
+### 16.3 Backward Transfer (BWT) {#sec-spec-backward-transfer-bwt}
 
 작업을 순차적으로 학습할 때 평가 결과를 Matrix로 기록한다.
 
@@ -2276,7 +2276,7 @@ $$ \boxed{ BWT= \frac1{T-1} \sum_{j=1}^{T-1}(R_{T,j}-R_{j,j}) } $$
 - BWT가 0: 기존 성능 유지
 - BWT가 양수: 새로운 학습이 이전 작업에도 도움
 
-### 15.4 Average Forgetting
+### 16.4 Average Forgetting
 
 기존 작업에서 달성했던 최고 성능과 최종 성능의 차이를 측정한다.
 
@@ -2286,7 +2286,7 @@ $$ F_{\text{avg}} = \frac1{T-1}\sum_{j=1}^{T-1}F_j $$
 
 BWT는 처음 해당 작업을 학습했을 때와 비교하고, Forgetting은 학습 과정에서 달성했던 최고 성능과 비교한다는 차이가 있다.
 
-### 15.5 Perplexity Drift
+### 16.5 Perplexity Drift
 
 범용 Corpus에서 모델의 Language Modeling 능력이 얼마나 변화했는지 측정할 수 있다.
 
@@ -2298,7 +2298,7 @@ Cross Entropy가 0.1만 증가해도 Perplexity는 약 10.5% 증가한다.
 
 다만 Perplexity가 유지되었다고 해서 추론이나 지시 이행 능력까지 보존되었다고 단정할 수는 없다.
 
-## 16. Pareto Frontier를 이용한 모델 선택 {#sec-spec-pareto-frontier}
+## 17. Pareto Frontier를 이용한 모델 선택 {#sec-spec-pareto-frontier}
 
 전문 능력과 일반 능력이라는 두 목표가 있으므로 단일 Loss의 최소값만으로 모델을 선택하면 안 된다.
 
@@ -2397,7 +2397,7 @@ $$ S_i(\theta)\ge S_i(\theta_0)-\epsilon_i $$
 
 예를 들어 일반 능력 평균 보존율이 95%를 넘더라도 한국어 성능이 20%p 떨어졌다면 배포를 거부하도록 만드는 것이다.
 
-### 16.1 모델 선택 시뮬레이터
+### 17.1 모델 선택 시뮬레이터
 
 ```{ojs}
 viewof ms_min = Inputs.range([70, 100], {value: 95, step: 1, label: "최소 일반 능력 보존율 (%)"})
@@ -2449,13 +2449,13 @@ $$ g'=g-\frac{g^\top g_r}{\Vert g_r\Vert^2}g_r $$
 
 **④ Task Arithmetic과 DARE**
 
-$$ \theta_0+\sum_i\lambda_i\tau_i,\quad \hat\tau=m\tau/(1-p) $$
+$$ \theta_0+\sum_i\lambda_iv_i,\quad \hat v=mv/(1-p) $$
 
-학습된 변화량 $\tau_i$를 Base 모델에 더해 능력을 조합하고, DARE는 변화량을 확률 $p$로 버린 뒤 $1/(1-p)$배로 Rescale한다.
+학습된 변화량 $v_i$를 Base 모델에 더해 능력을 조합하고, DARE는 변화량을 확률 $p$로 버린 뒤 $1/(1-p)$배로 Rescale한다.
 
 **⑤ Chat Vector와 Multi-task Sampling**
 
-$$ \theta_{\text{new}}=\theta_{\text{CP}}+\tau_{\text{chat}},\quad p_i=\frac{n_i^\alpha}{\sum_jn_j^\alpha} $$
+$$ \theta_{\text{new}}=\theta_{\text{CP}}+v_{\text{chat}},\quad p_i=\frac{n_i^\alpha}{\sum_jn_j^\alpha} $$
 
 Instruct 모델과 Base 모델의 차이를 DAPT 모델에 더해 지시 이행 능력을 옮기고, Multi-task 학습에서는 $\alpha$로 작업별 Sampling 비율을 조절한다.
 

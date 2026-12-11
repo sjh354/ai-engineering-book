@@ -18,7 +18,7 @@ y = torch.matmul(x, w)
 
 이 코드 한 줄 뒤에는 Kernel Dispatch, 메모리 접근, Warp Scheduling, Tiling, Tensor Core 명령어, Register Allocation 등 수많은 시스템 기술이 숨어 있다.
 
-이 장은 Python 코드가 PTX와 SASS로 변환되는 과정, Occupancy와 Wave Quantization으로 보는 Kernel 실행 원리, Memory Coalescing·Shared Memory·Tiling·Double Buffering 같은 CUDA 최적화 기법, Tensor Core와 Hopper·Blackwell의 비동기 명령어, Triton으로 Kernel을 직접 작성하고 Auto-tuning하는 방법, Kernel Fusion과 PyTorch Compiler를 다룬다.
+이 장은 Python 코드가 PTX와 SASS로 변환되는 과정, Occupancy와 Wave Quantization으로 보는 Kernel 실행 원리, Memory Coalescing·Shared Memory·Tiling·Double Buffering 같은 CUDA 최적화 기법, Tensor Core와 Hopper·Blackwell의 비동기 명령어, Triton으로 Kernel을 직접 작성하고 Auto-tuning하는 방법, Kernel Fusion과 PyTorch Compiler, 그리고 CUTLASS·CuTe, ThunderKittens, TileLang 같은 Kernel DSL을 추상화 수준과 선택 기준으로 비교한다.
 
 이 장은 다음 장의 개념을 쓴다.
 
@@ -32,6 +32,7 @@ y = torch.matmul(x, w)
 - Tensor Core의 MMA 명령어는 어떤 크기의 행렬 연산을 하고, Hopper 이후에는 무엇이 달라졌는가?
 - Triton은 CUDA와 프로그래밍 모델이 어떻게 다르고, Auto-tuning은 무엇을 선택하는가?
 - Kernel Fusion은 왜 빨라지고, CUDA Graph와는 무엇이 다른가?
+- CUTLASS·CuTe, ThunderKittens, TileLang, Triton은 각각 어떤 단위(Thread, Warp, Tile)를 개발자에게 노출하며, 무엇을 기준으로 골라야 하는가?
 
 ## 1. GPU 소프트웨어 스택
 
@@ -2787,9 +2788,130 @@ $$ \text{Fusion 증가} \rightarrow \text{Register Pressure 증가} \rightarrow 
 
 따라서 Fusion 역시 측정과 Profiling을 통해 효과를 검증해야 한다.
 
-## 17. PyTorch Compiler와 실제 AI 서빙 엔진
+## 17. Kernel DSL 생태계 {#sec-kernel-dsl-ecosystem}
 
-### 17.1 `torch.compile()`은 무엇을 할까?
+Triton은 Kernel 작성 단위를 Thread에서 Block이 처리하는 Tile로 올렸다. 그러나 Kernel을 쓰는 방법이 CUDA C++과 Triton 둘뿐인 것은 아니다. Hopper 이후에는 TMA, WGMMA, Warp Specialization 같은 명령어를 직접 다뤄야 최고 성능이 나오는데([@sec-kernel-hopper-tensor-core]), 이 제어를 어느 수준까지 개발자에게 열어 두느냐에 따라 여러 DSL이 갈라졌다. 이 절은 CUTLASS·CuTe, ThunderKittens, TileLang을 추상화 수준, 같은 GEMM의 표현, 고르는 기준으로 비교한다.
+
+기준 시점은 2026년 12월이며, 각 프로젝트의 상태는 해당 공식 저장소와 문서에서 확인한 내용이다.
+
+### 17.1 DSL이 추상화하는 수준
+
+Kernel 작성 언어는 개발자가 직접 지정하는 단위로 구분할 수 있다.
+
+| 도구 | 개발자가 다루는 기본 단위 | 컴파일러나 라이브러리가 맡는 것 |
+|---|---|---|
+| CUDA C++ | Thread | 없음. Warp 배치, 메모리 이동, 명령어 선택을 모두 직접 작성 |
+| CUTLASS·CuTe | Thread와 Data의 Layout. MMA Atom 하나가 Thread, Warp, Warpgroup 중 한 수준을 표현 | Layout 대수로 Tile 분할과 Thread 배정을 계산 |
+| ThunderKittens | Warp가 다루는 Tile(16x16 이상). Warpgroup 연산은 `warpgroup::` Scope | Tile 내부의 Register 배치와 Shared Memory Layout |
+| TileLang | Thread Block이 다루는 Tile(`T.gemm`, `T.copy`) | Tile 연산을 대상 Backend 명령어로 Lowering |
+| Triton | Program 하나가 처리하는 Tile ([@sec-kernel-cuda-triton]) | Thread 배치, Layout, Shared Memory 변환 |
+
+위에서 아래로 갈수록 개발자가 쓰는 코드는 짧아지고 제어할 수 있는 범위는 줄어든다. 다만 이 순서는 대략적인 경향이며, 같은 도구 안에서도 하위 수준 기능이 열려 있다. 예를 들어 Triton은 [@sec-kernel-hopper-tensor-core]에서 본 것처럼 저수준 언어인 Gluon을 따로 두고 있다.
+
+#### CUTLASS와 CuTe
+
+CUTLASS는 GEMM을 구현하기 위한 CUDA C++ Template 추상화 모음이다. CUTLASS 3.0에서 도입된 CuTe는 계층적인 다차원 Layout을 정의하고 다루는 C++ Template 라이브러리이며, 현재 CUTLASS의 핵심 구성 요소다.
+
+CuTe의 `Layout`은 `Shape:Stride` 쌍으로 논리 좌표를 메모리 Index로 대응시킨다. Thread와 값의 소유 관계도 같은 `Layout`으로 쓴다. MMA Atom은 하드웨어 MMA 명령어 하나와 그 Thread·값 Layout을 묶은 단위이며, 단일 Thread, Warp(Ampere), Warpgroup(Hopper) 수준의 Atom이 있다. TiledMMA는 여러 Atom을 Thread와 값 방향으로 배열해 더 큰 Tile을 만든다.
+
+CUTLASS 4부터는 같은 개념을 Python으로 쓰는 CuTe DSL이 추가되었다. `@cute.jit`은 Host 쪽 함수를, `@cute.kernel`은 GPU Kernel을 정의하며, JIT 컴파일과 DLPack을 통한 Framework 연동을 목표로 한다.
+
+#### ThunderKittens
+
+ThunderKittens는 Stanford의 Hazy Research가 만든, CUDA C++에 내장된 Header-only Tile Primitive 라이브러리다. 기본 데이터 단위는 16x16 이상의 Tile이다. Register Tile(`rt_bf<32,16>` 등)과 Shared Tile(`st_bf<64,64>` 등)이 있고, 연산은 기본적으로 Warp 단위로 실행되며 Hopper의 WGMMA는 `warpgroup::` 범위에서 4개 Warp가 함께 실행한다. 논문의 저자들은 Tile 단위 추상화(Warp), 비동기 연산을 Warp 사이에서 겹치는 Template(Thread Block), Block 시작·종료 비용을 숨기는 지원(Grid)의 세 수준을 제공한다고 설명한다.
+
+#### TileLang
+
+TileLang은 TVM 위에 구축된 Python 문법의 DSL이다. Tile 단위의 `T.copy`와 `T.gemm`, 소프트웨어 Pipelining을 표현하는 `T.Pipelined`를 제공하며, 같은 Tile 프로그램을 여러 Backend로 컴파일하는 것을 목표로 한다.
+
+### 17.2 같은 GEMM을 쓰는 방법
+
+Triton의 GEMM Kernel은 [@sec-kernel-triton-matmul-implementation]에서 구현했다. 같은 Tile 크기(BLOCK_M=BLOCK_N=128, BLOCK_K=32)로 TileLang에서 FP16 입력, FP32 누적 GEMM을 쓰면 아래와 같다. 이 코드는 TileLang 저장소 README의 Quick Start 예제(GEMM에 ReLU Epilogue를 합친 것)에서 Epilogue를 뺀 것이다.
+
+```python
+@tilelang.jit
+def matmul(A, B, block_M: int = 128, block_N: int = 128, block_K: int = 32):
+    M, N, K = T.const("M, N, K")
+    A: T.Tensor((M, K), T.float16)
+    B: T.Tensor((K, N), T.float16)
+    C = T.empty((M, N), T.float16)
+
+    with T.Kernel(T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=128) as (bx, by):
+        A_shared = T.alloc_shared((block_M, block_K), T.float16)
+        B_shared = T.alloc_shared((block_K, block_N), T.float16)
+        C_local = T.alloc_fragment((block_M, block_N), T.float32)
+
+        T.clear(C_local)
+        for k in T.Pipelined(T.ceildiv(K, block_K), num_stages=3):
+            T.copy(A[by * block_M, k * block_K], A_shared)
+            T.copy(B[k * block_K, bx * block_N], B_shared)
+            T.gemm(A_shared, B_shared, C_local)
+
+        T.copy(C_local, C[by * block_M, bx * block_N])
+
+    return C
+```
+
+Triton 구현과 비교하면 두 가지가 다르다. Triton은 `tl.load`로 Tile을 Register로 바로 읽고 Shared Memory 배치를 컴파일러에 맡기지만, TileLang은 `T.alloc_shared`로 Shared Memory 버퍼를 선언하고 `T.copy`로 채우는 위치를 코드에 드러낸다. 또 Triton은 `num_stages`를 Auto-tuning 설정으로 넘기는 반면, TileLang은 Loop에 `T.Pipelined(..., num_stages=3)`을 적어 Pipeline 단계 수를 Kernel 본문에서 정한다.
+
+이 설정에서 Tile 하나가 쓰는 자원은 직접 계산할 수 있다.
+
+- Shared Memory: 한 단계에 A Tile $128\times32$와 B Tile $32\times128$가 FP16(2 Byte)으로 필요하므로 $(128\cdot32+32\cdot128)\cdot2=16{,}384$ Byte(16 KiB)다. 3단계 Pipeline이면 48 KiB다.
+- 누적기: `C_local`은 $128\times128$ FP32이므로 $128\cdot128\cdot4=65{,}536$ Byte(64 KiB)다. Thread 128개에 나누면 Thread당 FP32 128개이며, 이는 Thread당 Register 128개에 해당한다. [@sec-kernel-block-tile]에서 본 Tile 크기와 Register 사용량의 Trade-off가 DSL을 써도 그대로 적용된다.
+
+CuTe DSL은 Layout을 코드에 명시하는 방식이 가장 두드러진다. 아래는 NVIDIA가 CUTLASS 저장소에 둔 Elementwise Add 예제(`elementwise_add.py`)의 Host 쪽 핵심 부분을 줄인 것이다. GEMM이 아니라 Elementwise 예제를 쓴 것은 공식 예제 가운데 Layout 지정 방식을 가장 짧게 보여 주기 때문이다.
+
+```python
+@cute.jit
+def elementwise_add(mA, mB, mC, copy_bits: cutlass.Constexpr = 128):
+    vector_size = copy_bits // mA.element_type.width
+
+    thr_layout = cute.make_ordered_layout((4, 32), order=(1, 0))
+    val_layout = cute.make_ordered_layout((4, vector_size), order=(1, 0))
+    tiler_mn, tv_layout = cute.make_layout_tv(thr_layout, val_layout)
+
+    gA = cute.zipped_divide(mA, tiler_mn)
+    gB = cute.zipped_divide(mB, tiler_mn)
+    gC = cute.zipped_divide(mC, tiler_mn)
+
+    elementwise_add_kernel(gA, gB, gC, ...).launch(
+        grid=[cute.size(gC, mode=[1]), 1, 1],
+        block=[cute.size(tv_layout, mode=[0]), 1, 1],
+    )
+```
+
+FP32에서 `vector_size`는 $128/32=4$다. Thread Layout은 $4\times32=128$개 Thread이고, Thread 하나가 $4\times4=16$개 값을 맡으므로 Block 하나가 처리하는 Tile은 $16\times128=2{,}048$개 원소다. Triton 예제의 `BLOCK_SIZE=1024`, `num_warps=4`에서는 Thread 128개가 Tile을 나눠 갖는 배치를 컴파일러가 정했지만, CuTe DSL에서는 Thread와 값의 배치(`thr_layout`, `val_layout`)를 개발자가 지정한다. `copy_bits=128`은 Ampere가 명령어 하나로 옮길 수 있는 최대 128 bit에 맞춘 값이므로, FP32에서는 명령어 하나가 4개 원소를 옮긴다.
+
+ThunderKittens에서 GEMM의 핵심 연산은 Warpgroup 단위 한 줄로 표현된다. 저장소 README의 H100 GEMM 예제는 Consumer Warpgroup이 `warpgroup::mma_AB(accum, a, b)`로 Shared Tile 두 개를 곱해 Register 누적기에 더하고 `warpgroup::mma_async_wait()`로 완료를 기다리며, Producer Warpgroup은 TMA(`tma::load_async`)로 Tile을 가져온다. 이 구조는 [@sec-kernel-hopper-tensor-core]의 Warp Specialization을 라이브러리 형태로 정리한 것이다. 저자들은 이 예제가 100줄 미만이고 H100에서 약 855 TFLOPS(이론 최대의 86%)를 낸다고 보고했다. 어떤 Precision과 행렬 크기에서 측정한 값인지는 확인하지 못했으므로, 이 수치는 같은 조건에서 직접 측정하기 전에는 다른 구현과 비교하는 근거로 쓰지 않는다.
+
+### 17.3 지원 하드웨어와 현재 상태
+
+아래 표는 2026년 12월 기준으로 각 프로젝트의 공식 저장소와 문서에 적힌 내용이다. 버전과 지원 범위는 빠르게 바뀌므로 도입하기 전에 저장소를 다시 확인한다.
+
+| 항목 | CUTLASS·CuTe (C++) | CuTe DSL (Python) | ThunderKittens | TileLang |
+|---|---|---|---|---|
+| 언어 | CUDA C++ Template (C++17 이상) | Python | CUDA C++ (C++20), Header-only | Python (TVM 기반) |
+| 주 지원 하드웨어 | NVIDIA Volta~Blackwell | NVIDIA Ampere, Hopper, Blackwell의 Tensor Core | NVIDIA Hopper, Blackwell 중심 | NVIDIA CUDA(SM70~SM120)가 주 Backend. AMD ROCm, Huawei Ascend, Apple Metal 지원 |
+| 상태 | CUTLASS 4.9.0 (저장소 표기 2026년 12월) | 저장소가 공개 Beta로 표기 | 2.0(2026년 1월)에 Blackwell 추가. Ampere는 적극 지원하지 않음 | v0.1.13 (2026년 8월 3일) |
+| 라이선스 | BSD-3-Clause | BSD-3-Clause | MIT | MIT |
+
+CuTe DSL은 저장소 README가 "2026년 여름 말까지 Beta를 졸업한다"고 적었으나, 2026년 12월 기준으로 README의 표기는 여전히 공개 Beta다. 일정이 바뀔 수 있으므로 API 안정성이 필요한 코드에서는 사용하는 CUTLASS 버전을 고정한다. TileLang의 NVIDIA CuTe DSL Backend는 실험 단계로 표기되어 있다.
+
+### 17.4 고르는 기준
+
+특정 도구의 순위보다 아래 기준으로 판단하는 편이 오래 쓸 수 있다.
+
+- 목표 성능과 제어 수준: Triton과 TileLang으로 충분한 성능이 나오면 그 이상의 제어는 비용이다. Profiler에서 TMA, Warp Specialization, Cluster 설정이 병목으로 보일 때 CuTe나 ThunderKittens로 내려간다.
+- 하드웨어 이식성: NVIDIA 한 종류만 쓴다면 CuTe나 ThunderKittens를 고려할 수 있다. 여러 Accelerator를 지원해야 한다면 Backend 목록이 넓은 TileLang이나 Triton이 후보다.
+- 기존 자산: cuBLAS나 CUTLASS 기반 GEMM, 그 위의 PyTorch 연산과 맞춰야 하면 CUTLASS 계열이 연결이 쉽다. Python 기반 Framework와 빠르게 반복하려면 JIT를 지원하는 DSL이 유리하다.
+- 성숙도와 유지 비용: 버전이 0.x이거나 Beta인 도구는 API가 바뀔 수 있다. Kernel이 핵심 서비스 경로에 들어가면 버전을 고정하고 정확성 Test를 함께 둔다.
+- 팀의 숙련도: CuTe의 Layout 대수는 익히는 데 시간이 든다. 팀이 새로 배우는 비용까지 포함해 판단한다.
+
+어느 도구를 쓰든 [@sec-kernel-auto-tuning]에서 본 것처럼 Tile 크기와 Pipeline 단계 수는 하드웨어마다 최적값이 달라지므로, 측정으로 확인하는 절차는 그대로 필요하다.
+
+## 18. PyTorch Compiler와 실제 AI 서빙 엔진
+
+### 18.1 `torch.compile()`은 무엇을 할까?
 
 PyTorch에서는 다음과 같이 모델을 컴파일할 수 있다.
 
@@ -2815,7 +2937,7 @@ TorchInductor는 여러 연산을 Fusion하거나 Triton Kernel을 생성할 수
 
 모든 연산을 Triton으로 바꾸는 것은 아니다.
 
-### 17.2 직접 비교하기
+### 18.2 직접 비교하기
 
 ```python
 import torch
@@ -2861,7 +2983,7 @@ TORCH_LOGS="output_code" python compile_test.py
 
 이를 통해 PyTorch 연산이 실제로 어떤 Triton Kernel로 변환되는지 확인할 수 있다.
 
-### 17.3 vLLM, SGLang, TensorRT-LLM과의 관계
+### 18.3 vLLM, SGLang, TensorRT-LLM과의 관계
 
 실제 LLM 서빙 엔진은 다양한 수준의 최적화를 함께 수행한다.
 
@@ -2879,7 +3001,7 @@ Triton Kernel을 잘 작성하는 능력만으로 완전한 서빙 엔진을 만
 
 하지만 서빙 엔진이 어떤 Kernel을 선택하고 왜 특정 Workload에서 느려지는지 이해하려면 이 장의 내용이 필수적인 기반이 된다.
 
-### 17.4 CUDA Graph는 Kernel Fusion과 어떻게 다를까? {#sec-kernel-cuda-graph-kernel-fusion}
+### 18.4 CUDA Graph는 Kernel Fusion과 어떻게 다를까? {#sec-kernel-cuda-graph-kernel-fusion}
 
 둘 다 Kernel Launch Overhead를 줄이는 데 도움이 되지만 원리가 다르다.
 
@@ -2944,29 +3066,29 @@ $$ I_{\text{tile}}= \frac{2B_MB_N}{b(B_M+B_N)} $$
 
 Tile 내부의 입력 데이터 재사용률을 나타낸다.
 
-**④ Matrix Multiply-Accumulate**
+**④ Matrix Multiply-Accumulate와 Pipeline Execution Time**
 
-$$ F_{\text{MMA}}=2MNK $$
+$$ F_{\text{MMA}}=2MNK,\quad t=L+C+(N-1)\max(L,C) $$
 
-Tensor Core의 논리적인 행렬 연산량.
+앞의 식은 Tensor Core의 논리적인 행렬 연산량이다. 뒤의 식은 메모리 이동과 연산을 이상적으로 겹쳤을 때의 실행 시간이며, $N$은 Tile 수, $L$은 Load Time, $C$는 Compute Time이다.
 
-**⑤ Pipeline Execution Time**
-
-$$ t=L+C+(N-1)\max(L,C) $$
-
-메모리 이동과 연산을 이상적으로 겹쳤을 때의 실행 시간. $N$은 Tile 수, $L$은 Load Time, $C$는 Compute Time이다.
-
-**⑥ Auto-tuning**
+**⑤ Auto-tuning**
 
 $$ c^*=\arg\min_{c\in\mathcal C}t(c) $$
 
 실제 측정을 기반으로 적절한 Kernel Configuration을 선택한다.
 
-**⑦ Kernel Fusion**
+**⑥ Kernel Fusion**
 
 $$ t_{\text{unfused}} \approx3\tau+\frac{24N}{BW},\ t_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
 
 Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인다. $N$은 원소 수, $\tau$는 Kernel Launch 오버헤드다.
+
+**⑦ DSL의 Tile 자원 계산**
+
+$$ M_{\text{smem}}=S\,(B_MB_K+B_KB_N)\,b,\quad R_{\text{thread}}=\frac{B_MB_N}{T} $$
+
+Kernel DSL을 써도 Tile 하나가 쓰는 Shared Memory $M_{\text{smem}}$과 Thread당 누적기 수 $R_{\text{thread}}$는 직접 계산해야 한다. $S$는 Pipeline 단계 수, $b$는 입력 원소의 Byte 수, $T$는 Thread 수다. DSL은 Thread, Warp, Tile 중 어느 단위를 개발자가 지정하는지만 다르다.
 
 ## 이해도 확인
 
@@ -2998,21 +3120,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**3. 32 Bank Shared Memory에서 FP32 Stride 16의 Conflict Degree는?**
-
-- 1-way
-- 2-way
-- 16-way
-- 32-way
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 16-way
-
-해설([@sec-kernel-bank-conflict]): $D=\gcd(s,32)$이므로 $\gcd(16,32)=16$이다. 32개 Thread가 Bank 0과 Bank 16 두 개에만 몰린다.
-
-:::
-
-**4. Shared Memory 배열에 Padding을 추가하는 주요 목적은?**
+**3. Shared Memory 배열에 Padding을 추가하는 주요 목적은?**
 
 - GPU의 VRAM 용량 증가
 - Bank Mapping 변경
@@ -3026,7 +3134,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**5. Tile Size를 무한히 증가시키면 안 되는 이유는?**
+**4. Tile Size를 무한히 증가시키면 안 되는 이유는?**
 
 - Arithmetic Intensity가 반드시 감소해서
 - GPU가 행렬 곱셈을 지원하지 않아서
@@ -3040,7 +3148,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**6. MMA Shape가 m16n8k16이라면 논리적인 FLOPs는?**
+**5. MMA Shape가 m16n8k16이라면 논리적인 FLOPs는?**
 
 - 128
 - 2048
@@ -3054,7 +3162,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**7. Tile 10개, Load 4ms, Compute 6ms일 때 이상적인 Pipeline 실행 시간은?**
+**6. Tile 10개, Load 4ms, Compute 6ms일 때 이상적인 Pipeline 실행 시간은?**
 
 - 60ms
 - 64ms
@@ -3068,7 +3176,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**8. Triton에서 BLOCK_SIZE=1024, num_warps=4라면 일반적인 NVIDIA 실행 모델에서 Thread 수는?**
+**7. Triton에서 BLOCK_SIZE=1024, num_warps=4라면 일반적인 NVIDIA 실행 모델에서 Thread 수는?**
 
 - 1024
 - 32
@@ -3082,7 +3190,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**9. Kernel Fusion과 CUDA Graph의 차이는?**
+**8. Kernel Fusion과 CUDA Graph의 차이는?**
 
 - 완전히 동일하다.
 - CUDA Graph가 항상 중간 Tensor 저장을 제거한다.
@@ -3096,7 +3204,7 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 
 :::
 
-**10. Auto-tuning의 핵심 목적은?**
+**9. Auto-tuning의 핵심 목적은?**
 
 - 모델 파라미터를 학습한다.
 - 실제 실행 성능을 측정해 적절한 Kernel 설정을 선택한다.
@@ -3107,6 +3215,20 @@ Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인�
 정답: 실제 실행 성능을 측정해 적절한 Kernel 설정을 선택한다.
 
 해설([@sec-kernel-auto-tuning-problem]·[@sec-kernel-auto-tuning-practice]): 여러 설정을 컴파일하고 실행 시간을 측정해 가장 빠른 것을 고르는 방식이며, 정확성 검증은 별도로 해야 한다.
+
+:::
+
+**10. TileLang에서 $B_M=B_N=128$, $B_K=32$, FP16 입력, `num_stages=3`으로 GEMM을 쓸 때 입력 Tile에 필요한 Shared Memory는?**
+
+- 16 KiB
+- 32 KiB
+- 48 KiB
+- 96 KiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 48 KiB
+
+해설([@sec-kernel-dsl-ecosystem]): 한 단계에 A Tile $128\times32$와 B Tile $32\times128$가 FP16(2 Byte)으로 필요하므로 $(4{,}096+4{,}096)\cdot2=16{,}384$ Byte(16 KiB)다. 3단계 Pipeline이면 $3\times16=48$ KiB다.
 
 :::
 
@@ -3206,6 +3328,13 @@ gpu-roofline-lab/
 
 이 장의 코드는 NVIDIA GPU에서 직접 실행하여 검증한 결과물이 아니라 학습용 구현이다. 실제 실행 시 CUDA Toolkit, PyTorch, Triton 버전에 따라 수정이 필요할 수 있고, 시뮬레이터의 수치는 하드웨어 동작을 이해하기 위해 단순화했다.
 
+### 과제 2. 같은 GEMM을 두 DSL로 구현해 비교
+
+- 목표: 같은 Tile 크기의 GEMM을 Triton과 TileLang(또는 CuTe DSL)으로 구현하고, 코드 길이, 지정하는 단위, 성능을 비교해 고르는 기준을 정리한다.
+- 준비물: NVIDIA GPU, Triton, TileLang 또는 `nvidia-cutlass-dsl`, PyTorch
+- 단계: [@sec-kernel-triton-matmul-implementation]의 Triton GEMM과 [@sec-kernel-dsl-ecosystem]의 TileLang GEMM을 $B_M=B_N=128$, $B_K=32$로 맞춰 실행하고, 두 Kernel을 `torch.matmul` 결과와 비교한다. Tile 크기와 `num_stages`를 바꿔 가며 TFLOPS를 측정한다.
+- 확인할 결과: 도구별 TFLOPS 표, 본문에서 계산한 Shared Memory 48 KiB와 Profiler가 보고하는 사용량의 비교, 두 도구에서 직접 지정한 항목과 컴파일러에 맡긴 항목의 차이
+
 ## 참고 자료
 
 이 중 CUDA Matmul 단계별 최적화 글과 Triton 공식 Tutorial은 직접 따라 구현해 보면 이 장의 이론이 실제 코드에서 어떻게 연결되는지 확인할 수 있다.
@@ -3218,6 +3347,12 @@ gpu-roofline-lab/
 
 Triton의 설계 철학과 Tile 기반 컴파일러의 원리를 이해하기 위한 원본 논문.
 
+**[ThunderKittens: Simple, Fast, and Adorable AI Kernels](https://arxiv.org/abs/2410.20399)**
+
+2024 · Spector, Arora, Singhal, Fu, Ré
+
+Warp 단위 Tile Primitive로 GEMM과 Attention Kernel을 작성하는 라이브러리의 설계를 설명한다.
+
 ### 공식 문서와 코드
 
 | 자료                                                                                                           | 학습 내용              |
@@ -3229,6 +3364,10 @@ Triton의 설계 철학과 Tile 기반 컴파일러의 원리를 이해하기 �
 | [Triton Tutorials](https://triton-lang.org/main/getting-started/tutorials/index.html) | Triton 실전 구현       |
 | [Triton GitHub](https://github.com/triton-lang/triton)                                | 컴파일러 내부 소스 코드      |
 | [CUTLASS](https://github.com/NVIDIA/cutlass)                                          | 고성능 GEMM 구현        |
+| [CuTe DSL 문서](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_introduction.html) | Python으로 쓰는 CuTe Kernel |
+| [CuTe MMA Atom 문서](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/cute/0t_mma_atom.html) | MMA Atom, TiledMMA, Layout |
+| [ThunderKittens](https://github.com/HazyResearch/ThunderKittens) | Tile Primitive 라이브러리 |
+| [TileLang](https://github.com/tile-ai/tilelang) | Tile 단위 Kernel DSL |
 
 ### 더 읽을거리
 

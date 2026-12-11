@@ -10,7 +10,7 @@ execute:
 
 이 장에서는 **실제로 LLM이 GPU에 어떤 연산을 요청하고, 왜 그러한 연산 구조를 가지며, 어디에서 성능 병목이 발생하는지** 공부한다.
 
-Decoder-only LLM의 Forward 경로를 Tensor Shape 단위로 따라가면서 각 구성 요소의 역할을 설명하는 것이 목표다. 범위는 Transformer의 전체 구조와 Linear Layer의 Shape, Token 입출력(Embedding과 Sampling), Attention 연산(Scaled Dot-Product Attention, Softmax, Causal Mask), Attention 변형(MHA, MQA, GQA, MLA), 위치 표현(RoPE), FFN·Normalization·Residual이다.
+Decoder-only LLM의 Forward 경로를 Tensor Shape 단위로 따라가면서 각 구성 요소의 역할을 설명하는 것이 목표다. 범위는 Transformer의 전체 구조와 Linear Layer의 Shape, Token 입출력(Tokenization, Embedding과 LM Head, Sampling), Attention 연산(Scaled Dot-Product Attention, Softmax, Causal Mask), Attention 변형(MHA, MQA, GQA, MLA), 위치 표현(RoPE), FFN·Normalization·Residual이다.
 
 이 장은 다음 장의 개념을 쓴다.
 
@@ -19,7 +19,8 @@ Decoder-only LLM의 Forward 경로를 Tensor Shape 단위로 따라가면서 각
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
 - Linear Layer의 Tensor Shape가 어떻게 바뀌고, FLOPs는 어떻게 계산하는가?
-- Temperature, Top-k, Top-p는 다음 Token의 확률 분포를 어떻게 바꾸는가?
+- Temperature, Top-k, Top-p, min-p는 다음 Token의 확률 분포를 어떻게 바꾸는가?
+- Vocabulary 크기 $V$는 Embedding과 LM Head의 메모리, Logit 계산량에 얼마나 영향을 주는가?
 - Attention의 시간 복잡도는 왜 $O(S^2)$이고, 내적을 $\sqrt{d_h}$로 나누는 이유는 무엇인가?
 - MHA, MQA, GQA, MLA는 무엇을 줄이기 위해 등장했는가?
 - RoPE는 위치 정보를 어떻게 넣고, 왜 상대 위치만 남는가?
@@ -200,7 +201,89 @@ viewof sp_topp = Inputs.range([0.1, 1], {value: 1, step: 0.05, label: "Top-p"})
 
 Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter 수($2VH$)를 정하므로 [@sec-infer-parameter]의 Parameter 계산에 그대로 들어간다.
 
-## 4. Token Embedding
+### 3.1 Temperature, Top-k, Top-p, min-p의 수치 예시 {#sec-tf-sampling-numbers}
+
+위의 시뮬레이터와 같은 Logit 8개($V=8$로 줄인 예시, 가정값)에 각 방법을 적용한다. $z=(3.2,\ 2.6,\ 2.1,\ 1.7,\ 1.0,\ 0.6,\ 0.0,\ -0.8)$이다. Temperature를 바꾸면 Softmax 결과가 다음과 같다.
+
+| Token | Logit $z_i$ | $\tau=1$ | $\tau=0.5$ | $\tau=2$ |
+|---|---|---|---|---|
+| the | 3.2 | 0.426 | 0.675 | 0.268 |
+| a | 2.6 | 0.234 | 0.203 | 0.198 |
+| cat | 2.1 | 0.142 | 0.075 | 0.155 |
+| dog | 1.7 | 0.095 | 0.034 | 0.127 |
+| sat | 1.0 | 0.047 | 0.008 | 0.089 |
+| ran | 0.6 | 0.032 | 0.004 | 0.073 |
+| on | 0.0 | 0.017 | 0.001 | 0.054 |
+| mat | -0.8 | 0.008 | 0.000 | 0.036 |
+
+$\tau$가 작을수록 1위 Token의 확률이 0.426에서 0.675로 커지고, $\tau=2$에서는 0.268로 줄어든다. Temperature는 순위를 바꾸지 않고 확률의 간격만 조절한다.
+
+$\tau=1$의 분포에 자르기 방법을 적용하면 다음과 같다. 자른 뒤에는 남은 확률의 합으로 나누어 다시 정규화한다.
+
+| 방법 | 남는 Token | 정규화 후 확률 (the, a, cat, ...) |
+|---|---|---|
+| Top-k, $k=3$ | the, a, cat | 0.531, 0.292, 0.177 (남은 확률 합 0.802) |
+| Top-p, $p=0.9$ | the, a, cat, dog, sat | 0.451, 0.248, 0.150, 0.101, 0.050 |
+| min-p, $p_{\min}=0.2$ | the, a, cat, dog | 0.475, 0.261, 0.158, 0.106 |
+
+Top-p는 확률이 큰 순서로 누적합을 더해 0.426, 0.660, 0.802, 0.897, 0.944가 되는데, 누적합이 처음 0.9 이상이 되는 5번째 Token(sat)까지 남긴다. 위의 시뮬레이터에서 Temperature 1, Top-k 8, Top-p 0.9로 두면 같은 결과(남은 Token 5개, 최대 확률 0.451)가 나온다. Top-k를 3으로 두면 Top-k 행의 값이 나온다.
+
+min-p는 가장 큰 확률 $p_{\max}$에 비례하는 기준선으로 Token을 자른다. Token $i$는 $p_i\ge p_{\min}\cdot p_{\max}$일 때만 남는다. $p_{\min}=0.2$이면 기준선이 $0.2\times0.426=0.085$이고, 이보다 작은 sat(0.047) 이하가 빠진다. 이 기준선은 분포의 모양에 따라 움직인다. $\tau=2$로 분포를 평평하게 만들면 $p_{\max}=0.268$이라 같은 $p_{\min}$의 기준선이 0.054로 내려가고, 확률이 0.054인 on까지 7개가 남는다. 반대로 Top-k는 분포가 평평해도 항상 $k$개만 남긴다. min-p는 Nguyen et al.이 2024년에 제안했고(ICLR 2025), 모델의 확신 정도에 따라 기준선을 조절하는 Dynamic Truncation이다. 저자들은 Top-p 같은 기존 방법이 품질과 다양성의 균형을 잡기 어렵다고 보았고, min-p가 특히 높은 Temperature에서 품질과 다양성을 함께 개선한다고 보고했다. vLLM은 `min_p` 파라미터를 제공하며, 상대 확률 기준으로 Token을 제외하고 0이면 끈다(vLLM 문서, 2026년 12월 기준).
+
+다음 함수는 위 규칙을 한 번에 구현한 것이다. PyTorch만 있으면 CPU에서 실행된다.
+
+```python
+import torch
+
+def filter_logits(logits, tau=1.0, top_k=0, top_p=1.0, min_p=0.0):
+    probs = torch.softmax(logits / tau, dim=-1)
+    sorted_p, order = probs.sort(descending=True)
+    keep = torch.ones_like(sorted_p, dtype=torch.bool)
+    if top_k > 0:
+        keep &= torch.arange(len(sorted_p)) < top_k
+    if top_p < 1.0:
+        cum_before = sorted_p.cumsum(-1) - sorted_p
+        keep &= cum_before < top_p
+    if min_p > 0.0:
+        keep &= sorted_p >= min_p * sorted_p[0]
+    sorted_p = sorted_p * keep
+    out = torch.zeros_like(probs)
+    out[order] = sorted_p / sorted_p.sum()
+    return out
+
+z = torch.tensor([3.2, 2.6, 2.1, 1.7, 1.0, 0.6, 0.0, -0.8])
+probs = filter_logits(z, top_p=0.9)
+next_token = torch.multinomial(probs, num_samples=1)
+```
+
+Top-p는 "이 Token을 넣기 직전의 누적합이 $p$보다 작은가"로 판단하므로 1위 Token은 항상 남는다. Top-k, Top-p, min-p를 함께 쓰는 순서와 Temperature를 곱하는 시점은 엔진마다 다를 수 있으므로, 쓰는 엔진의 문서에서 적용 순서를 확인해야 한다.
+
+### 3.2 Repetition Penalty {#sec-tf-repetition-penalty}
+
+Greedy나 낮은 Temperature는 같은 구절을 반복하기 쉽다. Keskar et al.(2019)의 CTRL 논문은 이미 생성한 Token 집합 $g$에 속한 Token의 Logit을 나누어 낮추는 Penalized Sampling을 제안했다.
+
+$$ p_i=\frac{\exp\left(z_i/(\tau\cdot I(i\in g))\right)}{\sum_j\exp\left(z_j/(\tau\cdot I(j\in g))\right)},\qquad I(c)=\begin{cases}\theta & c\text{가 참}\\ 1 & \text{그 외}\end{cases} $$
+
+$\theta=1$이면 보통의 Temperature Softmax와 같다. 저자들은 Greedy Sampling과 $\theta\approx1.2$가 반복을 줄이면서 사실적인 생성을 유지하는 균형점이라고 보고했다. 위의 Logit에서 the를 이미 생성했고 $\theta=1.2$, $\tau=1$이라면 the의 Logit이 $3.2/1.2=2.67$로 내려가고, the의 확률은 0.426에서 0.303으로 줄어든다. a는 0.234에서 0.284로 늘어난다.
+
+이 식에는 Logit이 음수일 때 반대로 동작하는 문제가 있다. Logit $-0.8$을 1.2로 나누면 $-0.67$이 되어 오히려 커진다. 그래서 구현은 부호에 따라 나누기와 곱하기를 나눈다. Hugging Face Transformers의 `RepetitionPenaltyLogitsProcessor`는 `torch.where(score < 0, score * penalty, score / penalty)`로 계산해서 음수 Logit에는 $-0.8\times1.2=-0.96$으로 곱한다(Transformers `main` 브랜치 소스, 2026년 12월 기준). vLLM의 `repetition_penalty`는 Prompt와 이미 생성한 Token에 모두 적용하고 1보다 크면 반복을 억제한다(vLLM 문서, 2026년 12월 기준).
+
+### 3.3 Beam Search와 logprobs {#sec-tf-beam-logprobs}
+
+Greedy는 매 Step에서 가장 큰 확률의 Token만 고르므로 전체 문장의 확률이 가장 큰 경로를 놓칠 수 있다. Beam Search는 Beam 폭 $w$개의 후보 문장을 유지한다. 매 Step마다 후보 $w$개를 각각 한 Token씩 늘리고, 누적 Log 확률이 큰 $w$개만 남긴다.
+
+2 Step 예시(가정값)로 확인한다. 첫 Token의 확률이 A 0.5, B 0.4, C 0.1이다. A 뒤에는 x 0.4, y 0.3, z 0.3이 오고, B 뒤에는 x 0.9, y 0.1이 온다.
+
+| 방법 | 선택 경로 | 문장 확률 | 누적 Log 확률 |
+|---|---|---|---|
+| Greedy | A → x | $0.5\times0.4=0.20$ | $-1.609$ |
+| Beam Search ($w=2$) | B → x | $0.4\times0.9=0.36$ | $-1.022$ |
+
+Greedy는 첫 Step에서 A를 골라 B 쪽의 높은 확률을 보지 못한다. $w=2$이면 A와 B를 모두 유지하므로 2번째 Step에서 B → x를 찾는다. 대가는 Step마다 후보 $w$개를 모두 Forward해야 한다는 점이다. 후보마다 KV Cache가 따로 필요해서 Decode의 메모리 사용량과 연산량이 대략 $w$배가 된다. Log 확률을 더하는 방식은 짧은 문장에 유리하므로, 길이로 보정하는 항을 함께 쓰는 구현이 많다. Hugging Face Transformers는 `num_beams`를 1보다 크게 두면 Beam Search로 동작하고, 이미지 설명이나 음성 인식처럼 입력에 근거하는 작업에 적합하다고 설명한다(Transformers 문서, 2026년 12월 기준).
+
+logprobs는 선택한 Token과 상위 후보 Token의 Log 확률 $\log p_i=z_i/\tau-\log\sum_j e^{z_j/\tau}$를 응답에 함께 돌려주는 기능이다. 위 예시에서 the의 $\log p$는 $\ln0.426\approx-0.85$다. vLLM의 `SamplingParams(logprobs=n)`은 출력 Token마다 상위 $n$개의 Log 확률을 반환하고, 선택한 Token의 Log 확률은 항상 포함하므로 응답에 $n+1$개가 들어올 수 있다(vLLM 문서, 2026년 12월 기준). 모델의 확신 정도를 확인하거나, 분류 Token의 확률로 Threshold를 정할 때 쓴다.
+
+## 4. Token Embedding {#sec-tf-token-io}
 
 Tokenizer가 문장을 Token ID로 변환하면 Embedding Table에서 해당하는 행을 가져온다.
 
@@ -218,6 +301,85 @@ flowchart LR
 Embedding은 일반적인 행렬 곱셈보다는 Table Lookup에 가까운 연산이다.
 
 반면 이후 Transformer Layer의 대부분은 행렬 곱셈으로 이루어진다.
+
+### 4.1 BPE와 Vocabulary 크기 {#sec-tf-bpe-vocab}
+
+Embedding Table의 행 수 $V$는 Tokenizer가 정한다. 현대 LLM의 Tokenizer는 대부분 BPE(Byte Pair Encoding)를 쓴다. Sennrich et al.(2016)이 번역에서 희귀 단어를 처리하려고 Subword 단위로 도입했다. 알고리즘은 단순하다. 글자 단위로 쪼갠 학습 Corpus에서 가장 자주 이어서 나오는 기호 쌍을 하나의 새 기호로 합치는 일을 정한 횟수만큼 반복한다. 합친 순서(Merge 목록)가 Tokenizer의 규칙이 된다.
+
+Sennrich et al.의 논문과 같은 장난감 Corpus로 계산한다. 단어 빈도는 low 5회, lower 2회, newest 6회, widest 3회이다. 첫 Merge는 `(e, s)`다. newest와 widest에서 모두 이어서 나오므로 빈도가 $6+3=9$다. 같은 빈도 9인 `(s, t)`가 있는데, 아래 코드는 먼저 나온 쌍을 고른다. 이어서 `(es, t)`(9), `(l, o)`(7), `(lo, w)`(7), `(n, e)`(6)가 합쳐진다. 5번 합친 뒤 학습에 없던 단어 lowest는 `low`, `est`로, newer는 `ne`, `w`, `e`, `r`로 나뉜다. 처음 본 단어도 더 작은 조각으로 표현할 수 있다는 점이 BPE의 핵심이다.
+
+```python
+import collections
+
+def merge_word(sym, pair):
+    out, i = [], 0
+    while i < len(sym):
+        if i < len(sym) - 1 and (sym[i], sym[i + 1]) == pair:
+            out.append(sym[i] + sym[i + 1])
+            i += 2
+        else:
+            out.append(sym[i])
+            i += 1
+    return tuple(out)
+
+def train_bpe(words, num_merges):
+    vocab = {tuple(w): f for w, f in words.items()}
+    merges = []
+    for _ in range(num_merges):
+        pairs = collections.Counter()
+        for sym, f in vocab.items():
+            for a, b in zip(sym, sym[1:]):
+                pairs[(a, b)] += f
+        best = max(pairs, key=pairs.get)
+        merges.append(best)
+        vocab = {merge_word(s, best): f for s, f in vocab.items()}
+    return merges
+
+def encode(word, merges):
+    sym = tuple(word)
+    for pair in merges:
+        sym = merge_word(sym, pair)
+    return list(sym)
+
+merges = train_bpe({"low": 5, "lower": 2, "newest": 6, "widest": 3}, 5)
+print(merges)  # [('e','s'), ('es','t'), ('l','o'), ('lo','w'), ('n','e')]
+print(encode("lowest", merges))  # ['low', 'est']
+```
+
+기본 기호를 글자 대신 256가지 Byte 값으로 잡는 변형을 Byte-level BPE라고 한다. 어떤 문자열도 Byte로 표현되므로 Vocabulary에 없는 글자가 생기지 않는다. 위 코드는 설명용이며, 실제 Tokenizer는 훨씬 큰 Corpus와 Merge 수(수만~수십만 번)로 학습한다.
+
+Vocabulary 크기를 정하는 일은 같은 문장을 몇 Token으로 표현하느냐와 Table을 얼마나 키우느냐 사이의 선택이다. $V$가 커지면 문장이 더 짧은 Token 열이 되어 같은 Context에 더 많은 글이 들어가고 Decode Step 수도 줄지만, 4.2절에서 계산하듯 Embedding과 LM Head가 커진다. Llama 3 논문은 Vocabulary를 128K로 두었다고 보고했다. tiktoken Tokenizer의 100K Token에 비영어 지원용 28K Token을 더한 구성이다. 저자들은 영어 샘플에서 Token당 글자 수가 Llama 2 Tokenizer의 3.17에서 3.94로 늘었다고 보고했다. 같은 1,000자 영어 문장이 약 315.5 Token에서 약 253.8 Token으로 줄어드는 셈이어서 약 19.5% 짧아진다.
+
+| 모델 | Vocabulary 크기 | 확인한 자료 |
+|---|---|---|
+| GPT-2 | 50,257 | `openai-community/gpt2`의 `config.json` |
+| Llama 3 | 약 128K | Llama 3 논문 |
+| Qwen2.5-7B | 152,064 (`vocab_size`) | `Qwen/Qwen2.5-7B`의 `config.json` |
+| Gemma | 256K | Gemma 논문 |
+
+표는 2026년 12월 기준이다. `config.json`의 `vocab_size`는 Embedding Table의 행 수이며 Tokenizer가 실제로 쓰는 Token 수와 다를 수 있다.
+
+### 4.2 Token Embedding과 LM Head {#sec-tf-lm-head}
+
+모델의 마지막 단계인 LM Head는 Hidden State를 Vocabulary 크기의 Logit으로 되돌리는 Linear Layer다.
+
+$$ z=hW_{\text{out}},\qquad h\in\mathbb R^{H},\ W_{\text{out}}\in\mathbb R^{H\times V},\ z\in\mathbb R^{V} $$
+
+Embedding Table $E\in\mathbb R^{V\times H}$와 크기가 같다. Press & Wolf(2017)는 두 행렬을 공유하면($W_{\text{out}}=E^T$) Parameter 수가 줄고 Language Model의 Perplexity가 좋아진다고 보고했다. 이를 Weight Tying이라고 한다. 공유하지 않으면 Embedding과 LM Head가 $2VH$개의 Parameter를 쓰고, 공유하면 $VH$개다.
+
+이 장의 분석용 구성(Llama 3 8B와 유사한 가정값: $H=4096$, $I=14{,}336$, $L=32$, $H_{kv}=8$, $d_h=128$, BF16 $b=2$)으로 계산하면 다음과 같다. Layer 하나의 Parameter는 Attention $2H^2+2HH_{kv}d_h=41{,}943{,}040$개와 FFN $3HI=176{,}160{,}768$개를 더한 218,103,808개이고, 32개 Layer는 약 $6.98\times10^9$개다(Norm 제외). $V=128{,}256$이면 Embedding과 LM Head를 공유하지 않을 때 $2VH=1{,}050{,}673{,}152$개로 Layer 전체의 약 15%이고, 모델 전체(약 $8.03\times10^9$개)의 13.1%이다.
+
+| $V$ | Embedding + LM Head ($2VH$) | BF16 메모리 | LM Head FLOPs/Token ($2HV$) | 전체 Parameter 대비 비율 |
+|---|---|---|---|---|
+| 32,000 | 0.262B | 0.52 GB | 0.26 GFLOPs | 3.6% |
+| 128,256 | 1.051B | 2.10 GB | 1.05 GFLOPs | 13.1% |
+| 256,000 | 2.097B | 4.19 GB | 2.10 GFLOPs | 23.1% |
+
+Layer 32개를 지나는 Decode FLOPs는 Token당 약 $2\times6.98\times10^9=13.96$ GFLOPs이므로, $V=128{,}256$의 LM Head 1.05 GFLOPs는 Token당 연산량의 약 7%다. Embedding은 행 하나를 읽는 Lookup이라 연산량이 거의 없고, 메모리 크기만 Weight 메모리에 더해진다. Decode가 Token마다 읽는 Weight는 Layer와 LM Head의 약 $7.50\times10^9$개(BF16 약 15.0 GB)이므로 Embedding Table의 읽기는 이 값에 들어가지 않는다. 따라서 $V$를 키우면 Weight를 읽는 시간은 LM Head 몫만큼, 올려야 하는 메모리는 Embedding과 LM Head 양쪽 몫만큼 늘어난다.
+
+Prefill에서 모든 위치의 Logit을 만들면 크기가 커진다. $B=1$, $S=2048$, $V=128{,}256$이고 FP32로 저장하면 $2048\times128{,}256\times4$ Byte $\approx$ 1.05 GB다. 생성할 때는 마지막 위치의 Hidden State만 다음 Token 선택에 필요하므로, 마지막 위치만 LM Head에 통과시키면 이 메모리를 아낄 수 있다.
+
+Weight Tying은 Table이 모델에서 차지하는 비중이 클수록 이득이 크다. `Qwen/Qwen2.5-0.5B`의 `config.json`은 `vocab_size` 151,936, `hidden_size` 896, `tie_word_embeddings` true이고, 공유로 줄어드는 Parameter는 $151{,}936\times896=136{,}134{,}656$개(BF16 약 272 MB)다. 반면 `Qwen/Qwen2.5-7B`는 `tie_word_embeddings`가 false다(두 `config.json` 모두 2026년 12월 기준). 두 설정의 차이는 모델이 작을수록 Table이 전체 Parameter에서 차지하는 비중이 커서 공유의 이득도 크다는 점과 맞는다. LM Head의 Parameter 계산 방법은 [@sec-infer-parameter]에서 이어진다.
 
 ## 5. Scaled Dot-Product Attention
 
@@ -1944,11 +2106,11 @@ $$ F_{\text{linear}}=2BSHN $$
 
 $X\in\mathbb R^{B\times S\times H}$와 $W\in\mathbb R^{H\times N}$의 곱은 Batch와 Sequence 차원을 합친 GEMM이며, 곱셈과 덧셈을 각각 1 FLOP으로 센 값이다.
 
-**② Sampling Temperature**
+**② Sampling Temperature와 Vocabulary 크기**
 
-$$ p_i=\operatorname{softmax}\left(\frac{z_i}{\tau}\right) $$
+$$ p_i=\operatorname{softmax}\left(\frac{z_i}{\tau}\right),\qquad P_{\text{emb+head}}=2VH,\quad F_{\text{head}}=2HV $$
 
-$\tau<1$이면 분포가 뾰족해져 Greedy에 가까워지고, $\tau>1$이면 평평해진다.
+$\tau<1$이면 분포가 뾰족해져 Greedy에 가까워지고, $\tau>1$이면 평평해진다. Top-k, Top-p, min-p는 확률이 낮은 Token을 잘라 낸다. Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter(공유하지 않을 때 $2VH$)와 Token당 Logit 계산량($2HV$)에 비례한다.
 
 **③ Scaled Dot-Product Attention과 FLOPs**
 
@@ -2004,21 +2166,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**2. QKᵀ 연산의 역할은 무엇인가?**
-
-- Value의 Feature Dimension을 확장한다.
-- Query와 Key의 관련도를 계산한다.
-- KV Cache를 압축한다.
-- Token을 Vocabulary ID로 변환한다.
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: Query와 Key의 관련도를 계산한다.
-
-해설([@sec-tf-attention]): $QK^T$는 Token 간 관련도를 계산하는 첫 번째 GEMM이고, 그 결과를 Softmax한 가중치로 두 번째 GEMM에서 Value를 가중합한다.
-
-:::
-
-**3. Softmax Temperature $\tau$를 1보다 작게 하면 다음 Token의 확률 분포는?**
+**2. Softmax Temperature $\tau$를 1보다 작게 하면 다음 Token의 확률 분포는?**
 
 - 평평해져 Token이 더 다양하게 뽑힌다.
 - 뾰족해져 Greedy에 가까워진다.
@@ -2032,7 +2180,33 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**4. Head Dimension이 128일 때 √128로 내적을 나누는 주요 이유는?**
+**3. Token 5개의 확률이 큰 순서대로 0.5, 0.3, 0.1, 0.06, 0.04인 분포에 Top-p $p=0.7$을 적용하고 다시 정규화하면 1위 Token의 확률은?**
+
+- 0.50
+- 0.625
+- 0.70
+- 0.80
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 0.625
+
+해설([@sec-tf-sampling-numbers]): 확률이 큰 순서로 누적합이 0.5, 0.8이 되므로 누적합이 처음 0.7 이상이 되는 2번째 Token까지 남는다. 남은 확률의 합이 0.8이므로 $0.5/0.8=0.625$다.
+
+:::
+**4. $H=4096$, $V=128{,}256$인 모델에서 Embedding과 LM Head가 Weight를 공유하지 않을 때 두 행렬의 BF16 메모리는?**
+
+- 약 1.05 GB
+- 약 2.10 GB
+- 약 4.20 GB
+- 약 0.53 GB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 2.10 GB
+
+해설([@sec-tf-lm-head]): 두 행렬의 Parameter 수는 $2VH=2\times128{,}256\times4096\approx1.05\times10^9$개이고, BF16은 원소당 2 Byte이므로 약 2.10 GB다. Weight를 공유하면 절반이다.
+
+:::
+**5. Head Dimension이 128일 때 √128로 내적을 나누는 주요 이유는?**
 
 - Parameter 수를 줄이기 위해
 - KV Cache를 줄이기 위해
@@ -2046,7 +2220,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**5. Query Head 32개, KV Head 8개의 GQA에서 하나의 KV Head를 공유하는 Query Head 수는?**
+**6. Query Head 32개, KV Head 8개의 GQA에서 하나의 KV Head를 공유하는 Query Head 수는?**
 
 - 1개
 - 4개
@@ -2060,7 +2234,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**6. MHA를 GQA로 변경할 때 KV Head가 4분의 1이 되면 QKᵀ와 AV의 FLOPs는?**
+**7. MHA를 GQA로 변경할 때 KV Head가 4분의 1이 되면 QKᵀ와 AV의 FLOPs는?**
 
 - 반드시 4분의 1로 감소한다.
 - Query Head 수가 동일하다면 주요 FLOPs는 거의 동일하다.
@@ -2074,7 +2248,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**7. RoPE에서 Q와 K의 Position을 모두 동일하게 10 증가시키면 위치 회전에 의한 내적은?**
+**8. RoPE에서 Q와 K의 Position을 모두 동일하게 10 증가시키면 위치 회전에 의한 내적은?**
 
 - 동일하게 유지된다.
 - 10배 증가한다.
@@ -2088,7 +2262,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**8. MLA의 Matrix Absorption이 가능한 핵심 수학적 성질은?**
+**9. MLA의 Matrix Absorption이 가능한 핵심 수학적 성질은?**
 
 - Softmax의 선형성
 - 행렬 곱셈의 결합법칙
@@ -2102,7 +2276,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 :::
 
-**9. SwiGLU의 Parameter 수는 H와 I를 사용하면?**
+**10. SwiGLU의 Parameter 수는 H와 I를 사용하면?**
 
 - HI
 - 2HI
@@ -2113,20 +2287,6 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 정답: 3HI
 
 해설([@sec-tf-swiglu-parameter-flops]): SwiGLU에는 $W_g$, $W_u$($H\times I$)와 $W_d$($I\times H$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3HI$이다.
-
-:::
-
-**10. RMSNorm과 LayerNorm의 주요 차이는?**
-
-- RMSNorm은 평균을 제거하지 않는다.
-- RMSNorm은 행렬 곱셈이다.
-- LayerNorm은 Token 간 Attention을 수행한다.
-- RMSNorm은 Parameter가 반드시 없다.
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: RMSNorm은 평균을 제거하지 않는다.
-
-해설([@sec-tf-rmsnorm]): RMSNorm은 LayerNorm의 Re-centering(평균 제거)을 생략하고 Root Mean Square로 Re-scaling만 한다.
 
 :::
 
@@ -2207,6 +2367,13 @@ mini-llm/
 
 이 장의 코드들은 학습용으로 작성했으며 실제 NVIDIA GPU에서 실행 검증하지는 않았다. 또한 FLOPs와 Roofline 계산은 주요 연산과 이상적인 데이터 이동을 기준으로 단순화했기 때문에 실제 측정값과 구분해야 한다.
 
+### 과제 2. Tokenizer와 Sampling 직접 구현
+
+- 목표: BPE와 Sampling 규칙을 직접 구현하고, Vocabulary 크기와 Sampling 설정이 Token 수, 메모리, 확률 분포에 주는 영향을 수치로 확인해 보자.
+- 준비물: Python과 PyTorch(CPU 가능). 실제 모델과 비교하려면 Hugging Face `transformers`와 소형 모델(예: `Qwen/Qwen2.5-0.5B`)이 필요하다.
+- 단계: (1) 4.1절의 `train_bpe`를 100줄 이상의 영어 텍스트에 적용해 Merge 수에 따른 평균 Token 수를 그래프로 그린다. (2) 3.1절의 `filter_logits`에 Temperature, Top-k, Top-p, min-p를 바꿔 가며 남는 Token 수를 표로 만든다. (3) 소형 모델의 `config.json`에서 `vocab_size`, `hidden_size`, `tie_word_embeddings`를 읽고 4.2절의 식으로 Embedding과 LM Head의 Parameter 수를 계산한다.
+- 확인할 결과: Merge 수별 평균 Token 수 곡선, 설정별 남는 Token 수 표, 계산한 Embedding·LM Head Parameter 수와 실제 `model.get_input_embeddings().weight.numel()`의 일치 여부
+
 ## 참고 자료
 
 ### 핵심 논문
@@ -2223,6 +2390,56 @@ mini-llm/
 | 2023 | GQA: Training Generalized Multi-Query Transformer Models | MHA와 MQA 사이의 Grouped Query 구조 |
 | 2024 | DeepSeek-V2 | MLA, Low-rank KV Compression, Decoupled RoPE |
 
+Token 입출력 관련 논문은 다음과 같다.
+
+**[Neural Machine Translation of Rare Words with Subword Units](https://arxiv.org/abs/1508.07909)**
+
+2015(ACL 2016) · Sennrich, Haddow, Birch
+
+BPE를 Subword Tokenization에 도입한 논문이다.
+
+**[Using the Output Embedding to Improve Language Models](https://arxiv.org/abs/1608.05859)**
+
+2016(EACL 2017) · Press, Wolf
+
+Embedding과 LM Head를 공유하는 Weight Tying을 다룬다.
+
+**[Hierarchical Neural Story Generation](https://arxiv.org/abs/1805.04833)**
+
+2018 · Fan, Lewis, Dauphin
+
+Top-k Sampling으로 열린 생성의 다양성을 높인 논문이다.
+
+**[CTRL: A Conditional Transformer Language Model for Controllable Generation](https://arxiv.org/abs/1909.05858)**
+
+2019 · Keskar, McCann, Varshney, Xiong, Socher
+
+이미 생성한 Token의 Logit을 낮추는 Penalized Sampling(Repetition Penalty)을 제안했다.
+
+**[The Curious Case of Neural Text Degeneration](https://arxiv.org/abs/1904.09751)**
+
+2019(ICLR 2020) · Holtzman, Buys, Du, Forbes, Choi
+
+Top-p(Nucleus) Sampling을 제안한 논문이다.
+
+**[Turning Up the Heat: Min-p Sampling for Creative and Coherent LLM Outputs](https://arxiv.org/abs/2407.01082)**
+
+2024(ICLR 2025) · Nguyen, Baker, Neo, Roush, Kirsch, Shwartz-Ziv
+
+최대 확률에 비례하는 기준선으로 Token을 자르는 min-p를 제안했다.
+
+**[The Llama 3 Herd of Models](https://arxiv.org/abs/2407.21783)**
+
+2024 · Grattafiori et al.
+
+128K Vocabulary Tokenizer의 구성과 압축률 변화를 보고했다.
+
+**[Gemma: Open Models Based on Gemini Research and Technology](https://arxiv.org/abs/2403.08295)**
+
+2024 · Gemma Team
+
+256K Vocabulary의 SentencePiece Tokenizer를 쓴다고 보고했다.
+
 ### 공식 문서와 코드
 
 구현과 함께 공부하기 좋은 자료도 있다.
@@ -2233,3 +2450,5 @@ mini-llm/
 | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | [nanoGPT](https://github.com/karpathy/nanoGPT)                                                                       | 최소한의 GPT 구현 및 학습            |
 | [PyTorch SDPA](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html) | Attention Backend 및 GQA     |
+| [vLLM SamplingParams](https://docs.vllm.ai/en/latest/api/vllm/sampling_params/) | temperature, top_p, top_k, min_p, repetition_penalty, logprobs 파라미터 |
+| [Transformers 생성 전략](https://huggingface.co/docs/transformers/generation_strategies) | Greedy, Sampling, Beam Search 사용법 |

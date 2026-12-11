@@ -2202,37 +2202,37 @@ $$ B_{\text{simple}}=\frac{\operatorname{tr}(\Sigma)}{|G|^2} $$
 
 $B\ll B_{\text{simple}}$이면 Gradient 추정이 Noise에 지배되므로 Batch를 키우는 만큼 Step 하나의 진전이 커진다. $B\gg B_{\text{simple}}$이면 Gradient 추정이 이미 정확하므로 Batch를 더 키워도 Step 하나의 진전이 거의 늘지 않는다.
 
-논문은 목표 Loss에 도달하는 데 필요한 Step 수 $S$와 처리한 Sample 수 $E=BS$ 사이에 다음 관계가 성립함을 단순한 이론 모델에서 유도하고 여러 과제에서 실험으로 확인했다.
+논문은 목표 Loss에 도달하는 데 필요한 Step 수 $N_{\text{step}}$와 처리한 Sample 수 $E=BN_{\text{step}}$ 사이에 다음 관계가 성립함을 단순한 이론 모델에서 유도하고 여러 과제에서 실험으로 확인했다.
 
-$$ \left(\frac{S}{S_{\min}}-1\right)\left(\frac{E}{E_{\min}}-1\right)=1 $$
+$$ \left(\frac{N_{\text{step}}}{N_{\text{step,min}}}-1\right)\left(\frac{E}{E_{\min}}-1\right)=1 $$
 
-- $S_{\min}$: Batch를 아무리 키워도 줄일 수 없는 최소 Step 수
+- $N_{\text{step,min}}$: Batch를 아무리 키워도 줄일 수 없는 최소 Step 수
 - $E_{\min}$: Batch를 아무리 줄여도 줄일 수 없는 최소 Sample 수
-- $B_{\text{crit}}=E_{\min}/S_{\min}$: Critical Batch Size
+- $B_{\text{crit}}=E_{\min}/N_{\text{step,min}}$: Critical Batch Size
 
-$E=BS$를 대입해 풀면 두 식으로 나뉜다.
+$E=BN_{\text{step}}$를 대입해 풀면 두 식으로 나뉜다.
 
-$$ \boxed{S=S_{\min}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right)} $$
+$$ \boxed{N_{\text{step}}=N_{\text{step,min}}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right)} $$
 
-| Global Batch | Step 수 $S$ | 처리 Sample 수 $E$ | 해석 |
+| Global Batch | Step 수 $N_{\text{step}}$ | 처리 Sample 수 $E$ | 해석 |
 | --- | --- | --- | --- |
-| $B\ll B_{\text{crit}}$ | $\approx S_{\min}B_{\text{crit}}/B$ | $\approx E_{\min}$ | Batch 2배 → Step 절반. 데이터 낭비 없음 |
-| $B=B_{\text{crit}}$ | $2S_{\min}$ | $2E_{\min}$ | 시간과 데이터 효율의 균형점 |
-| $B\gg B_{\text{crit}}$ | $\approx S_{\min}$ | $\approx E_{\min}B/B_{\text{crit}}$ | Batch를 키워도 Step이 줄지 않고 데이터와 연산만 늘어남 |
+| $B\ll B_{\text{crit}}$ | $\approx N_{\text{step,min}}B_{\text{crit}}/B$ | $\approx E_{\min}$ | Batch 2배 → Step 절반. 데이터 낭비 없음 |
+| $B=B_{\text{crit}}$ | $2N_{\text{step,min}}$ | $2E_{\min}$ | 시간과 데이터 효율의 균형점 |
+| $B\gg B_{\text{crit}}$ | $\approx N_{\text{step,min}}$ | $\approx E_{\min}B/B_{\text{crit}}$ | Batch를 키워도 Step이 줄지 않고 데이터와 연산만 늘어남 |
 
 논문은 $B_{\text{crit}}$가 $B_{\text{simple}}$로 대략 예측된다고 보고한다. 그리고 학습이 진행되어 Loss가 낮아질수록 Noise Scale이 커진다는 점도 관찰했다. 학습 초반에는 작은 Batch로 시작해 점차 키우는 Batch Size Ramp-up이 이 관찰과 맞는다.
 
-**DP 확장과의 관계.** Weak Scaling에서 GPU당 Token 수 $b_{\text{tok}}$을 고정하고 DP 차수 $D$를 늘리면 Global Batch는 $B=D\,b_{\text{tok}}$로 커진다. 한 Step의 시간이 일정하다면 학습 시간은 Step 수 $S$에 비례하므로,
+**DP 확장과의 관계.** Weak Scaling에서 GPU당 Token 수 $b_{\text{tok}}$을 고정하고 DP 차수 $D$를 늘리면 Global Batch는 $B=D\,b_{\text{tok}}$로 커진다. 한 Step의 시간이 일정하다면 학습 시간은 Step 수 $N_{\text{step}}$에 비례하므로,
 
 $$ \frac{t_{\text{train}}(D)}{t_{\text{train}}(1)}=\frac{1+B_{\text{crit}}/(Db_{\text{tok}})}{1+B_{\text{crit}}/b_{\text{tok}}} $$
 
-$Db_{\text{tok}}$이 $B_{\text{crit}}$를 넘어서면 GPU를 더 넣어도 학습 시간은 $S_{\min}$ 근처에서 거의 줄지 않고, 처리하는 Token 수(연산 비용)만 늘어난다.
+$Db_{\text{tok}}$이 $B_{\text{crit}}$를 넘어서면 GPU를 더 넣어도 학습 시간은 $N_{\text{step,min}}$ 근처에서 거의 줄지 않고, 처리하는 Token 수(연산 비용)만 늘어난다.
 
 [@sec-mdp-gpu-token]의 조건과 합치면 DP 확장의 상한이 드러난다. Node 간 DP에서는 통신을 숨기기 위해 $b_{\text{tok}}\gtrsim7{,}900$이 필요했으므로, DP 차수 1,024에서는 Global Batch가 최소 $1024\times7912\approx8.1$M Token이 된다. 이 값이 해당 학습의 $B_{\text{crit}}$보다 크면 GPU를 1,024개로 늘린 이득 대부분이 데이터 낭비로 사라진다. GPU당 Token 수를 줄이면 Batch는 작아지지만 통신이 드러난다.
 
 Tensor Parallelism과 Pipeline Parallelism은 Sample 하나의 연산을 여러 GPU에 나누므로, 전체 GPU 수를 늘리면서도 DP 차수 $D=N/(T\cdot P)$와 Global Batch를 작게 유지할 수 있다. 메모리 외에 이것이 DP만으로 GPU 수천 개를 쓰지 않는 두 번째 이유다.
 
-Batch를 키울 때는 Learning Rate도 함께 조정해야 한다. Goyal et al.([Accurate, Large Minibatch SGD](https://arxiv.org/abs/1706.02677), 2017)은 SGD에서 Batch에 비례해 Learning Rate를 키우고 초반에 Warmup을 두는 방법으로 ImageNet을 Batch 8,192까지 학습했다. 이런 조정 규칙은 Step당 진전을 Batch에 맞추는 방법이며, $B\gg B_{\text{crit}}$에서 Step 수가 $S_{\min}$ 아래로 줄지 않는다는 한계는 그대로다.
+Batch를 키울 때는 Learning Rate도 함께 조정해야 한다. Goyal et al.([Accurate, Large Minibatch SGD](https://arxiv.org/abs/1706.02677), 2017)은 SGD에서 Batch에 비례해 Learning Rate를 키우고 초반에 Warmup을 두는 방법으로 ImageNet을 Batch 8,192까지 학습했다. 이런 조정 규칙은 Step당 진전을 Batch에 맞추는 방법이며, $B\gg B_{\text{crit}}$에서 Step 수가 $N_{\text{step,min}}$ 아래로 줄지 않는다는 한계는 그대로다.
 
 ### 9.1 Critical Batch Size 시뮬레이터
 
@@ -2249,7 +2249,7 @@ viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024,
   const s = (B) => 1 + crit / B;
   const e = (B) => 1 + B / crit;
   const curve = d3.range(-2, 2.01, 0.05).map((x) => Math.pow(10, x) * crit).flatMap((B) => [
-    {ratio: B / crit, v: s(B), series: "S / S_min (Step 수)"},
+    {ratio: B / crit, v: s(B), series: "N_step / N_step,min (Step 수)"},
     {ratio: B / crit, v: e(B), series: "E / E_min (처리 Token 수)"}
   ]);
   const now = batch / crit;
@@ -2258,7 +2258,7 @@ viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024,
     marginLeft: 50,
     x: {label: "B / B_crit", type: "log", domain: [0.01, 100]},
     y: {label: "최소값 대비 배수", type: "log", domain: [1, 101], grid: true},
-    color: {legend: true, domain: ["S / S_min (Step 수)", "E / E_min (처리 Token 수)"], range: ["#4c78a8", "#f58518"]},
+    color: {legend: true, domain: ["N_step / N_step,min (Step 수)", "E / E_min (처리 Token 수)"], range: ["#4c78a8", "#f58518"]},
     marks: [
       Plot.line(curve, {x: "ratio", y: "v", stroke: "series"}),
       Plot.ruleX([1], {stroke: "#999", strokeDasharray: "4,3"}),
@@ -2269,7 +2269,7 @@ viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024,
   return html`${simCards([
     ["Global Batch", `${(batch / 1e6).toFixed(2)} M Tokens`],
     ["B / B_crit", now.toFixed(2)],
-    ["Step 수 (S_min 대비)", `${s(batch).toFixed(2)}×`],
+    ["Step 수 (N_step,min 대비)", `${s(batch).toFixed(2)}×`],
     ["처리 Token 수 (E_min 대비)", `${e(batch).toFixed(2)}×`]
   ])}${chart}`;
 }
@@ -2458,9 +2458,9 @@ FlashAttention을 쓰면 $5H_qS/H$ 항이 빠지고, Activation Checkpointing은
 
 **⑥ Critical Batch Size** (McCandlish et al. 2018)
 
-$$ S=S_{\min}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right) $$
+$$ N_{\text{step}}=N_{\text{step,min}}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right) $$
 
-Global Batch $B$가 $B_{\text{crit}}$보다 커지면 Step 수는 $S_{\min}$ 아래로 줄지 않고 처리하는 Sample 수만 늘어난다.
+Global Batch $B$가 $B_{\text{crit}}$보다 커지면 Step 수는 $N_{\text{step,min}}$ 아래로 줄지 않고 처리하는 Sample 수만 늘어난다.
 
 **⑦ CPU Offloading의 추가 시간**
 
@@ -2596,7 +2596,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**10. $S_{\min}=10{,}000$ Step, $B_{\text{crit}}=4{,}096$ Sample인 학습에서 Global Batch를 $B=8{,}192$ Sample로 하면 목표 Loss까지 필요한 Step 수는?**
+**10. $N_{\text{step,min}}=10{,}000$ Step, $B_{\text{crit}}=4{,}096$ Sample인 학습에서 Global Batch를 $B=8{,}192$ Sample로 하면 목표 Loss까지 필요한 Step 수는?**
 
 - 5,000
 - 10,000
@@ -2606,7 +2606,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 15,000
 
-해설([@sec-dp-critical-batch-size]): $S=S_{\min}(1+B_{\text{crit}}/B)=10{,}000\times(1+4{,}096/8{,}192)=15{,}000$이다. Batch를 $B_{\text{crit}}$의 2배로 키워도 Step은 절반이 되지 않고 $S_{\min}$의 1.5배에 머문다.
+해설([@sec-dp-critical-batch-size]): $N_{\text{step}}=N_{\text{step,min}}(1+B_{\text{crit}}/B)=10{,}000\times(1+4{,}096/8{,}192)=15{,}000$이다. Batch를 $B_{\text{crit}}$의 2배로 키워도 Step은 절반이 되지 않고 $N_{\text{step,min}}$의 1.5배에 머문다.
 
 :::
 

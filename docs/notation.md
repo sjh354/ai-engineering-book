@@ -23,6 +23,7 @@
 | $b$ | 원소 하나의 저장 Byte 수 | 이전 원고 03:169 |
 | $N_{\text{tok}}$ | Token 수. 범위(GPU당, 전체 학습 등)는 문장에서 밝힘 | 이전 원고 10:54 |
 | $N_{\text{in}}$, $N_{\text{out}}$ | 요청 하나의 입력 Token 수와 출력 Token 수. Reasoning 모델의 추론 Token은 $N_{\text{think}}$, 답 Token은 $N_{\text{ans}}$ | 5단계 추가. 3장의 Prompt 길이 $P$, 생성 Token 수 $T$를 대체 |
+| $N_{\text{step}}$ | 학습 Step 수. 최소 Step 수는 $N_{\text{step,min}}$ | 5단계 추가. 15장 Critical Batch Size 절의 Step 수 $S$를 대체 |
 
 ### 1.2 Parallelism
 
