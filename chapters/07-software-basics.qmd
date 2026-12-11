@@ -5,7 +5,7 @@ execute:
 
 # Chapter 7. AI 서비스를 만드는 소프트웨어 기본기 {#sec-software-basics}
 
-### 14.2 Failure Handling
+## 1. Failure Handling
 
 LLM Agent 시스템에서 발생하는 실패는 다음과 같이 나눌 수 있다.
 
@@ -20,7 +20,7 @@ LLM Agent 시스템에서 발생하는 실패는 다음과 같이 나눌 수 있
 
 단순한 Retry는 네트워크 오류에는 유효하지만 잘못된 계획에는 효과가 없을 수 있다.
 
-### 14.3 Idempotency {#sec-sw-idempotency}
+## 2. Idempotency {#sec-sw-idempotency}
 
 Agent가 동일한 Tool을 여러 번 호출해도 의도하지 않은 부작용이 중복 발생하지 않도록 해야 한다.
 

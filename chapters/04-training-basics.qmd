@@ -5,9 +5,9 @@ execute:
 
 # Chapter 4. 학습과 모델 적응의 기초 {#sec-training-basics}
 
-## Part 1. Single GPU Training의 내부 구조
+## 1. Single GPU Training의 내부 구조
 
-### 1. Forward, Backward, Optimizer Step
+### 1.1 Forward, Backward, Optimizer Step
 
 분산 학습을 이해하기 전에 GPU 한 개에서 학습이 어떻게 이루어지는지 정확히 이해해야 한다.
 
@@ -26,7 +26,7 @@ Tensor Shape은 다음과 같다.
 
 여기서 B는 Batch Size, D는 Input Dimension, H는 Output Dimension이다.
 
-#### 1.1 Forward Pass
+#### Forward Pass
 
 Forward는 입력과 Parameter를 사용해 예측값을 계산한다. 그리고 예측값과 정답을 비교해 Loss를 계산한다.
 
@@ -34,7 +34,7 @@ $$ \mathcal L=\operatorname{Loss}(Y,Y_{\text{target}}) $$
 
 이때 PyTorch Autograd는 Backward에 필요한 중간 결과를 저장한다. 이것이 Activation Memory가 발생하는 이유다.
 
-#### 1.2 Backward Pass
+#### Backward Pass
 
 Loss를 줄이기 위해 Weight를 어느 방향으로 얼마나 변경해야 하는지 계산한다.
 
@@ -62,7 +62,7 @@ Tensor Shape을 추적해 보면 다음과 같다.
 
 따라서 70억 개의 Parameter가 존재한다면 일반적으로 70억 개의 Parameter Gradient도 필요하다.
 
-#### 1.3 학습은 추론보다 연산량이 얼마나 많은가? {#sec-train-training-vs-inference-flops}
+#### 학습은 추론보다 연산량이 얼마나 많은가? {#sec-train-training-vs-inference-flops}
 
 Linear Layer의 GEMM 기준으로 계산하면 다음과 같다.
 
@@ -77,15 +77,15 @@ Linear Layer의 GEMM 기준으로 계산하면 다음과 같다.
 
 LLM의 Dense Parameter 연산량을 근사할 때 자주 사용하는 식도 여기에서 나온다.
 
-$$ \boxed{C_{\text{train}}\approx6PT} $$
+$$ \boxed{C_{\text{train}}\approx6P_mN_{\text{tok}}} $$
 
-- $P$: Parameter 수
-- $T$: 학습에 사용한 Token 수
+- $P_m$: Parameter 수
+- $N_{\text{tok}}$: 학습에 사용한 Token 수
 - $C$: 전체 Training FLOPs
 
 Attention의 Sequence Length 의존 연산, 재계산, Optimizer 연산 등은 생략한 근사식이다.
 
-### 2. Adam Optimizer는 왜 메모리를 많이 사용하는가?
+### 1.2 Adam Optimizer는 왜 메모리를 많이 사용하는가?
 
 SGD는 기본적으로 다음과 같이 Parameter를 업데이트한다.
 
@@ -143,9 +143,9 @@ Parameter뿐 아니라 Gradient와 Optimizer State까지 GPU 메모리를 차지
 
 이것이 추론과 학습의 GPU 메모리 요구량이 크게 다른 첫 번째 이유다.
 
-### 3. Mixed Precision Training과 학습 메모리 {#sec-train-mixed-precision-training}
+### 1.3 Mixed Precision Training과 학습 메모리 {#sec-train-mixed-precision-training}
 
-#### 3.1 FP32, FP16, BF16의 차이 {#sec-train-fp32-fp16-bf16}
+#### FP32, FP16, BF16의 차이 {#sec-train-fp32-fp16-bf16}
 
 [@sec-gpu-roofline]에서 Tensor Core와 저정밀도 연산을 공부했다. 학습에서는 연산 속도뿐 아니라 수치적 안정성까지 고려해야 한다.
 
@@ -198,7 +198,7 @@ BF16은 FP16보다 정밀도가 낮지만 표현 가능한 수의 범위가 훨�
 
 이 때문에 BF16을 지원하는 GPU에서는 대규모 Transformer 학습에 BF16을 많이 사용한다.
 
-#### 3.2 왜 모든 것을 BF16으로 저장하지 않는가? {#sec-train-bf16}
+#### 왜 모든 것을 BF16으로 저장하지 않는가? {#sec-train-bf16}
 
 다음과 같은 Parameter Update를 생각해 보자.
 
@@ -234,7 +234,7 @@ flowchart TB
   O -->|Master Weight 갱신 후 다음 Step| M
 ```
 
-#### 3.3 Parameter 하나당 필요한 메모리 {#sec-train-parameter}
+#### Parameter 하나당 필요한 메모리 {#sec-train-parameter}
 
 전통적인 Mixed Precision Adam 학습을 기준으로 계산하자.
 
@@ -249,7 +249,7 @@ flowchart TB
 
 따라서 Model State Memory는 다음과 같다.
 
-$$ \boxed{M_{\text{state}}=16P} $$
+$$ \boxed{M_{\text{state}}=16P_m} $$
 
 7B 모델이라면:
 
@@ -295,7 +295,7 @@ PyTorch Native AMP는 FP32 Parameter를 유지하면서 필요한 연산을 저�
 
 따라서 정확한 일반식은 다음과 같다.
 
-$$ M_{\text{state}}=P(b_w+b_g+b_o) $$
+$$ M_{\text{state}}=P_m(b_w+b_g+b_o) $$
 
 여기서 $b_o$는 Master Weight를 별도로 유지한다면 그것까지 포함한 Optimizer 관련 Bytes/Param이다.
 
@@ -312,7 +312,7 @@ $$ M_{\text{state}}=P(b_w+b_g+b_o) $$
 
 FSDP2 행은 `reduce_dtype=torch.float32`일 때 Reduce-Scatter 결과가 원본 Parameter 자료형(FP32)으로 Shard에 저장된다는 가정이다. Megatron 행과 8-bit Adam 행의 세부는 설정과 버전에 따라 다를 수 있다. 순수 BF16 행은 [@sec-train-bf16]의 이유로 Stochastic Rounding이나 Kahan Summation 같은 보정이 없으면 수렴이 나빠질 수 있다. 실습 코드([@sec-dp-ddp-fsdp2])의 DDP 모드는 FP32 Parameter에 autocast를 쓰므로 AMP 행에 해당한다.
 
-#### 3.4 Loss Scaling과 FP32로 유지하는 연산 {#sec-train-loss-scaling-fp32}
+#### Loss Scaling과 FP32로 유지하는 연산 {#sec-train-loss-scaling-fp32}
 
 FP16은 Exponent가 5bit뿐이어서 최소 정규값이 $6.1\times10^{-5}$이고, Subnormal까지 내려가도 $2^{-24}\approx5.96\times10^{-8}$ 아래는 0이 된다. 활성화 Gradient는 이보다 작은 값이 흔하다. 예를 들어 FP16으로 변환한 $10^{-8}$은 0이 되지만, 먼저 65,536배 한 $6.55\times10^{-4}$는 표현된다. Loss Scaling은 이 성질을 이용한다. Loss에 Scale $S$를 곱한 뒤 Backward하면 연쇄 법칙에 따라 모든 Gradient가 $S$배가 되어 FP16 범위 안에 들어오고, Optimizer Step 직전에 $S$로 나누어 원래 크기로 되돌린다.
 
@@ -324,9 +324,9 @@ BF16은 FP32와 같은 8bit Exponent를 가지므로 Gradient가 Underflow하는
 
 Autocast는 모든 연산을 저정밀도로 바꾸지 않는다. Matmul과 Convolution처럼 Tensor Core에서 이득이 큰 연산은 BF16이나 FP16으로 실행하고, Softmax, LayerNorm, Cross-Entropy처럼 많은 값을 합산하거나 지수·로그를 취하는 Reduction 연산은 FP32로 실행한다. 합산 항이 많을수록 반올림 오차가 누적되고, BF16의 상대 정밀도($2^{-8}$)에서는 합이 커질수록 작은 항이 사라지기 때문이다. 같은 이유로 N개 Rank의 Gradient를 합산하는 Reduction도 FP32로 하는 것이 안전하다. [@sec-dp-training-script] 코드의 `reduce_dtype=torch.float32`와 `logits.float()`가 이 두 경우에 해당한다.
 
-## Part 7. LoRA와 QLoRA {#sec-train-lora-qlora}
+## 2. LoRA와 QLoRA {#sec-train-lora-qlora}
 
-### 7.1 LoRA의 수학적 원리 {#sec-train-lora-math}
+### 2.1 LoRA의 수학적 원리 {#sec-train-lora-math}
 
 Full Fine-tuning에서는 기존 Weight 전체를 변경한다.
 
@@ -352,7 +352,7 @@ $$ Y=XW_0^\top+ \frac{\alpha}{r}XA^\top B^\top $$
 
 $\frac{\alpha}{r}$로 나누는 것은 Rank $r$을 바꿀 때 Adapter 출력 크기가 함께 변하지 않게 하려는 장치다. $\alpha$를 고정하면 Rank를 키워도 $\frac{\alpha}{r}BA$의 크기가 비슷한 규모로 유지되어, Rank마다 Learning Rate를 처음부터 다시 찾지 않아도 된다. 다만 이 스케일이 Rank가 클 때 학습을 둔하게 만든다는 지적도 있다. Kalajdzievski(2023, rsLoRA)는 $\frac{\alpha}{\sqrt r}$ 스케일을 쓰면 큰 Rank에서 학습이 안정적으로 개선된다고 보였다. Biderman et al.(2024)도 Rank 256 같은 큰 Rank에서는 $\alpha=2r$ 설정이 중요했다고 보고했으므로, [@sec-spec-hyperparameter]에서 Rank를 바꾸는 실험을 할 때는 $\alpha$를 함께 정해야 한다.
 
-### 7.2 Gradient 유도
+### 2.2 Gradient 유도
 
 입력과 출력 Gradient를 다음과 같이 정의하자.
 
@@ -380,7 +380,7 @@ Base Weight가 Frozen이라고 해서 해당 Layer의 Backward 연산 전체가 
 
 일반적인 Linear Layer에서 Full Fine-tuning은 Forward, Input Gradient, Weight Gradient에 각각 GEMM을 사용한다. LoRA는 Base Weight Gradient 계산을 생략하지만 나머지 연산과 Adapter 연산은 필요하다.
 
-### 7.3 LoRA 파라미터 계산기 {#sec-train-lora-calculator}
+### 2.3 LoRA 파라미터 계산기 {#sec-train-lora-calculator}
 
 ```{ojs}
 viewof lora_d = Inputs.select([1024, 2048, 4096, 5120, 8192], {value: 4096, label: "Linear Layer Hidden Dimension"})
@@ -410,7 +410,7 @@ $$ r\,(d_{\text{in}}+d_{\text{out}}) $$
 
 GQA의 K·V Projection이나 MLP의 Projection처럼 직사각 행렬에서는 이 식을 써야 한다.
 
-### 7.4 LoRA는 Catastrophic Forgetting을 해결하는가? {#sec-train-lora-catastrophic-forgetting}
+### 2.4 LoRA는 Catastrophic Forgetting을 해결하는가? {#sec-train-lora-catastrophic-forgetting}
 
 정확히 말하면 **LoRA 자체는 망각을 방지한다고 보장하지 않는다.**
 
@@ -443,7 +443,7 @@ Adapter를 끄면 원래 모델을 사용할 수 있다는 것과, Adapter를 �
 
 지속학습에서는 Adapter 사이의 간섭을 직접 막으려는 O-LoRA(Wang et al., 2023, [@sec-spec-references])도 있다. 새 작업의 LoRA 업데이트 방향을 이전 작업 Adapter가 차지한 Subspace와 직교하도록 Loss로 제약한다. [@sec-spec-gradient-surgery]의 Gradient Projection이 Gradient를 이전 작업의 방향에 대해 투영하는 것과 같은 목적을 Adapter의 Subspace에서 달성하는 방법이다.
 
-### 7.5 LoRA 직접 구현
+### 2.5 LoRA 직접 구현
 
 ```python
 import math
@@ -489,7 +489,7 @@ class LoRALinear(nn.Module):
 
 두 Matrix를 모두 0으로 초기화하면 양쪽 Gradient도 0이 되어 학습이 시작되지 않는다.
 
-### 7.6 QLoRA {#sec-train-qlora}
+### 2.6 QLoRA {#sec-train-qlora}
 
 QLoRA는 Base Model을 저정밀도로 저장하면서 LoRA Adapter를 학습하는 방식이다.
 
@@ -507,7 +507,7 @@ QLoRA의 주요 구성 요소는 다음과 같다.
 
 [@sec-gpu-roofline]에서 공부했던 것처럼 메모리 사용량 감소가 반드시 학습 속도 향상을 의미하지는 않는다. Dequantization과 Kernel 효율에 따라 QLoRA가 BF16 LoRA보다 느릴 수도 있다.
 
-### 7.7 Full Fine-tuning vs LoRA vs QLoRA
+### 2.7 Full Fine-tuning vs LoRA vs QLoRA
 
 7B 모델, LoRA 학습 파라미터 약 40M([@sec-train-hugging-face-peft] 설정, 계산은 그 절 끝에 있다), BF16 Weight와 Gradient, FP32 Master Weight 및 Adam State를 가정하자.
 
@@ -546,7 +546,7 @@ QLoRA는 이상적인 4-bit Weight 크기 기준이다. Quantization Metadata, �
 
 Full Fine-tuning의 메모리 계산은 [@sec-train-mixed-precision-training]에서 배웠던 Mixed Precision Adam의 파라미터당 16 bytes 모델을 사용했다. 실제 Optimizer 구현에 따라 Master Weight가 별도로 존재하지 않을 수도 있다.
 
-### 7.8 Hugging Face PEFT 구현 {#sec-train-hugging-face-peft}
+### 2.8 Hugging Face PEFT 구현 {#sec-train-hugging-face-peft}
 
 ```python
 import torch
@@ -611,13 +611,13 @@ model.print_trainable_parameters()
 
 이 방식은 단일 GPU 학습을 가정한다. FSDP나 ZeRO를 함께 사용하려면 Quantized Weight의 Storage Dtype과 Sharding 호환성을 별도로 고려해야 한다.
 
-## Part 12. Adapter Routing
+## 3. Adapter Routing
 
 지금까지의 방법들은 하나의 파라미터 집합에 여러 능력을 보존하려고 했다.
 
 그렇다면 아예 작업별 파라미터를 분리하면 어떨까?
 
-### 12.1 Multi-Adapter Architecture
+### 3.1 Multi-Adapter Architecture
 
 ```{mermaid}
 flowchart LR
@@ -632,7 +632,7 @@ flowchart LR
 
 이렇게 하면 일반 능력을 보존하기 위해 모든 전문 Adapter를 동일한 파라미터에 통합할 필요가 없다.
 
-### 12.2 Hard Routing과 Soft Routing
+### 3.2 Hard Routing과 Soft Routing
 
 Hard Routing은 하나의 Adapter를 선택한다.
 
@@ -656,7 +656,7 @@ $$ \boxed{ y=W_0x+ \sum_i\pi_i(x)B_iA_ix } $$
 | 학습 방식         | Joint Expert Training | 독립 Fine-tuning도 가능       |
 | 추가 파라미터       | 상대적으로 큼               | 상대적으로 작음                 |
 
-### 12.3 Router Gradient
+### 3.3 Router Gradient
 
 Adapter 출력을 $a_i$, Router Logit을 $r_i$라고 하자.
 
@@ -674,7 +674,7 @@ $$ \frac{\partial\mathcal L}{\partial r_j} = \pi_j \left\langle \nabla_y\mathcal
 
 Router는 현재 Adapter 조합보다 특정 Adapter가 Loss를 더 감소시키는 방향으로 학습된다.
 
-### 12.4 Soft Adapter Routing 구현
+### 3.4 Soft Adapter Routing 구현
 
 ```python
 import torch
@@ -726,7 +726,7 @@ class RoutedLoRALinear(nn.Module):
 
 이 구현은 모든 Adapter를 계산하는 Dense Soft Routing이다. 실제 Serving에서는 Top-k Routing, Grouped GEMM, Request 단위 Adapter 선택 등이 더 효율적일 수 있다.
 
-### 12.5 Serving 관점에서의 Multi-LoRA {#sec-train-serving-multi-lora}
+### 3.5 Serving 관점에서의 Multi-LoRA {#sec-train-serving-multi-lora}
 
 [@sec-serving-engine]의 Model Serving Engine과 연결해 보자.
 
@@ -754,7 +754,7 @@ flowchart TB
 
 또한 Adapter가 다르면 같은 입력 Token이라도 내부 Hidden State와 KV Cache가 달라질 수 있다. Prefix Cache를 재사용할 때 Adapter ID와 Version을 Cache Key에 포함해야 하는 이유다.
 
-## Part 16. Distillation과 다른 모델 최적화 기법 비교 {#sec-train-distillation}
+## 4. Distillation과 다른 모델 최적화 기법 비교 {#sec-train-distillation}
 
 지금까지 배운 내용을 정리하면 모델 최적화에는 서로 다른 축이 존재한다.
 
@@ -768,7 +768,7 @@ flowchart TB
 | Speculative Decoding   | Target 동일      | 독립적              | Target 호출 감소 가능  | 선택적 |
 | Kernel Fusion          | 동일             | 동일               | Kernel launch 감소 | 불필요 |
 
-### 16.1 모델 추론 비용을 줄이는 서로 다른 축
+### 4.1 모델 추론 비용을 줄이는 서로 다른 축
 
 ```{ojs}
 {
@@ -813,9 +813,9 @@ Serving optimization
 
 다만 각 단계에서 발생하는 품질 저하와 성능 개선이 독립적이지는 않다.
 
-## Part 17. 실무 Distillation 전략 선택
+## 5. 실무 Distillation 전략 선택
 
-### 17.1 어떤 Distillation을 사용해야 하는가?
+### 5.1 어떤 Distillation을 사용해야 하는가?
 
 #### Distillation Strategy Planner
 
@@ -863,7 +863,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 }
 ```
 
-### 17.2 Hyperparameter 선택
+### 5.2 Hyperparameter 선택
 
 처음부터 복잡한 방법을 사용하기보다는 다음과 같은 실험 공간을 설정하는 것이 좋다.
 
@@ -882,7 +882,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 특히 Teacher의 Temperature와 Student의 초기 성능, Dataset 품질, 모델 크기 차이에 따라 최적 설정이 달라진다.
 
-### 17.3 실패 사례와 해결 방향
+### 5.3 실패 사례와 해결 방향
 
 | 관측된 문제                 | 가능한 원인                         | 해결 방향                               |
 | ---------------------- | ------------------------------ | ----------------------------------- |
@@ -897,7 +897,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 | Diffusion 품질 저하        | 큰 Step의 근사 오류                  | Progressive schedule, 추가 Loss       |
 | 모델 크기 감소에도 속도 정체       | Kernel/shape 비효율               | Roofline 및 GPU profiling            |
 
-### 13.1 전문화의 목적부터 구분해야 한다
+### 5.4 전문화의 목적부터 구분해야 한다
 
 모델을 특정 분야에 특화한다는 표현에는 여러 가지 다른 목적이 포함된다.
 
@@ -914,7 +914,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 사내 문서가 매일 변경된다면 Fine-tuning으로 모든 정보를 기억시키는 것보다 RAG가 적절할 수 있다. 반대로 특정 분야의 문제 해결 방식이나 추론 패턴을 학습시키려면 Fine-tuning이 필요할 수 있다.
 
-## Part 17. 실무에서 어떤 방법을 선택해야 하는가? {#sec-train-choosing-method}
+## 6. 실무에서 어떤 방법을 선택해야 하는가? {#sec-train-choosing-method}
 
 | 상황                         | 우선 고려할 방법                                 |
 | -------------------------- | ----------------------------------------- |
@@ -962,7 +962,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 ## 이해도 확인
 
-**6. LoRA를 적용하면 일반 능력이 반드시 보존되는가?**
+**1. LoRA를 적용하면 일반 능력이 반드시 보존되는가?**
 
 - 그렇다. Base Weight가 Frozen이기 때문이다.
 - 그렇다. Rank가 작기 때문이다.
@@ -975,7 +975,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 :::
 
-**7. 4096×4096 Weight에 Rank 16 LoRA를 적용하면 학습 파라미터는?**
+**2. 4096×4096 Weight에 Rank 16 LoRA를 적용하면 학습 파라미터는?**
 
 - 131,072개
 - 65,536개
@@ -988,7 +988,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 :::
 
-**8. QLoRA의 4-bit Weight는 무엇을 의미하는가?**
+**3. QLoRA의 4-bit Weight는 무엇을 의미하는가?**
 
 - 모든 학습 연산이 4-bit다.
 - 주로 Base Weight의 저장 정밀도를 줄인다.
@@ -1001,7 +1001,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 :::
 
-**12. Adapter Routing이 활성화된 Serving에서 Prefix Cache를 관리할 때 중요한 것은?**
+**4. Adapter Routing이 활성화된 Serving에서 Prefix Cache를 관리할 때 중요한 것은?**
 
 - 모든 Adapter가 KV Cache를 무조건 공유한다.
 - Tokenizer만 같으면 모든 Cache를 공유할 수 있다.
@@ -1016,7 +1016,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 ## 참고 자료
 
-### 19.2 Parameter-Efficient Fine-tuning
+### Parameter-Efficient Fine-tuning
 
 | 연도   | 논문                                                                                                                            | 핵심 내용                          |
 | ---- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -1025,7 +1025,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 | 2023 | [QLoRA](https://arxiv.org/abs/2305.14314)                                                              | 4-bit Base Model Fine-tuning   |
 | 2024 | [DoRA](https://arxiv.org/abs/2402.09353)                                                               | Weight Magnitude와 Direction 분리 |
 
-### 19.4 Gradient 및 Domain Adaptation
+### Gradient 및 Domain Adaptation
 
 | 연도   | 논문                                                                                                  | 핵심 내용                     |
 | ---- | --------------------------------------------------------------------------------------------------- | ------------------------- |

@@ -10,7 +10,7 @@ execute:
 simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
 ```
 
-#### 성공률 차이가 의미 있는가
+## 1. 성공률 차이가 의미 있는가
 
 같은 조건에서 비교해도 측정값 자체에 오차가 있다. 작업 $n$개로 측정한 성공률 $\hat p$의 표준오차는 이항 분포에서,
 
@@ -70,7 +70,7 @@ def paired_bootstrap(a, b, n_boot=10_000, seed=0):
 
 ## 이해도 확인
 
-**14. Multi-Agent의 효과를 공정하게 평가하는 방법은?**
+**1. Multi-Agent의 효과를 공정하게 평가하는 방법은?**
 
 - 동일한 Token·비용 Budget의 Single-Agent와 비교한다.
 - Agent 개수만 비교한다.

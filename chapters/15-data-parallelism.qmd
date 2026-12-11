@@ -6,13 +6,29 @@ execute:
 # Chapter 15. Data Parallelism과 FSDP {#sec-data-parallelism}
 
 
-이번 챕터에서는 **하나의 GPU에 들어가지 않는 거대한 모델을 어떻게 여러 GPU에 분산해서 학습시키는가**를 공부한다.
+이 장은 **하나의 GPU에 들어가지 않는 거대한 모델을 어떻게 여러 GPU에 분산해서 학습시키는가**를 다룬다.
 
-Chapter 1\~5에서 공부한 GPU 메모리 계층, Roofline Model, Transformer의 연산 구조, 모델 서빙, NCCL Collective Communication을 실제 분산 학습 시스템에 연결하는 단계다.
+Data Parallelism은 모델을 복제하고 데이터를 나누며, ZeRO와 FSDP는 복제된 Model State를 GPU에 나누어 저장한다. 이 장은 Gradient 동기화와 Bucket, Model State 분할, FSDP의 동작과 통신량, Multi-node에서의 HSDP, CPU·NVMe Offloading, Activation 메모리와 Checkpointing, Critical Batch Size에 따른 DP 확장의 한계를 계산과 코드로 확인한다.
 
-이번 챕터의 목표는 모델의 Parameter, Gradient, Optimizer State가 각각 어느 GPU에 존재하고, 언제 생성되고, 언제 통신하고, 언제 해제되는지 추적할 수 있게 되는 것이다.
+이 장의 목표는 모델의 Parameter, Gradient, Optimizer State가 각각 어느 GPU에 존재하고, 언제 생성되고, 언제 통신하고, 언제 해제되는지 추적할 수 있게 되는 것이다.
 
-## 0. 전체 학습 지도
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-transformer]: Transformer Block의 구성과 Hidden, Attention Head 같은 차원. Layer당 Activation 메모리를 셀 때 쓴다.
+- [@sec-llm-inference]: Parameter 수와 학습 FLOPs의 $6P_mN_{\text{tok}}$ 근사. Offloading과 Recomputation의 연산 비용을 계산할 때 쓴다.
+- [@sec-training-basics]: Forward, Backward, Optimizer Step의 순서와 Mixed Precision Adam의 Model State 메모리
+- [@sec-distributed-basics]: All-Reduce, Reduce-Scatter, All-Gather의 통신량과 Alpha-Beta 모델
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- GPU 8개로 학습하면 왜 모델을 8배 크게 만들 수 없는 경우가 있는가?
+- 7B 모델은 FP16으로 14GB인데 왜 학습에는 100GB 이상이 필요한가?
+- All-Reduce를 Reduce-Scatter와 All-Gather로 분해하면 어떤 이점이 있는가?
+- FSDP는 모델 전체를 저장하지 않으면서 어떻게 Forward를 수행하는가?
+- GPU 메모리를 절약하는 것이 왜 오히려 학습 속도를 떨어뜨릴 수 있는가?
+- DP로 GPU를 늘려도 학습 시간이 줄지 않는 한계는 Critical Batch Size로 어떻게 설명하는가?
+
+## 전체 학습 지도
 
 ```{mermaid}
 flowchart TB
@@ -26,22 +42,14 @@ flowchart TB
   A --> B --> C --> D --> E --> F --> G
 ```
 
-이번 챕터의 핵심 질문은 다음과 같다.
-
-- GPU 8개로 학습하면 왜 모델을 8배 크게 만들 수 없는 경우가 있는가?
-- 7B 모델은 FP16으로 14GB인데 왜 학습에는 100GB 이상이 필요한가?
-- All-Reduce를 Reduce-Scatter와 All-Gather로 분해하면 어떤 이점이 있는가?
-- FSDP는 모델 전체를 저장하지 않으면서 어떻게 Forward를 수행하는가?
-- GPU 메모리를 절약하는 것이 왜 오히려 학습 속도를 떨어뜨릴 수 있는가?
-
 ```{ojs}
 //| output: false
 simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
 ```
 
-## Part 2. Data Parallelism과 DDP
+## 1. Data Parallelism과 DDP
 
-### 4. Data Parallelism의 수학적 원리
+### 1.1 Data Parallelism의 수학적 원리
 
 GPU 4개가 있다고 가정하자.
 
@@ -73,7 +81,7 @@ flowchart TB
 
 $$ \bar g=\frac{g_0+g_1+g_2+g_3}{4} $$
 
-#### 4.1 왜 Gradient를 평균 내면 되는가?
+#### 왜 Gradient를 평균 내면 되는가?
 
 전체 Dataset의 일부인 Global Batch의 Loss를 다음과 같이 정의하자.
 
@@ -102,8 +110,6 @@ $$ \boxed{g_{\text{global}}=\frac1N\sum_r g_r} $$
 즉, 각 GPU에서 계산한 Gradient를 평균 내면 하나의 GPU에서 전체 Batch를 처리한 것과 수학적으로 동일한 Gradient를 얻을 수 있다.
 
 단, Local Batch의 크기와 Loss 정규화가 동일하다는 가정이다. 부동소수점 연산 순서, Dropout, BatchNorm 등에 의해 실제 결과는 달라질 수 있다.
-
-#### 4.2 직접 Gradient Synchronization 해보기
 
 #### DDP Gradient Synchronization 실험
 
@@ -140,7 +146,7 @@ DDP에서는 각 GPU가 동일한 초기 Parameter와 Optimizer State를 가지�
 
 따라서 매 Step마다 Parameter 전체를 다시 Broadcast할 필요가 없다.
 
-### 5. PyTorch DataParallel vs DistributedDataParallel
+### 1.2 PyTorch DataParallel vs DistributedDataParallel
 
 PyTorch에는 전통적으로 두 가지 Data Parallel API가 존재한다.
 
@@ -156,7 +162,7 @@ PyTorch에는 전통적으로 두 가지 Data Parallel API가 존재한다.
 
 DDP는 DistributedDataParallel의 약자다.
 
-#### 5.1 Process, Rank, World Size
+#### Process, Rank, World Size
 
 서버 2대에 GPU가 각각 4개씩 존재한다고 가정하자.
 
@@ -188,7 +194,7 @@ WORLD_SIZE = 8 · LOCAL_WORLD_SIZE = 4
 
 NCCL은 이러한 Process 사이의 GPU Tensor 통신을 담당한다.
 
-#### 5.2 Rank별 데이터 분할: DistributedSampler {#sec-dp-rank-distributedsampler}
+#### Rank별 데이터 분할: DistributedSampler {#sec-dp-rank-distributedsampler}
 
 Data Parallelism이 성립하려면 각 Rank의 DataLoader가 서로 겹치지 않는 Sample을 읽어야 한다. 모든 Rank가 같은 Sample을 읽으면 Gradient 평균은 한 GPU의 Gradient와 같아지고, GPU를 늘려도 Step당 학습하는 데이터는 늘지 않는다.
 
@@ -231,7 +237,7 @@ Rank마다 Sample 수를 맞추는 이유는 Collective 때문이다. 한 Rank�
 
 LLM 사전학습처럼 미리 Token화한 큰 Token Stream을 읽는 경우에는 Sample 단위 순열 대신 Rank별로 Index 범위나 Offset을 나누어 읽는 Sampler를 쓰기도 한다. 어느 방식이든 "같은 Step에서 Rank마다 다른 데이터, Rank마다 같은 Step 수"라는 조건은 같다.
 
-### 6. DDP 내부 구현 구조
+### 1.3 DDP 내부 구현 구조
 
 DDP가 실제로 하는 일을 순서대로 추적해 보자.
 
@@ -259,13 +265,13 @@ DDP가 실제로 하는 일을 순서대로 추적해 보자.
 
 PyTorch DDP의 핵심은 C++ Reducer와 Autograd Hook이다. Gradient를 모두 계산한 뒤 한꺼번에 통신하는 것이 아니라 준비된 Bucket부터 통신을 시작한다.
 
-#### 6.1 Gradient Bucket이 필요한 이유
+#### Gradient Bucket이 필요한 이유 {#sec-dp-gradient-bucket}
 
 Transformer에는 수백 개에서 수천 개의 Parameter Tensor가 존재할 수 있다.
 
 각각에 대해 All-Reduce를 실행하면 [@sec-distributed-basics]에서 배운 통신 시작 비용 $\alpha$가 반복적으로 발생한다.
 
-$$ T_{\text{comm}}=\alpha+\beta M $$
+$$ t_{\text{comm}}=\alpha+\beta M $$
 
 1000개의 작은 Tensor를 각각 전송한다면 시작 비용만 대략 $1000\alpha$가 발생한다.
 
@@ -299,7 +305,7 @@ Bucket이 너무 작으면 통신 시작 비용이 증가하고, 너무 크면 B
 
 `gradient_as_bucket_view=True`를 사용하면 Gradient가 통신 Bucket의 메모리를 직접 참조하게 하여 별도의 Gradient 복사본을 줄일 수 있다.
 
-### 8. Gradient Accumulation
+### 1.4 Gradient Accumulation
 
 GPU 메모리가 부족해서 한 번에 Batch 32를 처리하지 못한다고 가정하자.
 
@@ -322,9 +328,9 @@ optimizer.step()
 
 각 Microbatch의 크기가 같고 Loss가 평균으로 계산된 경우 `accumulation_steps`로 나누어야 전체 Batch의 평균 Gradient와 일치한다.
 
-#### 8.1 Global Batch Size 공식
+#### Global Batch Size 공식
 
-$$ \boxed{B_{\text{global}}=N_{\text{DP}}\times B_{\text{micro}}\times K} $$
+$$ \boxed{B_{\text{global}}=D\times B_{\mu}\times K} $$
 
 #### Global Batch Size 계산기
 
@@ -345,7 +351,7 @@ viewof gbs_seq = Inputs.radio([1024, 2048, 4096, 8192], {value: 4096, label: "Se
 }
 ```
 
-#### 8.2 DDP의 `no_sync()` {#sec-dp-ddp-no-sync}
+#### DDP의 `no_sync()` {#sec-dp-ddp-no-sync}
 
 Gradient Accumulation을 구현할 때 매 Microbatch마다 All-Reduce를 수행할 필요는 없다.
 
@@ -411,9 +417,9 @@ Gradient Accumulation은 Activation Peak Memory를 낮추고 통신 빈도를 �
 
 또한 작은 Microbatch를 여러 번 실행하는 것이 큰 Batch를 한 번 실행하는 것보다 GPU 연산 효율이 떨어질 수 있다.
 
-## Part 3. DDP의 한계와 ZeRO
+## 2. DDP의 한계와 ZeRO
 
-### 9. DDP의 근본적인 메모리 문제 {#sec-dp-ddp}
+### 2.1 DDP의 근본적인 메모리 문제 {#sec-dp-ddp}
 
 7B 모델을 GPU 8개로 DDP 학습한다고 가정하자.
 
@@ -454,7 +460,7 @@ DDP는 모델을 복제하기 때문이다.
 
 이 질문에서 ZeRO가 출발한다.
 
-### 10. ZeRO: Zero Redundancy Optimizer
+### 2.2 ZeRO: Zero Redundancy Optimizer
 
 ZeRO는 Data Parallelism에서 중복으로 저장되는 Model State를 여러 GPU에 분할하는 방식이다.
 
@@ -519,7 +525,7 @@ ZeRO는 무엇을 분할하느냐에 따라 세 단계로 나뉜다.
 
 여기서 분할하는 것을 Sharding 또는 Partitioning이라고 한다.
 
-### 11. ZeRO Stage 1 {#sec-dp-zero-stage-1}
+### 2.3 ZeRO Stage 1 {#sec-dp-zero-stage-1}
 
 ZeRO-1은 Optimizer State만 분할한다.
 
@@ -540,11 +546,11 @@ Optimizer Step에서는 각 GPU가 자신이 담당하는 Parameter Partition만
 
 그 후 갱신된 Parameter Partition을 All-Gather하여 모든 GPU가 동일한 전체 Parameter를 갖도록 한다.
 
-#### 11.1 메모리 공식
+#### 메모리 공식
 
-$$ M_{\text{ZeRO1}}= 2P+2P+\frac{12P}{N} $$
+$$ M_{\text{ZeRO1}}= 2P_m+2P_m+\frac{12P_m}{N} $$
 
-$$ \boxed{M_{\text{ZeRO1}}=P(4+12/N)} $$
+$$ \boxed{M_{\text{ZeRO1}}=P_m(4+12/N)} $$
 
 7B 모델, GPU 8개라면,
 
@@ -554,13 +560,13 @@ DDP의 112GB에서 38.5GB로 줄어든다.
 
 Optimizer State가 전체 Model State의 상당 부분을 차지하기 때문에 이것만 분할해도 효과가 크다.
 
-식의 각 항은 다음과 같다. 첫 $2P$는 Forward와 Backward에 쓰는 BF16 Parameter 사본이고 모든 GPU가 전체를 가진다. 둘째 $2P$는 BF16 Gradient Buffer다. FP32 Master Weight($4P$)와 Adam $m$, $v$($8P$)는 $12P/N$ 안에서 함께 분할된다.
+식의 각 항은 다음과 같다. 첫 $2P_m$는 Forward와 Backward에 쓰는 BF16 Parameter 사본이고 모든 GPU가 전체를 가진다. 둘째 $2P_m$는 BF16 Gradient Buffer다. FP32 Master Weight($4P_m$)와 Adam $m$, $v$($8P_m$)는 $12P_m/N$ 안에서 함께 분할된다.
 
-#### 11.2 ZeRO-1의 Gradient 동기화와 자료형 흐름 {#sec-dp-zero-gradient}
+#### ZeRO-1의 Gradient 동기화와 자료형 흐름 {#sec-dp-zero-gradient}
 
 ZeRO-1의 한 Step은 다음 순서로 진행된다.
 
-1. **Backward**: 각 GPU가 전체 BF16 Gradient Buffer($2P$)를 채운다.
+1. **Backward**: 각 GPU가 전체 BF16 Gradient Buffer($2P_m$)를 채운다.
 2. **Gradient 동기화**: 각 GPU가 자기 Partition의 평균 Gradient를 얻는다. All-Reduce로 전체 평균을 받은 뒤 자기 Partition만 읽어도 되고, Reduce-Scatter로 자기 Partition만 받아도 된다.
 3. **Optimizer Step**: 각 GPU가 자기 Partition의 FP32 Master Weight를 $m$, $v$와 함께 갱신한다.
 4. **Parameter All-Gather**: 갱신한 FP32 Master Shard를 BF16으로 Cast하고, BF16 Shard를 All-Gather해 전체 BF16 Parameter 사본을 다시 만든다.
@@ -610,15 +616,15 @@ $$ \text{FP32 Master Shard 갱신}\;\rightarrow\;\text{BF16 Cast}\;\rightarrow\;
 }
 ```
 
-GPU 4개, Gradient를 8개 Bucket으로 나눈 단순화된 그림. ZeRO-1은 Backward 동안 BF16 Gradient $2P$를 모두 쌓고, 동기화와 Optimizer Step이 끝날 때까지 전체 Buffer를 유지한다. ZeRO-2는 Bucket마다 Reduce-Scatter 직후 나머지 $(N-1)/N$을 해제하므로 Gradient 메모리가 $2P/N$에 Bucket 하나 정도만 더한 수준을 넘지 않는다. 통신 Bucket Buffer와 Optimizer Step 이후의 Gradient 해제 시점은 구현마다 다르다.
+GPU 4개, Gradient를 8개 Bucket으로 나눈 단순화된 그림. ZeRO-1은 Backward 동안 BF16 Gradient $2P_m$를 모두 쌓고, 동기화와 Optimizer Step이 끝날 때까지 전체 Buffer를 유지한다. ZeRO-2는 Bucket마다 Reduce-Scatter 직후 나머지 $(N-1)/N$을 해제하므로 Gradient 메모리가 $2P_m/N$에 Bucket 하나 정도만 더한 수준을 넘지 않는다. 통신 Bucket Buffer와 Optimizer Step 이후의 Gradient 해제 시점은 구현마다 다르다.
 
-### 12. ZeRO Stage 2 {#sec-dp-zero-stage-2}
+### 2.4 ZeRO Stage 2 {#sec-dp-zero-stage-2}
 
 ZeRO-2는 Optimizer State뿐 아니라 Gradient까지 분할한다.
 
 [@sec-distributed-basics]에서 배운 Reduce-Scatter가 여기에서 핵심적인 역할을 한다.
 
-#### 12.1 All-Reduce 대신 Reduce-Scatter {#sec-dp-all-reduce-reduce-scatter}
+#### All-Reduce 대신 Reduce-Scatter {#sec-dp-all-reduce-reduce-scatter}
 
 각 GPU에서 계산된 Gradient를 다음과 같이 가정하자.
 
@@ -673,25 +679,25 @@ $$ \bar g=\frac1N\sum_{r=0}^{N-1}g_r $$
 
 GPU $i$는 다음 값만 보관하면 된다.
 
-$$ g_i^{\text{shard}}= \bar g[iP/N:(i+1)P/N] $$
+$$ g_i^{\text{shard}}= \bar g[iP_m/N:(i+1)P_m/N] $$
 
 NCCL의 SUM Reduce-Scatter를 사용한다면 평균을 얻기 위한 $N$으로의 나눗셈은 별도로 처리해야 한다.
 
-#### 12.2 왜 전체 Gradient가 필요 없는가?
+#### 왜 전체 Gradient가 필요 없는가?
 
 GPU 0이 Parameter 0\~1의 Optimizer State만 담당한다면 나머지 Parameter의 Gradient는 Optimizer Step에서 사용할 일이 없다.
 
 따라서 전체 Gradient를 동기화하고 복제할 필요 없이, 자신이 업데이트할 Partition의 Gradient만 전달받으면 된다.
 
-이 사실은 ZeRO-1에서도 같다([@sec-dp-zero-gradient]). ZeRO-2가 다른 점은 이 사실을 Backward 도중에 활용한다는 것이다. Bucket의 Gradient가 준비되면 바로 Reduce-Scatter하고, 담당하지 않는 Partition의 Gradient는 그 자리에서 해제한다. 따라서 전체 Gradient Buffer $2P$가 한 시점에 모두 존재하지 않는다.
+이 사실은 ZeRO-1에서도 같다([@sec-dp-zero-gradient]). ZeRO-2가 다른 점은 이 사실을 Backward 도중에 활용한다는 것이다. Bucket의 Gradient가 준비되면 바로 Reduce-Scatter하고, 담당하지 않는 Partition의 Gradient는 그 자리에서 해제한다. 따라서 전체 Gradient Buffer $2P_m$가 한 시점에 모두 존재하지 않는다.
 
 이후 각 GPU는 자신의 Parameter Partition을 업데이트하고 All-Gather로 전체 Parameter를 복원한다.
 
-#### 12.3 메모리 공식
+#### 메모리 공식
 
-$$ M_{\text{ZeRO2}}= 2P+\frac{2P+12P}{N} $$
+$$ M_{\text{ZeRO2}}= 2P_m+\frac{2P_m+12P_m}{N} $$
 
-$$ \boxed{M_{\text{ZeRO2}}=P(2+14/N)} $$
+$$ \boxed{M_{\text{ZeRO2}}=P_m(2+14/N)} $$
 
 7B 모델, GPU 8개라면,
 
@@ -699,11 +705,11 @@ $$ 7(2+14/8)=26.25\text{ GB/GPU} $$
 
 여전히 모든 GPU가 전체 Parameter를 가지고 있다는 것이 한계다.
 
-### 13. ZeRO Stage 3
+### 2.5 ZeRO Stage 3
 
 ZeRO-3에서는 Parameter까지 분할한다.
 
-$$ \boxed{M_{\text{ZeRO3}}=\frac{16P}{N}} $$
+$$ \boxed{M_{\text{ZeRO3}}=\frac{16P_m}{N}} $$
 
 7B 모델, GPU 8개라면,
 
@@ -717,7 +723,7 @@ GPU마다 Parameter의 1/8만 가지고 있다면 어떻게 전체 Linear Layer�
 
 이 원리가 FSDP의 핵심이기도 하다.
 
-### 14. ZeRO Stage별 메모리 계산기
+### 2.6 ZeRO Stage별 메모리 계산기
 
 #### Distributed Training Memory Calculator
 
@@ -782,9 +788,9 @@ GPU 8개를 기준으로 비교하면 다음과 같다.
 
 GPU 수를 늘릴 때 Model State Memory가 이상적으로 $1/N$에 비례해 감소하는 것은 ZeRO-3뿐이다.
 
-## Part 4. FSDP의 내부 동작
+## 3. FSDP의 내부 동작
 
-### 15. Fully Sharded Data Parallelism
+### 3.1 Fully Sharded Data Parallelism
 
 FSDP는 Fully Sharded Data Parallelism의 약자로, PyTorch에서 Parameter, Gradient, Optimizer State를 분할하는 분산 학습 방식이다.
 
@@ -796,7 +802,7 @@ FSDP의 핵심 동작은 세 가지다.
 - **Reshard:** 연산이 끝난 전체 Parameter를 해제하고 Shard만 유지한다.
 - **Reduce-Scatter:** Gradient를 집계하면서 동시에 분할한다.
 
-### 16. Parameter All-Gather와 Tensor Shape
+### 3.2 Parameter All-Gather와 Tensor Shape
 
 다음 Linear Layer를 가정하자.
 
@@ -865,7 +871,7 @@ FSDP는 **저장 관점에서 Parameter를 분할하는 Data Parallelism**이고
 
 이 차이는 다음 [@sec-tensor-parallelism]에서 매우 중요해진다.
 
-### 17. FSDP의 Forward / Backward 전체 생명주기
+### 3.3 FSDP의 Forward / Backward 전체 생명주기
 
 Transformer Block 3개를 GPU 4개에 분산한다고 가정하자.
 
@@ -923,7 +929,7 @@ viewof fsdp_step = Inputs.button([
 
 Block 단위 Full Sharding을 단순화한 예시. 실제로는 Prefetch와 통신 버퍼 때문에 여러 Block이 동시에 복원될 수 있다.
 
-#### 17.1 왜 Backward에서도 Parameter All-Gather가 필요한가? {#sec-dp-backward-parameter-all-gather}
+#### 왜 Backward에서도 Parameter All-Gather가 필요한가? {#sec-dp-backward-parameter-all-gather}
 
 앞서 Linear Layer의 Backward 공식은 다음과 같았다.
 
@@ -937,7 +943,7 @@ Weight Gradient 자체를 계산할 때는 Weight가 필요하지 않을 수 있
 
 따라서 Forward 이후 전체 Weight를 해제했다면 Backward 전에 다시 복원해야 한다.
 
-#### 17.2 Reshard After Forward
+#### Reshard After Forward
 
 FSDP는 Forward 이후 Parameter를 해제할 것인지 선택할 수 있다.
 
@@ -959,11 +965,11 @@ VRAM에 여유가 있다면 Parameter를 유지하여 통신량을 줄일 수 �
 
 FSDP2에서는 `reshard_after_forward`를 통해 이러한 동작을 제어할 수 있다.
 
-### 18. FSDP1 vs FSDP2
+### 3.4 FSDP1 vs FSDP2
 
 PyTorch의 FSDP는 크게 기존 FSDP1과 DTensor 기반의 FSDP2로 구분할 수 있다.
 
-#### 18.1 FSDP1: Flat Parameter
+#### FSDP1: Flat Parameter
 
 다음 세 개의 Parameter Tensor가 있다고 가정하자.
 
@@ -1010,7 +1016,7 @@ GPU 4개라면 각각 7개씩 저장할 수 있다.
 
 이 방식은 통신을 효율적으로 묶을 수 있지만, 원본 Parameter의 Shape과 실제 저장 위치를 추적하기 복잡하다.
 
-#### 18.2 FSDP2: Per-Parameter Sharding {#sec-dp-fsdp2-per-parameter-sharding}
+#### FSDP2: Per-Parameter Sharding {#sec-dp-fsdp2-per-parameter-sharding}
 
 FSDP2는 각 Parameter의 논리적 Shape을 유지하면서 DTensor로 분할한다.
 
@@ -1056,7 +1062,7 @@ DTensor(
 
 즉, Local Tensor만 보더라도 어떤 Global Tensor의 일부인지 알 수 있는 분산 Tensor 추상화다.
 
-#### 18.3 비교
+#### 비교
 
 | 항목          | FSDP1                      | FSDP2                            |
 | ----------- | -------------------------- | -------------------------------- |
@@ -1070,9 +1076,9 @@ DTensor(
 
 FSDP2는 Parameter의 표현 방식과 메모리 관리 방식을 개선한 구현이다. 단순히 FSDP1보다 항상 빠르다는 의미는 아니다.
 
-## Part 5. 통신량과 성능의 수학적 분석
+## 4. 통신량과 성능의 수학적 분석
 
-### 19. DDP와 FSDP의 통신량 비교 {#sec-dp-ddp-fsdp}
+### 4.1 DDP와 FSDP의 통신량 비교 {#sec-dp-ddp-fsdp}
 
 [@sec-distributed-basics]에서 배운 Ring Collective 공식을 다시 사용하자.
 
@@ -1086,7 +1092,7 @@ GPU 수 $N$, 전체 Tensor 크기 $M$이라고 하면 GPU당 송신량은 다음
 
 여기서 $M$은 분할 전 전체 Tensor의 크기다. 수신량도 같은 규모이며, 송신과 수신을 합산하는 방식과 혼동하면 안 된다.
 
-#### 19.1 DDP
+#### DDP
 
 DDP는 Gradient를 All-Reduce한다.
 
@@ -1094,7 +1100,7 @@ Gradient 크기가 $M_g$라면,
 
 $$ \boxed{V_{\text{DDP}}=2\frac{N-1}{N}M_g} $$
 
-#### 19.2 ZeRO-1 / ZeRO-2
+#### ZeRO-1 / ZeRO-2
 
 이상적으로 Gradient Reduce-Scatter와 갱신된 Parameter All-Gather를 사용한다면,
 
@@ -1104,9 +1110,9 @@ Parameter와 Gradient의 자료형이 같다면,
 
 $$ V_{\text{ZeRO1/2}}\approx V_{\text{DDP}} $$
 
-구체적인 ZeRO-1 구현이 Gradient All-Reduce를 사용한다면 Gradient 통신이 $2\frac{N-1}{N}M_g$가 되고, Parameter All-Gather까지 더하면 자료형이 같을 때 DDP의 1.5배가 된다. 위 식은 효율적으로 분할된 Collective를 사용하는 모델이다. 통신량은 ZeRO-1과 ZeRO-2가 같지만, Gradient 메모리는 [@sec-dp-zero-gradient]처럼 ZeRO-1이 $2P$, ZeRO-2가 약 $2P/N$이다.
+구체적인 ZeRO-1 구현이 Gradient All-Reduce를 사용한다면 Gradient 통신이 $2\frac{N-1}{N}M_g$가 되고, Parameter All-Gather까지 더하면 자료형이 같을 때 DDP의 1.5배가 된다. 위 식은 효율적으로 분할된 Collective를 사용하는 모델이다. 통신량은 ZeRO-1과 ZeRO-2가 같지만, Gradient 메모리는 [@sec-dp-zero-gradient]처럼 ZeRO-1이 $2P_m$, ZeRO-2가 약 $2P_m/N$이다.
 
-#### 19.3 ZeRO-3 / FSDP {#sec-dp-zero-fsdp}
+#### ZeRO-3 / FSDP {#sec-dp-zero-fsdp}
 
 Full Sharding에서 Forward와 Backward 모두 Parameter를 복원한다면,
 
@@ -1123,8 +1129,6 @@ $$ \frac{V_{\text{FSDP}}}{V_{\text{DDP}}} =\frac32 $$
 즉, 이상적인 통신량 모델에서 FSDP는 DDP보다 약 50% 더 많은 통신을 수행한다.
 
 다만 FSDP는 메모리 사용량을 크게 줄여 더 큰 Batch와 모델을 사용할 수 있기 때문에 전체 학습 효율이 반드시 떨어지는 것은 아니다.
-
-#### 19.4 통신량 계산기
 
 #### Collective Communication Calculator
 
@@ -1159,21 +1163,21 @@ viewof comm_bw = Inputs.range([10, 900], {value: 100, step: 10, label: "유효 R
 
 GPU당 송신량, Microbatch 1회 및 동기화 1회 기준. Latency, Overlap, 통신 경합, 초기 동기화 등은 제외했다.
 
-### 20. Alpha-Beta Model 적용
+### 4.2 Alpha-Beta Model 적용
 
 Ring All-Gather의 시간은 다음과 같이 근사할 수 있다.
 
-$$ T_{\text{AG}}= (N-1)\alpha+ \frac{N-1}{N}M\beta $$
+$$ t_{\text{AG}}= (N-1)\alpha+ \frac{N-1}{N}M\beta $$
 
 Reduce-Scatter도 유사하다.
 
-$$ T_{\text{RS}}= (N-1)\alpha+ \frac{N-1}{N}M\beta $$
+$$ t_{\text{RS}}= (N-1)\alpha+ \frac{N-1}{N}M\beta $$
 
 $$ \beta=\frac1{\text{Bandwidth}} $$
 
 FSDP에서 Transformer Block마다 두 번의 All-Gather와 한 번의 Reduce-Scatter가 발생한다고 가정하면,
 
-$$ T_{\text{comm}}\approx 3L(N-1)\alpha+ \frac{N-1}{N}(2M_w+M_g)\beta $$
+$$ t_{\text{comm}}\approx 3L(N-1)\alpha+ \frac{N-1}{N}(2M_w+M_g)\beta $$
 
 $L$은 FSDP 통신 Group의 수다.
 
@@ -1183,7 +1187,7 @@ $L$은 FSDP 통신 Group의 수다.
 
 반대로 단위를 너무 크게 설정하면 한 번에 복원해야 하는 Parameter가 많아져 Peak Memory가 증가한다.
 
-### 21. FSDP Wrapping Granularity
+### 4.3 FSDP Wrapping Granularity
 
 7B 모델이 32개의 균등한 Transformer Block으로 구성되어 있다고 단순화하자.
 
@@ -1218,9 +1222,9 @@ Transformer Block 단위로 FSDP를 적용하는 것이 일반적인 출발점�
 
 Attention의 Q, K, V Projection 각각을 별도의 Group으로 분할하는 것이 반드시 더 좋은 것은 아니다.
 
-## Part 7. CPU / NVMe Offloading
+## 5. CPU / NVMe Offloading
 
-### 24. GPU VRAM을 넘어서는 학습
+### 5.1 GPU VRAM을 넘어서는 학습
 
 [@sec-gpu-roofline]의 GPU Memory Hierarchy를 시스템 전체로 확장해 보자.
 
@@ -1262,7 +1266,7 @@ Offloading은 GPU에 모든 Model State를 보관하지 않고 일부를 CPU RAM
 
 실제 Bandwidth는 하드웨어와 Topology, 동시 접근에 따라 달라진다.
 
-### 25. CPU Offloading
+### 5.2 CPU Offloading {#sec-dp-cpu-offloading}
 
 Optimizer State를 CPU에 저장하고 Optimizer Step도 CPU에서 수행할 수 있다.
 
@@ -1293,7 +1297,7 @@ flowchart LR
 
 FSDP2의 `CPUOffloadPolicy`는 분할된 Parameter, Gradient, Optimizer State를 CPU에 두는 정책을 제공한다. 연산에 필요한 Parameter Shard는 GPU로 가져오고 Optimizer Step은 CPU에서 실행한다.
 
-Forward와 Backward는 GPU에 두고 Optimizer Step만 CPU로 보내는 구성은 ZeRO-Offload의 설계다. Forward와 Backward는 연산량이 $O(P\cdot b_{\text{tok}})$로 Token 수에 비례하는 반면, Optimizer Step은 $O(P)$로 Batch와 무관하다. 연산량이 작은 쪽을 CPU에 두면 CPU의 낮은 연산 성능이 병목이 되지 않고, GPU와 주고받는 데이터도 Gradient와 갱신된 Parameter뿐이다.
+Forward와 Backward는 GPU에 두고 Optimizer Step만 CPU로 보내는 구성은 ZeRO-Offload의 설계다. Forward와 Backward는 연산량이 $O(P_m\cdot b_{\text{tok}})$로 Token 수에 비례하는 반면, Optimizer Step은 $O(P_m)$로 Batch와 무관하다. 연산량이 작은 쪽을 CPU에 두면 CPU의 낮은 연산 성능이 병목이 되지 않고, GPU와 주고받는 데이터도 Gradient와 갱신된 Parameter뿐이다.
 
 7B 모델에서 Step당 비용을 따져 보자. 다음을 가정한다: BF16 Gradient와 Parameter를 전송하고, PCIe 4.0의 유효 Bandwidth는 25GB/s이며 두 방향 전송을 겹치지 않는다. CPU Adam은 Parameter당 약 28 Bytes(Master, $m$, $v$ 읽기 12 + 쓰기 12, Gradient 읽기 2, BF16 Parameter 쓰기 2)를 DRAM에서 읽고 쓰며 DRAM Bandwidth는 150GB/s다. GPU는 H100 BF16 Dense 989 TFLOPS의 40%(396 TFLOPS)로 32K Token을 처리한다.
 
@@ -1307,7 +1311,7 @@ Offloading이 추가하는 시간은 1.12 + 1.31 = 2.43초이고 GPU 연산은 3
 
 GPU 연산 시간은 GPU당 Token 수에 비례하지만 전송량과 CPU Optimizer 시간은 일정하다. 따라서 GPU당 Batch가 클수록 Offloading의 상대 비용은 작아진다. 한 Node의 GPU 8개는 PCIe Switch와 CPU 메모리 Bandwidth를 나누어 쓰므로 GPU마다 위 값을 얻지 못할 수 있다. 8개 GPU가 각자 28GB를 동시에 전송하면 Node 전체가 224GB를 옮겨야 한다. NVLink-C2C로 연결된 GH200과 GB200은 이 병목이 훨씬 낮다.
 
-### 26. NVMe Offloading
+### 5.3 NVMe Offloading
 
 CPU RAM까지 부족하다면 NVMe SSD를 Model State의 저장 공간으로 활용할 수 있다.
 
@@ -1373,9 +1377,9 @@ BF16 전송(Parameter당 4 Bytes), CPU Adam은 Parameter당 28 Bytes의 DRAM 트
 
 Offloading은 기본적으로 학습 속도를 높이는 기술이라기보다 **원래는 메모리에 들어가지 않는 모델을 학습 가능하게 만드는 기술**이다.
 
-## Part 9. GPU Topology와 대규모 학습
+## 6. GPU Topology와 대규모 학습
 
-### 30. FSDP가 Multi-node에서 느려지는 이유
+### 6.1 FSDP가 Multi-node에서 느려지는 이유
 
 8개의 GPU가 NVLink 또는 NVSwitch로 연결된 서버 2대가 있다고 가정하자.
 
@@ -1414,21 +1418,21 @@ flowchart LR
 
 Parameter All-Gather와 Gradient Reduce-Scatter는 각 Node 내부(NVLink / NVSwitch)에서만 수행하고, Node 사이에서는 같은 Shard를 가진 GPU끼리 Gradient만 All-Reduce한다.
 
-### 31. Hybrid Sharded Data Parallelism {#sec-dp-hybrid-sharded-data-parallelism}
+### 6.2 Hybrid Sharded Data Parallelism {#sec-dp-hybrid-sharded-data-parallelism}
 
 HSDP는 Node 내부에서는 FSDP를 사용하고 Node 사이에서는 Replica 기반 Data Parallelism을 사용하는 방식이다.
 
 GPU 16개를 다음과 같이 구성한다.
 
-$$ N_{\text{shard}}=8 $$
+$$ D_s=8 $$
 
 $$ N_{\text{replicate}}=2 $$
 
-$$ N_{\text{DP}}=8\times2=16 $$
+$$ D=8\times2=16 $$
 
 GPU당 Model State Memory는,
 
-$$ M_{\text{HSDP}}=\frac{16P}{8} $$
+$$ M_{\text{HSDP}}=\frac{16P_m}{8} $$
 
 Global FSDP처럼 16으로 나누는 것이 아니라 Sharding Group 크기인 8로 나눈다.
 
@@ -1454,8 +1458,6 @@ fully_shard(model, mesh=mesh)
 
 실제 Rank 배치가 물리적인 Node 구성과 일치하는지 확인해야 한다.
 
-#### 31.1 70B 모델의 HSDP 메모리 비교
-
 #### Hybrid Sharding Group 설계
 
 70B Model · 64 GPUs · 16 Bytes/Param
@@ -1478,9 +1480,9 @@ Sharding Group을 크게 만들면 메모리가 감소하지만 더 느린 Netwo
 
 분산 학습에서 GPU 수만 중요한 것이 아니라 **어떤 GPU끼리 어떤 Collective를 수행하는가**가 중요하다.
 
-## Part 6. Activation Memory와 Checkpointing
+## 7. Activation Memory와 Checkpointing
 
-### 22. Model State Memory만 줄이면 충분한가?
+### 7.1 Model State Memory만 줄이면 충분한가?
 
 지금까지 ZeRO와 FSDP로 줄인 것은 주로 Model State Memory다.
 
@@ -1490,14 +1492,14 @@ $$ \begin{aligned} M_{\text{peak}}={}&M_{\text{state}}\\ &+M_{\text{activation}}
 
 Activation Memory는 Data Parallelism에서 일반적으로 GPU 수에 비례하여 자동으로 감소하지 않는다. GPU당 Microbatch Size를 줄이는 경우에 감소한다.
 
-#### 22.1 Transformer Activation Shape {#sec-dp-transformer-activation-shape}
+#### Transformer Activation Shape {#sec-dp-transformer-activation-shape}
 
 Transformer의 주요 차원을 다음과 같이 정의하자.
 
-- $B$: Microbatch Size
+- $B_{\mu}$: Microbatch Size
 - $S$: Sequence Length
 - $H$: Hidden Dimension
-- $A$: Attention Head 수
+- $H_q$: Attention Head 수
 - $I$: Intermediate Dimension
 - $L$: Layer 수
 
@@ -1516,59 +1518,59 @@ $$ M_{\text{hidden}}=BSH\times b $$
 
 Naive Attention Score는,
 
-$$ M_{\text{attention}}=BAS^2\times b $$
+$$ M_{\text{attention}}=B_{\mu}H_qS^2\times b $$
 
 따라서 Sequence Length를 2배 늘리면 Naive Attention Score Memory는 4배 증가한다.
 
-#### 22.2 Layer당 전체 Activation Memory {#sec-dp-layer-activation-memory}
+#### Layer당 전체 Activation Memory {#sec-dp-layer-activation-memory}
 
 개별 Tensor가 아니라 Backward를 위해 Layer 하나가 저장하는 Tensor를 모두 더하면 Layer당 Activation Memory를 얻는다. Korthikanti et al.([Reducing Activation Recomputation in Large Transformer Models](https://arxiv.org/abs/2205.05198), 2022)은 GPT 형태의 Transformer Layer를 기준으로 이 값을 세었다.
 
 전제는 다음과 같다.
 
-- [@sec-dp-transformer-activation-shape]의 기호를 쓴다: $B$ Microbatch Size, $S$ Sequence Length, $H$ Hidden Dimension, $A$ Attention Head 수
+- [@sec-dp-transformer-activation-shape]의 기호를 쓴다: $B_{\mu}$ Microbatch Size, $S$ Sequence Length, $H$ Hidden Dimension, $H_q$ Attention Head 수
 - Activation은 16bit(2 Bytes), Dropout Mask는 원소당 1 Byte
 - MLP Intermediate Dimension은 $4H$, 활성화 함수는 GELU, LayerNorm 2개, Dropout 3개(Attention Score, Attention 출력, MLP 출력)
 - Naive Attention(Score 행렬을 저장), Tensor Parallelism 없음, 재계산 없음
 
 | 위치 | Backward를 위해 저장하는 Tensor | Bytes |
 | --- | --- | --- |
-| Attention | QKV Projection 입력 | $2SBH$ |
-| | Q, K ($QK^T$의 Backward용) | $4SBH$ |
-| | Softmax 출력 | $2AS^2B$ |
-| | Softmax 뒤 Dropout Mask | $AS^2B$ |
-| | Dropout 출력, V (Score × V의 Backward용) | $2AS^2B+2SBH$ |
-| | Output Projection 입력 | $2SBH$ |
-| | Output Dropout Mask | $SBH$ |
-| MLP | 첫 Linear 입력 | $2SBH$ |
-| | GELU 입력 ($4H$ 차원) | $8SBH$ |
-| | 둘째 Linear 입력 ($4H$ 차원) | $8SBH$ |
-| | Dropout Mask | $SBH$ |
-| LayerNorm | LayerNorm 2개의 입력 | $4SBH$ |
+| Attention | QKV Projection 입력 | $2SB_{\mu}H$ |
+| | Q, K ($QK^T$의 Backward용) | $4SB_{\mu}H$ |
+| | Softmax 출력 | $2H_qS^2B_{\mu}$ |
+| | Softmax 뒤 Dropout Mask | $H_qS^2B_{\mu}$ |
+| | Dropout 출력, V (Score × V의 Backward용) | $2H_qS^2B_{\mu}+2SB_{\mu}H$ |
+| | Output Projection 입력 | $2SB_{\mu}H$ |
+| | Output Dropout Mask | $SB_{\mu}H$ |
+| MLP | 첫 Linear 입력 | $2SB_{\mu}H$ |
+| | GELU 입력 ($4H$ 차원) | $8SB_{\mu}H$ |
+| | 둘째 Linear 입력 ($4H$ 차원) | $8SB_{\mu}H$ |
+| | Dropout Mask | $SB_{\mu}H$ |
+| LayerNorm | LayerNorm 2개의 입력 | $4SB_{\mu}H$ |
 
-Attention 부분은 $11SBH+5AS^2B$, MLP는 $19SBH$, LayerNorm은 $4SBH$다. 모두 더하면,
+Attention 부분은 $11SB_{\mu}H+5H_qS^2B_{\mu}$, MLP는 $19SB_{\mu}H$, LayerNorm은 $4SB_{\mu}H$다. 모두 더하면,
 
-$$ \boxed{M_{\text{layer}}=SBH\left(34+\frac{5AS}{H}\right)\ \text{Bytes}} $$
+$$ \boxed{M_{\text{layer}}=SB_{\mu}H\left(34+\frac{5H_qS}{H}\right)\ \text{Bytes}} $$
 
 논문 표기($s$, $b$, $h$, $a$)로는 $sbh\,(34+5as/h)$다. $L$개 Layer의 Activation은 대략 $L\cdot M_{\text{layer}}$이고, Embedding과 마지막 Logits은 별도로 더한다.
 
 두 항은 성격이 다르다.
 
-- $34SBH$ 항은 Sequence Length에 선형으로 늘어난다.
-- $5AS^2B$ 항은 Attention Score에서 오며 Sequence Length의 제곱으로 늘어난다.
+- $34SB_{\mu}H$ 항은 Sequence Length에 선형으로 늘어난다.
+- $5H_qS^2B_{\mu}$ 항은 Attention Score에서 오며 Sequence Length의 제곱으로 늘어난다.
 
-**FlashAttention을 쓰면 $5AS/H$ 항이 사라진다.** FlashAttention은 $S\times S$ Score를 저장하지 않고 Backward에서 Tile 단위로 다시 계산한다. 저장하는 것은 Q, K, V, 출력과 Row별 Softmax 통계($BAS$개 원소)뿐이므로, Layer당 Activation은 약 $34SBH$ Bytes가 된다.
+**FlashAttention을 쓰면 $5H_qS/H$ 항이 사라진다.** FlashAttention은 $S\times S$ Score를 저장하지 않고 Backward에서 Tile 단위로 다시 계산한다. 저장하는 것은 Q, K, V, 출력과 Row별 Softmax 통계($B_{\mu}H_qS$개 원소)뿐이므로, Layer당 Activation은 약 $34SB_{\mu}H$ Bytes가 된다.
 
-수치로 확인해 보자. $B=1$, $S=4096$, $H=4096$, $A=32$, Layer 32개라면 $SBH=16{,}777{,}216$이다.
+수치로 확인해 보자. $B_{\mu}=1$, $S=4096$, $H=4096$, $H_q=32$, Layer 32개라면 $SB_{\mu}H=16{,}777{,}216$이다.
 
 | Attention 구현 | Layer당 Activation | 32 Layer 합계 |
 | --- | --- | --- |
-| Naive Attention | $34SBH+5AS^2B\approx570\text{MB}+2.68\text{GB}\approx3.25$GB | 약 104GB |
-| FlashAttention | $34SBH\approx570$MB | 약 18.3GB |
+| Naive Attention | $34SB_{\mu}H+5H_qS^2B_{\mu}\approx570\text{MB}+2.68\text{GB}\approx3.25$GB | 약 104GB |
+| FlashAttention | $34SB_{\mu}H\approx570$MB | 약 18.3GB |
 
 Hidden 4096, 32 Layer는 약 7B 규모의 모델이다. 이 모델의 Model State 112GB([@sec-train-parameter])와 비교해도, FlashAttention을 쓴 Activation 18GB는 Sequence 하나짜리 Microbatch에서 이미 무시할 수 없는 크기다. 그리고 이 값은 Data Parallelism의 GPU 수와 무관하다.
 
-계수 34는 위의 구조를 전제로 한 값이다. Llama 계열처럼 Dropout이 없고 SwiGLU MLP와 RMSNorm을 쓰는 모델에서는 계수가 달라진다. 예를 들어 Dropout이 없으면 Mask 항($2SBH$와 $AS^2B$)과 Dropout 출력($2AS^2B$)이 빠지고, SwiGLU는 Intermediate Tensor 2개(Gate와 Up Projection 출력)를 저장하므로 MLP 항이 바뀐다. 다른 구조에서는 위 표처럼 "Backward가 다시 읽는 Tensor"를 하나씩 세어 같은 방식으로 계산한다.
+계수 34는 위의 구조를 전제로 한 값이다. Llama 계열처럼 Dropout이 없고 SwiGLU MLP와 RMSNorm을 쓰는 모델에서는 계수가 달라진다. 예를 들어 Dropout이 없으면 Mask 항($2SB_{\mu}H$와 $H_qS^2B_{\mu}$)과 Dropout 출력($2H_qS^2B_{\mu}$)이 빠지고, SwiGLU는 Intermediate Tensor 2개(Gate와 Up Projection 출력)를 저장하므로 MLP 항이 바뀐다. 다른 구조에서는 위 표처럼 "Backward가 다시 읽는 Tensor"를 하나씩 세어 같은 방식으로 계산한다.
 
 [@sec-tensor-parallelism]은 Tensor Parallelism과 Sequence Parallelism이 이 식의 각 항을 어떻게 나누는지 다루고, [@sec-pipeline-parallelism]은 이 식으로 Pipeline 첫 Stage가 보관하는 Activation을 계산한다.
 
@@ -1601,9 +1603,9 @@ viewof act_l = Inputs.range([1, 128], {value: 32, step: 1, label: "Layer 수"})
 }
 ```
 
-BF16, Head Dimension 128 기준. 위 4개 카드는 개별 Tensor의 크기이고, 아래 4개 카드는 [@sec-dp-layer-activation-memory]의 $SBH(34+5AS/H)$ 공식(재계산 없음, Tensor Parallelism 없음)으로 계산한 Layer당 전체 Activation이다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않으므로 $5AS/H$ 항을 뺐다.
+BF16, Head Dimension 128 기준. 위 4개 카드는 개별 Tensor의 크기이고, 아래 4개 카드는 [@sec-dp-layer-activation-memory]의 $SB_{\mu}H(34+5H_qS/H)$ 공식(재계산 없음, Tensor Parallelism 없음)으로 계산한 Layer당 전체 Activation이다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않으므로 $5H_qS/H$ 항을 뺐다.
 
-### 23. Activation Checkpointing {#sec-dp-activation-checkpointing}
+### 7.2 Activation Checkpointing {#sec-dp-activation-checkpointing}
 
 일반적인 Backward에서는 Forward 중간 결과를 사용한다.
 
@@ -1635,12 +1637,12 @@ Activation Checkpointing은 중간 결과를 저장하지 않고 Backward에서 
 
 저장하지 않은 중간 Activation은 Backward 과정에서 재계산한다.
 
-#### 23.1 수학적 Memory-Compute Trade-off {#sec-dp-memory-compute-trade-off}
+#### 수학적 Memory-Compute Trade-off {#sec-dp-memory-compute-trade-off}
 
 Checkpointing의 메모리를 계산하려면 크기를 두 가지로 구분해야 한다.
 
-- $c$: 구간 경계에서 저장하는 Tensor의 크기. Transformer Block 단위라면 Block 입력 Hidden State 하나이므로 BF16 기준 $c=2SBH$ Bytes다.
-- $M_a$: Layer 하나가 Backward를 위해 저장하는 Activation 전체. [@sec-dp-layer-activation-memory]의 $M_{\text{layer}}=SBH(34+5AS/H)$다.
+- $c$: 구간 경계에서 저장하는 Tensor의 크기. Transformer Block 단위라면 Block 입력 Hidden State 하나이므로 BF16 기준 $c=2SB_{\mu}H$ Bytes다.
+- $M_a$: Layer 하나가 Backward를 위해 저장하는 Activation 전체. [@sec-dp-layer-activation-memory]의 $M_{\text{layer}}=SB_{\mu}H(34+5H_qS/H)$다.
 
 Checkpointing이 없으면 $L$개 Layer의 Activation을 모두 저장한다.
 
@@ -1656,7 +1658,7 @@ $$ -\frac{Lc}{k^2}+M_a=0 \quad\Longrightarrow\quad k^*=\sqrt{\frac{Lc}{M_a}} $$
 
 **경계 Tensor와 내부 Activation의 크기가 비슷한 경우**, 즉 $c\approx M_a$일 때는 $k^*=\sqrt L$이고 $M_{\text{checkpoint}}\approx2\sqrt L\,M_a=O(\sqrt L)$이다. Chen et al.(2016)의 $\sqrt L$ 결과는 이처럼 각 연산의 출력 하나가 다음 연산에 필요한 전부인 연산 사슬을 전제로 한다.
 
-**Transformer Block은 경계 Tensor가 내부 Activation보다 훨씬 작다.** FlashAttention을 쓰면 $c/M_a=2SBH/34SBH\approx1/17$이다. [@sec-dp-layer-activation-memory]의 예($B=1$, $S=H=4096$, $L=32$)에 대입하면 $c\approx33.5$MB, $M_a\approx570$MB이고 $k^*=\sqrt{32/17}\approx1.4$다.
+**Transformer Block은 경계 Tensor가 내부 Activation보다 훨씬 작다.** FlashAttention을 쓰면 $c/M_a=2SB_{\mu}H/34SB_{\mu}H\approx1/17$이다. [@sec-dp-layer-activation-memory]의 예($B_{\mu}=1$, $S=H=4096$, $L=32$)에 대입하면 $c\approx33.5$MB, $M_a\approx570$MB이고 $k^*=\sqrt{32/17}\approx1.4$다.
 
 | 구간 길이 $k$ | $M_{\text{checkpoint}}$ (FlashAttention) |
 | --- | --- |
@@ -1711,29 +1713,29 @@ $c=M_a$이면 최적점은 $k=\sqrt{64}=8$이고, $c=M_a/17$이면 최적점은 
 
 #### Selective Activation Recomputation
 
-Block 전체를 재계산하지 않고 일부 Tensor만 골라 재계산할 수도 있다. Korthikanti et al.(2022)은 [@sec-dp-layer-activation-memory] 공식에서 $5AS^2B$ 항, 즉 Softmax 출력, Dropout Mask, Dropout 출력만 버리고 Backward에서 다시 계산하는 Selective Activation Recomputation을 제안했다. 이 Tensor들은 메모리는 크지만 다시 만드는 데 드는 연산은 Linear Layer보다 비교적 작으므로, Layer당 Activation을 $34SBH$로 줄이면서 추가 연산은 Block 전체 재계산보다 훨씬 작다.
+Block 전체를 재계산하지 않고 일부 Tensor만 골라 재계산할 수도 있다. Korthikanti et al.(2022)은 [@sec-dp-layer-activation-memory] 공식에서 $5H_qS^2B_{\mu}$ 항, 즉 Softmax 출력, Dropout Mask, Dropout 출력만 버리고 Backward에서 다시 계산하는 Selective Activation Recomputation을 제안했다. 이 Tensor들은 메모리는 크지만 다시 만드는 데 드는 연산은 Linear Layer보다 비교적 작으므로, Layer당 Activation을 $34SB_{\mu}H$로 줄이면서 추가 연산은 Block 전체 재계산보다 훨씬 작다.
 
-FlashAttention은 Backward에서 Score를 Tile 단위로 다시 계산하므로 같은 재계산을 Kernel 안에서 이미 수행한다. FlashAttention을 쓰는 모델에서 Selective Recomputation으로 더 줄일 항목은 남은 $34SBH$ 중 어떤 Tensor를 버릴지의 선택이 된다. PyTorch는 `torch.utils.checkpoint.create_selective_checkpoint_contexts`로 연산별 저장·재계산 정책을 지정하는 API를 제공한다.
+FlashAttention은 Backward에서 Score를 Tile 단위로 다시 계산하므로 같은 재계산을 Kernel 안에서 이미 수행한다. FlashAttention을 쓰는 모델에서 Selective Recomputation으로 더 줄일 항목은 남은 $34SB_{\mu}H$ 중 어떤 Tensor를 버릴지의 선택이 된다. PyTorch는 `torch.utils.checkpoint.create_selective_checkpoint_contexts`로 연산별 저장·재계산 정책을 지정하는 API를 제공한다.
 
-#### 23.2 연산량은 얼마나 증가하는가?
+#### 연산량은 얼마나 증가하는가?
 
 기존 학습 연산량을 다음과 같이 가정하자.
 
-$$ C_{\text{forward}}\approx2PT $$
+$$ C_{\text{forward}}\approx2P_mN_{\text{tok}} $$
 
-$$ C_{\text{backward}}\approx4PT $$
+$$ C_{\text{backward}}\approx4P_mN_{\text{tok}} $$
 
 전체 Forward를 한 번 추가 재계산한다면,
 
-$$ C_{\text{checkpoint}}\approx8PT $$
+$$ C_{\text{checkpoint}}\approx8P_mN_{\text{tok}} $$
 
-$$ \frac{8PT}{6PT}\approx1.33 $$
+$$ \frac{8P_mN_{\text{tok}}}{6P_mN_{\text{tok}}}\approx1.33 $$
 
 즉, Dense 연산 중심의 근사 모델에서 약 33%의 추가 FLOPs가 발생한다.
 
 실제 실행 시간이 반드시 33% 증가하는 것은 아니다. 재계산 범위, 통신 Overlap, Kernel 효율 등에 따라 달라진다.
 
-#### 23.3 PyTorch 구현
+#### PyTorch 구현
 
 ```python
 from torch.utils.checkpoint import checkpoint
@@ -1750,15 +1752,15 @@ class Transformer(nn.Module):
         return x
 ```
 
-이 코드는 모든 Block마다 Checkpoint를 두는 $k=1$ 설정이다. [@sec-dp-memory-compute-trade-off]의 계산처럼 Block 입력($2SBH$)이 Block 내부 Activation($34SBH$ 이상)보다 훨씬 작기 때문에 이 설정이 효과적이다.
+이 코드는 모든 Block마다 Checkpoint를 두는 $k=1$ 설정이다. [@sec-dp-memory-compute-trade-off]의 계산처럼 Block 입력($2SB_{\mu}H$)이 Block 내부 Activation($34SB_{\mu}H$ 이상)보다 훨씬 작기 때문에 이 설정이 효과적이다.
 
 `use_reentrant=False`를 우선 사용하는 것이 일반적으로 권장된다.
 
 FSDP와 Checkpointing을 함께 사용하면 재계산 과정에서 Parameter All-Gather가 추가로 발생할 가능성이 있다. 따라서 Checkpoint와 FSDP Group의 경계를 어떻게 배치하는지도 성능에 영향을 준다.
 
-## Part 8. 실제 PyTorch 구현
+## 8. 실제 PyTorch 구현
 
-### 27. DDP와 FSDP2를 비교할 수 있는 학습 코드 {#sec-dp-ddp-fsdp2}
+### 8.1 DDP와 FSDP2를 비교할 수 있는 학습 코드 {#sec-dp-ddp-fsdp2}
 
 하나의 스크립트에서 Single GPU, DDP, FSDP2를 선택하여 실험할 수 있도록 구성해 보자.
 
@@ -1776,7 +1778,7 @@ FSDP와 Checkpointing을 함께 사용하면 재계산 과정에서 Parameter Al
 
 실제 Dataset 대신 Synthetic Token을 사용한다. 모델 품질이 아니라 분산 학습 시스템의 성능을 측정하기 위해서다.
 
-#### 27.1 모델 구현
+#### 모델 구현
 
 `model.py`
 
@@ -1865,7 +1867,7 @@ class Transformer(nn.Module):
 
 이 모델은 분산 학습 실습용이다. 실제 LLM에 필요한 RoPE 등의 Positional Encoding과 고급 아키텍처 구성은 의도적으로 생략했다.
 
-#### 27.2 Training Script {#sec-dp-training-script}
+#### Training Script {#sec-dp-training-script}
 
 `train.py`
 
@@ -2043,7 +2045,7 @@ Seed는 두 용도로 나누어 쓴다. `torch.manual_seed(0)`은 모든 Rank에
 
 실제 Multi-GPU 환경에서 실행 검증하지는 않았으며, 설치된 PyTorch 버전과 Offloading·Checkpointing 조합에 따라 조정이 필요할 수 있다.
 
-#### 27.3 실행 명령어
+#### 실행 명령어
 
 Single GPU:
 
@@ -2107,7 +2109,7 @@ torchrun \
 
 실습 코드의 FP32 원본 Parameter와 FP32 Gradient Reduction 설정은 앞서 사용한 전통적인 16 Bytes/Param의 세부 구성과 다르다. 따라서 메모리와 통신량을 비교할 때 실제 Dtype을 확인해야 한다.
 
-### 28. 직접 Reduce-Scatter와 All-Gather 구현하기
+### 8.2 직접 Reduce-Scatter와 All-Gather 구현하기
 
 FSDP 내부 원리를 이해하려면 고수준 API를 사용하기 전에 직접 Collective를 호출해 보는 것이 좋다.
 
@@ -2190,7 +2192,7 @@ torchrun \
 
 이 짧은 코드가 ZeRO와 FSDP의 Sharded Optimizer를 이해하는 핵심 실습이다.
 
-#### Critical Batch Size와 DP 확장의 한계
+## 9. Critical Batch Size와 DP 확장의 한계 {#sec-dp-critical-batch-size}
 
 Weak Scaling 그래프의 Throughput(Tokens/s)이 GPU 수에 비례해 늘어도, 학습이 그만큼 빨리 끝나지는 않는다. Global Batch가 커지면 Step당 Gradient가 더 정확해지지만, 그 정확도가 Loss 감소로 이어지는 정도에는 한계가 있기 때문이다.
 
@@ -2220,19 +2222,19 @@ $$ \boxed{S=S_{\min}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\l
 
 논문은 $B_{\text{crit}}$가 $B_{\text{simple}}$로 대략 예측된다고 보고한다. 그리고 학습이 진행되어 Loss가 낮아질수록 Noise Scale이 커진다는 점도 관찰했다. 학습 초반에는 작은 Batch로 시작해 점차 키우는 Batch Size Ramp-up이 이 관찰과 맞는다.
 
-**DP 확장과의 관계.** Weak Scaling에서 GPU당 Token 수 $b_{\text{tok}}$을 고정하고 DP 차수 $N_{\text{DP}}$를 늘리면 Global Batch는 $B=N_{\text{DP}}\,b_{\text{tok}}$로 커진다. 한 Step의 시간이 일정하다면 학습 시간은 Step 수 $S$에 비례하므로,
+**DP 확장과의 관계.** Weak Scaling에서 GPU당 Token 수 $b_{\text{tok}}$을 고정하고 DP 차수 $D$를 늘리면 Global Batch는 $B=D\,b_{\text{tok}}$로 커진다. 한 Step의 시간이 일정하다면 학습 시간은 Step 수 $S$에 비례하므로,
 
-$$ \frac{T_{\text{train}}(N_{\text{DP}})}{T_{\text{train}}(1)}=\frac{1+B_{\text{crit}}/(N_{\text{DP}}b_{\text{tok}})}{1+B_{\text{crit}}/b_{\text{tok}}} $$
+$$ \frac{t_{\text{train}}(D)}{t_{\text{train}}(1)}=\frac{1+B_{\text{crit}}/(Db_{\text{tok}})}{1+B_{\text{crit}}/b_{\text{tok}}} $$
 
-$N_{\text{DP}}b_{\text{tok}}$이 $B_{\text{crit}}$를 넘어서면 GPU를 더 넣어도 학습 시간은 $S_{\min}$ 근처에서 거의 줄지 않고, 처리하는 Token 수(연산 비용)만 늘어난다.
+$Db_{\text{tok}}$이 $B_{\text{crit}}$를 넘어서면 GPU를 더 넣어도 학습 시간은 $S_{\min}$ 근처에서 거의 줄지 않고, 처리하는 Token 수(연산 비용)만 늘어난다.
 
 [@sec-mdp-gpu-token]의 조건과 합치면 DP 확장의 상한이 드러난다. Node 간 DP에서는 통신을 숨기기 위해 $b_{\text{tok}}\gtrsim7{,}900$이 필요했으므로, DP 차수 1,024에서는 Global Batch가 최소 $1024\times7912\approx8.1$M Token이 된다. 이 값이 해당 학습의 $B_{\text{crit}}$보다 크면 GPU를 1,024개로 늘린 이득 대부분이 데이터 낭비로 사라진다. GPU당 Token 수를 줄이면 Batch는 작아지지만 통신이 드러난다.
 
-Tensor Parallelism과 Pipeline Parallelism은 Sample 하나의 연산을 여러 GPU에 나누므로, 전체 GPU 수를 늘리면서도 DP 차수 $N_{\text{DP}}=N/(\text{TP}\times\text{PP})$와 Global Batch를 작게 유지할 수 있다. 메모리 외에 이것이 DP만으로 GPU 수천 개를 쓰지 않는 두 번째 이유다.
+Tensor Parallelism과 Pipeline Parallelism은 Sample 하나의 연산을 여러 GPU에 나누므로, 전체 GPU 수를 늘리면서도 DP 차수 $D=N/(T\cdot P)$와 Global Batch를 작게 유지할 수 있다. 메모리 외에 이것이 DP만으로 GPU 수천 개를 쓰지 않는 두 번째 이유다.
 
 Batch를 키울 때는 Learning Rate도 함께 조정해야 한다. Goyal et al.([Accurate, Large Minibatch SGD](https://arxiv.org/abs/1706.02677), 2017)은 SGD에서 Batch에 비례해 Learning Rate를 키우고 초반에 Warmup을 두는 방법으로 ImageNet을 Batch 8,192까지 학습했다. 이런 조정 규칙은 Step당 진전을 Batch에 맞추는 방법이며, $B\gg B_{\text{crit}}$에서 Step 수가 $S_{\min}$ 아래로 줄지 않는다는 한계는 그대로다.
 
-#### Critical Batch Size 시뮬레이터
+### 9.1 Critical Batch Size 시뮬레이터
 
 ```{ojs}
 viewof cbs_crit = Inputs.range([0.5, 32], {value: 4, step: 0.5, label: "가정한 B_crit (M Tokens)"})
@@ -2275,9 +2277,9 @@ viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024,
 
 $B_{\text{crit}}$는 모델, 데이터, 목표 Loss에 따라 달라지는 값이며 슬라이더의 값은 가정이다. 곡선은 McCandlish et al.의 $S$-$E$ 관계식을 그대로 그린 것이다.
 
-### 37. 실무에서 놓치기 쉬운 문제
+## 10. 실무에서 놓치기 쉬운 문제
 
-#### 37.1 Loss 정규화
+### 10.1 Loss 정규화
 
 LLM 학습에서는 각 Rank가 서로 다른 수의 유효 Token을 가질 수 있다.
 
@@ -2299,11 +2301,11 @@ $$ \mathcal L_r= \frac{N\sum_{i\in D_r}\ell_i} {\sum_r n_r} $$
 
 Gradient Accumulation까지 사용하는 경우 분모는 전체 Accumulation Window의 유효 Token 수를 반영해야 한다.
 
-#### 37.2 Gradient Clipping
+### 10.2 Gradient Clipping
 
 전체 Gradient Norm은,
 
-$$ \|g\|_2= \sqrt{\sum_{i=1}^{P}g_i^2} $$
+$$ \|g\|_2= \sqrt{\sum_{i=1}^{P_m}g_i^2} $$
 
 Sharded Gradient에서는 각 GPU가 자신의 Gradient 제곱합을 계산한 뒤 All-Reduce해야 전체 Norm을 구할 수 있다.
 
@@ -2313,7 +2315,7 @@ $$ \|g\|_2= \sqrt{\sum_r\|g_r\|_2^2} $$
 
 FSDP에서는 해당 버전의 Sharding-aware Gradient Clipping API를 사용해야 한다.
 
-#### 37.3 FSDP의 Gradient Accumulation
+### 10.3 FSDP의 Gradient Accumulation
 
 DDP에서는 Gradient Accumulation 중 통신을 생략해도 기존 Gradient가 이미 전체 모델 크기이므로 메모리 구조가 크게 달라지지 않는다.
 
@@ -2323,7 +2325,7 @@ DDP에서는 Gradient Accumulation 중 통신을 생략해도 기존 Gradient가
 
 따라서 FSDP에서는 Accumulation Steps를 늘렸을 때 통신량뿐 아니라 Peak Memory도 측정해야 한다.
 
-#### 37.4 Optimizer State 초기화
+### 10.4 Optimizer State 초기화
 
 Adam State는 일반적으로 첫 번째 Optimizer Step에서 생성된다.
 
@@ -2345,9 +2347,9 @@ torch.cuda.max_memory_reserved()
 
 `nvidia-smi`는 CUDA Context와 PyTorch 외부 할당 등도 포함할 수 있으므로 세 값은 일치하지 않을 수 있다.
 
-## Part 11. 실제 분산 학습 설계
+## 11. 실제 분산 학습 설계
 
-### 38. 어떤 상황에서 어떤 방식을 선택해야 하는가?
+### 11.1 어떤 상황에서 어떤 방식을 선택해야 하는가?
 
 ```{mermaid}
 flowchart TB
@@ -2366,7 +2368,7 @@ flowchart TB
 
 이것은 일반적인 선택 순서다. 실제로는 GPU 간 Bandwidth와 모델 구조, 학습 목표에 따라 선택이 달라질 수 있다.
 
-### 39. RTX 3090 24GB 환경을 기준으로 생각해 보기
+### 11.2 RTX 3090 24GB 환경을 기준으로 생각해 보기
 
 지금까지의 계산을 RTX 3090 24GB 환경에 적용해 보자.
 
@@ -2389,7 +2391,7 @@ CPU Offloading, Optimizer State 저정밀도화, LoRA/QLoRA 등을 고려해야 
 
 GPU가 한 개뿐이라면 FSDP 자체의 Sharding 효과는 없지만, Mixed Precision, Activation Checkpointing, CPU Offloading 실험은 가능하다.
 
-### 40. 70B 모델을 GPU 16개로 학습한다면?
+### 11.3 70B 모델을 GPU 16개로 학습한다면?
 
 GPU당 80GB VRAM을 가정하자.
 
@@ -2422,61 +2424,67 @@ GPU당 남는 메모리는 명목상 10GB 정도다.
 
 ## 핵심 정리
 
+이 장의 핵심 수식은 다음과 같다.
 
-이번 Chapter의 핵심 공식은 다음과 같다.
+**① Global Batch Size**
 
-**Global Batch Size**
+$$ B_{\text{global}}=D\,B_{\mu}K $$
 
-$$ B_{\text{global}}=N_{\text{DP}}B_{\text{micro}}K $$
+$D$는 DP degree, $B_{\mu}$는 GPU당 Microbatch 크기, $K$는 Gradient Accumulation 횟수다.
 
-**Gradient Synchronization**
+**② Gradient 동기화**
 
-$$ g=\frac1N\sum_{r=0}^{N-1}g_r $$
+$$ g=\frac1N\sum_{r=0}^{N-1}g_r,\qquad t_{\text{comm}}=\alpha+\beta M $$
 
-**Model State Memory**
+DDP는 Rank별 Gradient를 평균하며, Tensor마다 통신하면 $\alpha$가 반복되므로 Gradient를 Bucket으로 묶어 Collective 호출 횟수를 줄이고 Backward와 겹친다.
 
-$$ \begin{aligned} M_{\text{DDP}}&=16P\\ M_{\text{ZeRO1}}&=(4+12/N)P\\ M_{\text{ZeRO2}}&=(2+14/N)P\\ M_{\text{ZeRO3}}&=16P/N \end{aligned} $$
+**③ Model State Memory**
 
-전통적인 Mixed Precision Adam, 16 Bytes/Param 기준.
+$$ \begin{aligned} M_{\text{DDP}}&=16P_m\\ M_{\text{ZeRO1}}&=(4+12/N)P_m\\ M_{\text{ZeRO2}}&=(2+14/N)P_m\\ M_{\text{ZeRO3}}&=16P_m/N \end{aligned} $$
 
-**Communication Volume**
+전통적인 Mixed Precision Adam, 16 Bytes/Param 기준이다. 분할하는 대상이 Optimizer State, Gradient, Parameter로 늘어날수록 GPU당 메모리가 줄어든다.
 
-$$ V_{\text{DDP}}=2\frac{N-1}{N}M $$
+**④ Communication Volume**
 
-$$ V_{\text{FSDP}}=3\frac{N-1}{N}M $$
+$$ V_{\text{DDP}}=2\frac{N-1}{N}M,\qquad V_{\text{FSDP}}=3\frac{N-1}{N}M $$
 
-동일한 Parameter/Gradient 통신 Dtype, Forward/Backward 재복원 기준.
+동일한 Parameter/Gradient 통신 Dtype, Forward/Backward 재복원 기준이며, FSDP는 DDP의 1.5배를 통신하는 대신 Parameter까지 분할한다.
 
-**Layer당 Activation Memory** (Korthikanti et al. 2022, 재계산·TP 없음, 16bit)
+**⑤ Layer당 Activation Memory** (Korthikanti et al. 2022, 재계산·TP 없음, 16bit)
 
-$$ M_{\text{layer}}=SBH\left(34+\frac{5AS}{H}\right) $$
+$$ M_{\text{layer}}=SB_{\mu}H\left(34+\frac{5H_qS}{H}\right) $$
 
-FlashAttention을 쓰면 $5AS/H$ 항이 빠진다.
+FlashAttention을 쓰면 $5H_qS/H$ 항이 빠지고, Activation Checkpointing은 이 값을 저장하는 대신 Backward에서 Forward를 다시 계산한다.
 
-**Critical Batch Size** (McCandlish et al. 2018)
+**⑥ Critical Batch Size** (McCandlish et al. 2018)
 
 $$ S=S_{\min}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right) $$
 
-### 핵심적인 사고방식
+Global Batch $B$가 $B_{\text{crit}}$보다 커지면 Step 수는 $S_{\min}$ 아래로 줄지 않고 처리하는 Sample 수만 늘어난다.
 
-DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지만 GPU 메모리에 무엇을 언제 보관하느냐가 다르다.
+**⑦ CPU Offloading의 추가 시간**
 
-| 기술                    | 절약하거나 개선하는 자원       | 대가               |
-| --------------------- | ------------------- | ---------------- |
-| DDP                   | 학습 시간               | Model State 복제   |
-| ZeRO                  | Model State Memory  | 통신 및 관리 비용       |
-| FSDP                  | Parameter까지 포함한 메모리 | 반복적인 All-Gather  |
-| Mixed Precision       | 메모리와 연산량            | 수치 정밀도           |
-| Checkpointing         | Activation Memory   | 재계산              |
-| Offloading            | GPU VRAM            | PCIe 및 I/O 비용    |
-| Prefetching           | 통신 대기 시간            | 추가 Buffer Memory |
-| Gradient Accumulation | Microbatch Memory   | 순차 실행 비용         |
+$$ t_{\text{offload}}=\frac{4P_m}{\text{BW}_{\text{PCIe}}}+\frac{28P_m}{\text{BW}_{\text{DRAM}}} $$
 
-표의 기술은 모두 한 자원을 아끼는 대신 다른 자원을 더 쓴다. 대규모 학습 최적화는 Compute, Memory Capacity, Memory Bandwidth, Network Bandwidth 중 어디에 병목을 둘지 정해 전체 학습 비용을 최소화하는 문제이고, [@sec-gpu-roofline]의 Roofline Model을 분산 학습 시스템 전체로 넓힌 것이다.
+BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당 28 Bytes의 DRAM 트래픽)이 겹치지 않는다고 가정한 값이다. 이 장의 기술은 모두 한 자원을 아끼는 대신 다른 자원을 더 쓴다.
 
 ## 이해도 확인
 
-**1. 7B 모델을 DDP로 GPU 8개에 학습하면 GPU당 Model State Memory는 어떻게 되는가?**
+**1. DDP가 Gradient를 Tensor마다 All-Reduce하지 않고 Bucket으로 묶어서 All-Reduce하는 가장 직접적인 이유는?**
+
+- 통신 시작 비용 $\alpha$가 Tensor마다 반복되는 것을 줄이려고
+- Gradient 메모리를 $1/N$로 줄이려고
+- Optimizer State를 분할하려고
+- Parameter를 GPU마다 다르게 초기화하려고
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 통신 시작 비용 $\alpha$가 Tensor마다 반복되는 것을 줄이려고
+
+해설([@sec-dp-gradient-bucket]): Tensor 수백~수천 개를 각각 전송하면 시작 비용이 Tensor 수만큼 발생한다. Bucket으로 묶으면 Collective 호출 횟수가 줄고, 준비된 Bucket부터 통신을 시작해 Backward와 겹칠 수 있다.
+
+:::
+
+**2. 7B 모델을 DDP로 GPU 8개에 학습하면 GPU당 Model State Memory는 어떻게 되는가?**
 
 - 1/8로 감소한다
 - 기존과 동일하다
@@ -2490,7 +2498,7 @@ DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지�
 
 :::
 
-**2. ZeRO Stage 1에서 분할하는 것은?**
+**3. ZeRO Stage 1에서 분할하는 것은?**
 
 - Activation
 - Parameter
@@ -2501,20 +2509,6 @@ DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지�
 정답: Optimizer State
 
 해설([@sec-dp-zero-stage-1]): ZeRO-1은 Optimizer State만 분할하고, Parameter와 Gradient는 모든 GPU가 복제해서 보관한다.
-
-:::
-
-**3. Reduce-Scatter의 결과는 무엇인가?**
-
-- 각 GPU의 Local Gradient
-- 집계된 전체 Gradient의 일부
-- 모든 GPU의 전체 Gradient
-- Parameter의 평균값
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 집계된 전체 Gradient의 일부
-
-해설([@sec-dp-all-reduce-reduce-scatter]): Reduce-Scatter는 모든 GPU의 Gradient를 집계하면서 동시에 분할하므로, 각 GPU는 집계된 Gradient 중 자신이 담당하는 Partition만 받는다.
 
 :::
 
@@ -2532,35 +2526,7 @@ DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지�
 
 :::
 
-**5. Parameter와 Gradient의 통신 Dtype이 같을 때 Full Sharding FSDP의 이상적 통신량은 DDP의 몇 배인가?**
-
-- 0.5배
-- 1배
-- 1.5배
-- 3배
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 1.5배
-
-해설([@sec-dp-zero-fsdp]): $V_{\text{FSDP}}=3\frac{N-1}{N}M$, $V_{\text{DDP}}=2\frac{N-1}{N}M$이므로 비율은 $3/2$다.
-
-:::
-
-**6. Gradient Accumulation을 4회 수행하면 어떤 메모리를 줄일 수 있는가?**
-
-- Optimizer State 자체
-- Parameter 자체
-- 작은 Microbatch 사용에 따른 Activation
-- 모든 Model State
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 작은 Microbatch 사용에 따른 Activation
-
-해설([@sec-dp-ddp-no-sync]): Gradient Accumulation은 작은 Microbatch로 Activation Peak Memory를 낮추지만, Parameter와 Optimizer State 자체의 메모리는 줄이지 않는다.
-
-:::
-
-**7. FSDP2가 FSDP1과 구분되는 핵심 Parameter 표현 방식은?**
+**5. FSDP2가 FSDP1과 구분되는 핵심 Parameter 표현 방식은?**
 
 - FP8 Tensor
 - Sparse Tensor
@@ -2574,21 +2540,35 @@ DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지�
 
 :::
 
-**8. Activation Checkpointing의 핵심 Trade-off는?**
+**6. Parameter와 Gradient의 통신 Dtype이 같을 때 Full Sharding FSDP의 이상적 통신량은 DDP의 몇 배인가?**
 
-- 메모리를 줄이는 대신 재계산 증가
-- 통신량을 줄이는 대신 메모리 증가
-- Parameter 수를 줄이는 대신 정확도 감소
-- GPU 수를 줄이는 대신 Batch 증가
+- 0.5배
+- 1배
+- 1.5배
+- 3배
 
 ::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 메모리를 줄이는 대신 재계산 증가
+정답: 1.5배
 
-해설([@sec-dp-activation-checkpointing]): 중간 Activation을 저장하지 않아 메모리를 줄이고, 그 대신 Backward에서 Forward를 다시 계산한다(근사 모델에서 약 33%의 추가 FLOPs).
+해설([@sec-dp-zero-fsdp]): $V_{\text{FSDP}}=3\frac{N-1}{N}M$, $V_{\text{DDP}}=2\frac{N-1}{N}M$이므로 비율은 $3/2$다.
 
 :::
 
-**9. HSDP를 사용하는 주요 이유는?**
+**7. GPU당 처리 Token 수를 늘리면 CPU Offloading의 상대적인 비용은 어떻게 되는가?**
+
+- 커진다. CPU Adam이 Token 수에 비례하기 때문이다
+- 줄어든다. GPU 연산 시간만 Token 수에 비례하고 전송량과 CPU Optimizer 시간은 일정하기 때문이다
+- 변하지 않는다. 전송량이 Token 수에 비례하기 때문이다
+- 0이 된다. Offloading은 Optimizer Step을 GPU로 되돌리기 때문이다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 줄어든다. GPU 연산 시간만 Token 수에 비례하고 전송량과 CPU Optimizer 시간은 일정하기 때문이다
+
+해설([@sec-dp-cpu-offloading]): Forward와 Backward의 연산량은 Token 수에 비례하지만 Optimizer Step은 Batch와 무관하다. 따라서 GPU 연산 시간이 길어질수록 일정한 전송·CPU Optimizer 시간이 차지하는 비율이 작아진다.
+
+:::
+
+**8. HSDP를 사용하는 주요 이유는?**
 
 - 모든 Gradient 통신 제거
 - 느린 Node 간 Parameter 통신 감소
@@ -2602,11 +2582,42 @@ DDP, ZeRO, FSDP는 모두 동일한 모델을 학습하기 위한 방식이지�
 
 :::
 
-## Part 12. 실습 프로젝트
+**9. Activation Checkpointing의 핵심 Trade-off는?**
 
-### 41. Distributed Training Lab 만들기
+- 메모리를 줄이는 대신 재계산 증가
+- 통신량을 줄이는 대신 메모리 증가
+- Parameter 수를 줄이는 대신 정확도 감소
+- GPU 수를 줄이는 대신 Batch 증가
 
-이번 Chapter의 내용을 직접 구현하는 포트폴리오 프로젝트로 다음 구성을 추천한다.
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 메모리를 줄이는 대신 재계산 증가
+
+해설([@sec-dp-activation-checkpointing]): 중간 Activation을 저장하지 않아 메모리를 줄이고, 그 대신 Backward에서 Forward를 다시 계산한다(근사 모델에서 약 33%의 추가 FLOPs).
+
+:::
+
+**10. $S_{\min}=10{,}000$ Step, $B_{\text{crit}}=4{,}096$ Sample인 학습에서 Global Batch를 $B=8{,}192$ Sample로 하면 목표 Loss까지 필요한 Step 수는?**
+
+- 5,000
+- 10,000
+- 15,000
+- 20,000
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 15,000
+
+해설([@sec-dp-critical-batch-size]): $S=S_{\min}(1+B_{\text{crit}}/B)=10{,}000\times(1+4{,}096/8{,}192)=15{,}000$이다. Batch를 $B_{\text{crit}}$의 2배로 키워도 Step은 절반이 되지 않고 $S_{\min}$의 1.5배에 머문다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. Distributed Training Lab
+
+- 목표: DDP, ZeRO-1·2·3, FSDP를 직접 구현하고 PyTorch 구현체와 Gradient, 메모리, 통신량, Throughput을 비교한다.
+- 준비물: PyTorch와 `torch.distributed`, NCCL이 동작하는 GPU 2개 이상, Nsight Systems(Level 4)
+- 단계: 이 장의 내용을 직접 구현하는 프로젝트로 아래 구조의 저장소를 만들고 실습 진행 체크리스트를 Level 순서대로 진행한다.
+- 확인할 결과: 단일 GPU 대비 분산 Gradient의 오차, 이론 Model State 메모리 대비 실측 Peak Memory, DDP와 FSDP의 Tokens/s와 MFU
 
 ```text
 distributed-training-lab/
@@ -2669,41 +2680,72 @@ distributed-training-lab/
 
 ## 참고 자료
 
-**1. [PyTorch Distributed: Experiences on Accelerating Data Parallel Training](https://arxiv.org/abs/2006.15704) (2020)**
+### 핵심 논문
 
-DDP, Gradient Bucket, Autograd Hook, Overlap의 설계 배경.
+**[PyTorch Distributed: Experiences on Accelerating Data Parallel Training](https://arxiv.org/abs/2006.15704)**
 
-**2. [ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054) (2020)**
+2020 · Li et al.
 
-Optimizer, Gradient, Parameter Sharding과 메모리 및 통신량 분석의 핵심 논문.
+DDP, Gradient Bucket, Autograd Hook, Overlap의 설계 배경을 다룬다.
 
-**3. [PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel](https://arxiv.org/abs/2304.11277) (2023)**
+**[ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054)**
 
-실제 PyTorch FSDP의 설계와 대규모 분산 학습 최적화.
+2020 · Rajbhandari et al.
 
-**4. [Training Deep Nets with Sublinear Memory Cost](https://arxiv.org/abs/1604.06174) (2016)**
+Optimizer, Gradient, Parameter Sharding과 메모리 및 통신량 분석의 핵심 논문이다.
 
-Activation Checkpointing의 수학적 메모리 절약 원리.
+**[PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel](https://arxiv.org/abs/2304.11277)**
 
-**5. [ZeRO-Offload: Democratizing Billion-Scale Model Training](https://arxiv.org/abs/2101.06840) (2021)**
+2023 · Zhao et al.
 
-CPU Offloading과 CPU-GPU 연산 및 메모리 배치.
+실제 PyTorch FSDP의 설계와 대규모 분산 학습 최적화를 다룬다.
 
-**6. [ZeRO-Infinity: Breaking the GPU Memory Wall for Extreme Scale Deep Learning](https://arxiv.org/abs/2104.07857) (2021)**
+**[Training Deep Nets with Sublinear Memory Cost](https://arxiv.org/abs/1604.06174)**
 
-CPU 및 NVMe까지 확장한 계층적 메모리 관리.
+2016 · Chen et al.
 
-**7. [Reducing Activation Recomputation in Large Transformer Models](https://arxiv.org/abs/2205.05198) (2022)**
+Activation Checkpointing의 수학적 메모리 절약 원리를 다룬다.
 
-Layer당 Activation Memory 공식과 Selective Activation Recomputation.
+**[ZeRO-Offload: Democratizing Billion-Scale Model Training](https://arxiv.org/abs/2101.06840)**
 
-**8. [An Empirical Model of Large-Batch Training](https://arxiv.org/abs/1812.06162) (2018)**
+2021 · Ren et al.
 
-Gradient Noise Scale과 Critical Batch Size. DP로 Global Batch를 키울 때의 통계적 한계.
+CPU Offloading과 CPU-GPU 연산 및 메모리 배치를 다룬다.
 
-**9. [Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour](https://arxiv.org/abs/1706.02677) (2017)**
+**[ZeRO-Infinity: Breaking the GPU Memory Wall for Extreme Scale Deep Learning](https://arxiv.org/abs/2104.07857)**
 
-Batch에 비례한 Learning Rate 조정과 Warmup.
+2021 · Rajbhandari et al.
+
+CPU 및 NVMe까지 확장한 계층적 메모리 관리를 다룬다.
+
+**[Reducing Activation Recomputation in Large Transformer Models](https://arxiv.org/abs/2205.05198)**
+
+2022 · Korthikanti et al.
+
+Layer당 Activation Memory 공식과 Selective Activation Recomputation을 다룬다.
+
+**[An Empirical Model of Large-Batch Training](https://arxiv.org/abs/1812.06162)**
+
+2018 · McCandlish et al.
+
+Gradient Noise Scale과 Critical Batch Size를 다루며, DP로 Global Batch를 키울 때의 통계적 한계를 보여 준다.
+
+**[Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour](https://arxiv.org/abs/1706.02677)**
+
+2017 · Goyal et al.
+
+Batch에 비례한 Learning Rate 조정과 Warmup을 다룬다.
+
+### 공식 문서와 코드
+
+| 자료                                                                                                                                      | 중점적으로 볼 부분                        |
+| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| [PyTorch DDP Design Note](https://docs.pytorch.org/docs/stable/notes/ddp.html)                                   | Reducer, Bucket, Autograd Hook    |
+| [PyTorch DDP API](https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html) | no_sync, Communication Hook       |
+| [PyTorch FSDP2](https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html)                          | fully_shard, DTensor, Prefetch    |
+| [PyTorch FSDP1](https://docs.pytorch.org/docs/stable/fsdp.html)                                                  | Flat Parameter, Sharding Strategy |
+| [DeepSpeed](https://github.com/deepspeedai/DeepSpeed)                                                            | ZeRO, Offloading 구현               |
+| [PyTorch Source](https://github.com/pytorch/pytorch)                                                             | 실제 C++ 및 Python 구현                |
 
 PyTorch 소스 코드를 직접 읽는다면 다음 경로부터 시작하면 좋다.
 
@@ -2722,24 +2764,3 @@ pytorch/
 ```
 
 세부 파일 배치는 PyTorch 버전에 따라 달라질 수 있다.
-
-| 논문                                                                                                              | 핵심 내용                      |
-| --------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| [ZeRO (2019)](https://arxiv.org/abs/1910.02054)                                          | Model State sharding       |
-
-### 2020
-
-**[ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054)**
-
-All-Gather와 Reduce-Scatter를 활용하는 분산 메모리 최적화의 핵심 논문.
-
-### 43. 공식 문서와 소스 코드
-
-| 자료                                                                                                                                      | 중점적으로 볼 부분                        |
-| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| [PyTorch DDP Design Note](https://docs.pytorch.org/docs/stable/notes/ddp.html)                                   | Reducer, Bucket, Autograd Hook    |
-| [PyTorch DDP API](https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html) | no_sync, Communication Hook       |
-| [PyTorch FSDP2](https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html)                          | fully_shard, DTensor, Prefetch    |
-| [PyTorch FSDP1](https://docs.pytorch.org/docs/stable/fsdp.html)                                                  | Flat Parameter, Sharding Strategy |
-| [DeepSpeed](https://github.com/deepspeedai/DeepSpeed)                                                            | ZeRO, Offloading 구현               |
-| [PyTorch Source](https://github.com/pytorch/pytorch)                                                             | 실제 C++ 및 Python 구현                |

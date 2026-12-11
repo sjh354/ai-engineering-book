@@ -8,19 +8,22 @@ execute:
 
 [@sec-gpu-roofline]에서는 GPU가 물리적으로 어떻게 연산을 수행하는지, [@sec-cuda-triton]에서는 CUDA와 Triton을 통해 그 하드웨어를 어떻게 효율적으로 활용하는지 공부했다.
 
-이번 Chapter에서는 **실제로 LLM이 GPU에 어떤 연산을 요청하고, 왜 그러한 연산 구조를 가지며, 어디에서 성능 병목이 발생하는지** 공부한다.
+이 장에서는 **실제로 LLM이 GPU에 어떤 연산을 요청하고, 왜 그러한 연산 구조를 가지며, 어디에서 성능 병목이 발생하는지** 공부한다.
 
-단순히 Transformer의 구조를 이해하는 것을 넘어 다음과 같은 질문에 스스로 답할 수 있는 것이 목표다.
+Decoder-only LLM의 Forward 경로를 Tensor Shape 단위로 따라가면서 각 구성 요소의 역할을 설명하는 것이 목표다. 범위는 Transformer의 전체 구조와 Linear Layer의 Shape, Token 입출력(Embedding과 Sampling), Attention 연산(Scaled Dot-Product Attention, Softmax, Causal Mask), Attention 변형(MHA, MQA, GQA, MLA), 위치 표현(RoPE), FFN·Normalization·Residual이다.
 
-- Attention의 시간 복잡도는 왜 $O(S^2)$인가?
-- Attention보다 FFN에서 더 많은 연산이 발생하는 경우가 많은 이유는?
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: GEMM의 FLOPs 계산과 Memory-bound·Compute-bound의 구분
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- Linear Layer의 Tensor Shape가 어떻게 바뀌고, FLOPs는 어떻게 계산하는가?
+- Temperature, Top-k, Top-p는 다음 Token의 확률 분포를 어떻게 바꾸는가?
+- Attention의 시간 복잡도는 왜 $O(S^2)$이고, 내적을 $\sqrt{d_h}$로 나누는 이유는 무엇인가?
 - MHA, MQA, GQA, MLA는 무엇을 줄이기 위해 등장했는가?
-- KV Cache는 왜 필요하고, 왜 Q는 Cache하지 않는가?
-- Prefill은 왜 Compute-bound이고 Decode는 왜 Memory-bound인 경우가 많은가?
-- FlashAttention은 연산량을 크게 줄이지 않는데 왜 빠른가?
-- Batch Size, Context Length, Quantization은 실제 추론 성능에 어떤 영향을 주는가?
-
-이번 챕터까지 이해하면 이후 Model Serving, Tensor Parallelism, Expert Parallelism을 공부하기 위한 기반이 거의 완성된다.
+- RoPE는 위치 정보를 어떻게 넣고, 왜 상대 위치만 남는가?
+- Attention보다 FFN에서 더 많은 Parameter와 연산이 발생하는 경우가 많은 이유는?
 
 ## 1. LLM의 전체 아키텍처
 
@@ -28,7 +31,7 @@ execute:
 
 GPT, Llama, Qwen, DeepSeek 등의 생성형 LLM은 기본적으로 Decoder-only Transformer 계열의 구조를 사용한다.
 
-이번 챕터에서는 현대적인 Llama 계열의 Dense Transformer를 기본 구조로 삼고, Attention 부분을 MHA, GQA, MLA로 확장하면서 공부한다.
+이 장에서는 현대적인 Llama 계열의 Dense Transformer를 기본 구조로 삼고, Attention 부분을 MHA, GQA, MLA로 확장하면서 공부한다.
 
 ```{mermaid}
 flowchart TB
@@ -78,13 +81,13 @@ $$ \mathcal L =-\sum_{t=1}^{S}\log P_\theta(x_t\mid x_{<t}) $$
 
 ## 2. Tensor Shape와 Linear Layer
 
-### 2.1 이번 챕터에서 사용할 기호
+### 2.1 이 장에서 사용할 기호
 
 | 기호            | 의미                         | 예시      |
 | ------------- | -------------------------- | ------- |
 | $B$       | Batch Size                 | 1       |
 | $S$       | Sequence Length            | 2,048   |
-| $D$       | Hidden Dimension           | 4,096   |
+| $H$       | Hidden Dimension           | 4,096   |
 | $L$       | Transformer Layer 수        | 32      |
 | $H_q$     | Query Head 수               | 32      |
 | $H_{kv}$ | Key/Value Head 수           | 8       |
@@ -95,27 +98,27 @@ $$ \mathcal L =-\sum_{t=1}^{S}\log P_\theta(x_t\mid x_{<t}) $$
 
 이 설정은 Llama 3 8B 계열과 유사한 분석용 구성으로, 별도의 실제 모델 Benchmark 결과를 의미하지는 않는다.
 
-### 2.3 Linear Layer의 수학적 원리
+### 2.2 Linear Layer의 수학적 원리 {#sec-tf-linear-layer}
 
 $$ Y=XW $$
 
 여기서
 
-$$ X\in\mathbb R^{B\times S\times D} $$
+$$ X\in\mathbb R^{B\times S\times H} $$
 
-$$ W\in\mathbb R^{D\times N} $$
+$$ W\in\mathbb R^{H\times N} $$
 
 $$ Y\in\mathbb R^{B\times S\times N} $$
 
 GPU에서는 Batch와 Sequence 차원을 합쳐서 GEMM으로 처리할 수 있다.
 
-$$ [B,S,D]\rightarrow[BS,D] $$
+$$ [B,S,H]\rightarrow[BS,H] $$
 
-$$ [BS,D]\times[D,N]\rightarrow[BS,N] $$
+$$ [BS,H]\times[H,N]\rightarrow[BS,N] $$
 
 따라서 FLOPs는
 
-$$ \boxed{F_{\text{linear}}=2BSDN} $$
+$$ \boxed{F_{\text{linear}}=2BSHN} $$
 
 곱셈과 덧셈을 각각 1 FLOP으로 계산한 값이다.
 
@@ -143,12 +146,12 @@ PyTorch의 `nn.Linear`는 $XW^T$를 계산한다.
 
 이 Linear Layer의 FLOPs와 메모리 접근 패턴을 이해하면 LLM 전체 연산량의 상당 부분을 분석할 수 있다.
 
-#### 다음 Token 선택(Sampling)
+## 3. 다음 Token 선택(Sampling) {#sec-tf-sampling}
 
 모델이 출력하는 Logit $z\in\mathbb R^V$에서 다음 Token을 고르는 방법이 Sampling이다.
 
 - **Greedy**: $\arg\max_i z_i$ 하나를 고른다. 결과가 결정적이지만 같은 문장을 반복하기 쉽다.
-- **Temperature** $T$: $p_i=\operatorname{softmax}(z_i/T)$로 확률을 만든다. $T<1$이면 분포가 뾰족해져 Greedy에 가까워지고, $T>1$이면 평평해진다.
+- **Temperature** $\tau$: $p_i=\operatorname{softmax}(z_i/\tau)$로 확률을 만든다. $\tau<1$이면 분포가 뾰족해져 Greedy에 가까워지고, $\tau>1$이면 평평해진다.
 - **Top-k**: 확률이 큰 $k$개 외의 Token 확률을 0으로 하고 다시 정규화한다.
 - **Top-p**: 확률이 큰 순서대로 누적합이 $p$를 넘을 때까지의 Token만 남기고 다시 정규화한다. 분포의 모양에 따라 남는 Token 수가 달라진다.
 
@@ -195,13 +198,13 @@ viewof sp_topp = Inputs.range([0.1, 1], {value: 1, step: 0.05, label: "Top-p"})
 }
 ```
 
-Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter 수($2VD$)를 정하므로 [@sec-infer-parameter]의 Parameter 계산에 그대로 들어간다.
+Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter 수($2VH$)를 정하므로 [@sec-infer-parameter]의 Parameter 계산에 그대로 들어간다.
 
-### 2.2 Token Embedding
+## 4. Token Embedding
 
 Tokenizer가 문장을 Token ID로 변환하면 Embedding Table에서 해당하는 행을 가져온다.
 
-$$ E\in\mathbb R^{V\times D} $$
+$$ E\in\mathbb R^{V\times H} $$
 
 $$ X_{b,s}=E[\operatorname{token}_{b,s}] $$
 
@@ -216,11 +219,11 @@ Embedding은 일반적인 행렬 곱셈보다는 Table Lookup에 가까운 연�
 
 반면 이후 Transformer Layer의 대부분은 행렬 곱셈으로 이루어진다.
 
-## 3. Scaled Dot-Product Attention
+## 5. Scaled Dot-Product Attention
 
 Transformer의 출발점인 2017년 논문 [Attention Is All You Need](https://arxiv.org/abs/1706.03762)에서 제안한 핵심 연산이다.
 
-### 3.1 Attention은 무엇을 계산하는가?
+### 5.1 Attention은 무엇을 계산하는가?
 
 다음 문장을 생각해 보자.
 
@@ -242,7 +245,7 @@ Q와 K는 정보의 관련도를 계산하고, V는 관련도에 따라 가져�
 
 물론 실제 모델에서 이러한 의미가 사람이 이해하는 개념으로 명시적으로 지정되는 것은 아니다. 학습을 통해 결정되는 표현이다.
 
-### 3.2 Q, K, V Projection
+### 5.2 Q, K, V Projection
 
 입력 Token의 Hidden State를 $X$라고 하면
 
@@ -266,7 +269,7 @@ $$ q_i k_j^T =x_iW_QW_K^Tx_j^T $$
 
 단순한 입력 Vector의 내적보다 훨씬 유연한 관련도 함수를 표현할 수 있는 것이다.
 
-### 3.3 Attention의 전체 수식 {#sec-tf-attention}
+### 5.3 Attention의 전체 수식 {#sec-tf-attention}
 
 $$ \boxed{ \operatorname{Attention}(Q,K,V) =\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}\right)V } $$
 
@@ -288,7 +291,7 @@ $$ AV: [S,S]\times[S,d_h] \rightarrow[S,d_h] $$
 
 첫 번째 GEMM은 Token 간 관련도를 계산하고, 두 번째 GEMM은 Value를 가중합한다.
 
-### 3.4 Attention 직접 시뮬레이션
+### 5.4 Attention 직접 시뮬레이션
 
 아래는 4개의 Token과 2차원 Q, K, V를 사용한 실제 수학적 계산이다. Query Vector를 변경하면서 Attention Weight가 어떻게 달라지는지 확인해 보자.
 
@@ -343,7 +346,7 @@ $$ o=\sum_{j=1}^{4}a_jv_j $$
 
 Attention은 하나의 Token을 선택하는 연산이 아니라 여러 Token의 Value를 가중합하는 연산이라는 점이 중요하다.
 
-### 3.5 왜 $\sqrt{d_h}$로 나누는가? {#sec-tf-attention-scaling}
+### 5.5 왜 $\sqrt{d_h}$로 나누는가? {#sec-tf-attention-scaling}
 
 Q와 K의 각 성분이 서로 독립적이고 평균 0, 분산 1이라고 단순화해서 가정하자.
 
@@ -401,7 +404,7 @@ viewof scl_mode = Inputs.radio(["Scaling 적용", "Scaling 미적용"], {value: 
 
 분산 증가를 단순화하여 표현한 예시. Scaling을 제거하면 Head Dimension이 커질수록 Softmax가 포화될 수 있다.
 
-### 3.6 Attention의 FLOPs
+### 5.6 Attention의 FLOPs
 
 Batch Size $B$, Head 수 $H_q$, Sequence Length $S$일 때
 
@@ -417,19 +420,19 @@ $$ F_{AV}=2BH_qS^2d_h $$
 
 $$ \boxed{F_{\text{attention}}=4BH_qS^2d_h} $$
 
-위 식은 Layer 하나 기준이다. 많은 모델에서 $D=H_qd_h$이므로
+위 식은 Layer 하나 기준이다. 많은 모델에서 $H=H_qd_h$이므로
 
-$$ \boxed{F_{\text{attention}}=4BS^2D} $$
+$$ \boxed{F_{\text{attention}}=4BS^2H} $$
 
-로 줄일 수 있다. 다만 Qwen3-32B처럼 Hidden Size가 5120인데 Query Head가 64개, Head Dimension이 128이라 $H_qd_h=8192$인 모델도 있다. 이런 모델에서는 $4BS^2D$가 아니라 $4BS^2H_qd_h$를 써야 하고, 이 챕터의 $D$를 쓰는 공식은 모두 $D=H_qd_h$를 가정한다.
+로 줄일 수 있다. 다만 Qwen3-32B처럼 Hidden Size가 5120인데 Query Head가 64개, Head Dimension이 128이라 $H_qd_h=8192$인 모델도 있다. 이런 모델에서는 $4BS^2H$가 아니라 $4BS^2H_qd_h$를 써야 하고, 이 장의 $H$를 쓰는 공식은 모두 $H=H_qd_h$를 가정한다.
 
 이는 전체 정사각형 Attention Matrix를 계산하는 기준이다. Causal Attention에서 상삼각형을 실제로 생략하면 주요 GEMM의 유효 연산량은 대략 절반이 된다.
 
 Softmax, Scaling, Mask 등의 부수 연산은 위 FLOPs에서 제외했다.
 
-## 4. Softmax와 Causal Mask
+## 6. Softmax와 Causal Mask
 
-### 4.1 Softmax의 수학적 원리 {#sec-tf-softmax}
+### 6.1 Softmax의 수학적 원리 {#sec-tf-softmax}
 
 $$ p_i=\frac{e^{z_i}}{\sum_j e^{z_j}} $$
 
@@ -454,7 +457,7 @@ def stable_softmax(x, dim=-1):
 
 이 수식은 이후 FlashAttention의 Online Softmax를 이해하는 데 중요하다.
 
-### 4.2 Causal Mask
+### 6.2 Causal Mask
 
 Autoregressive LLM은 미래의 Token을 참고하면 안 된다.
 
@@ -504,7 +507,7 @@ viewof cm_query = Inputs.radio(["The", "cat", "sat", "on", "the", "mat"], {value
 }
 ```
 
-### 4.3 왜 학습은 병렬이고 생성은 순차적인가?
+### 6.3 왜 학습은 병렬이고 생성은 순차적인가?
 
 학습할 때는 전체 정답 문장을 이미 알고 있다.
 
@@ -525,21 +528,21 @@ The → cat → sat → on → the → mat
 
 Transformer의 Token 단위 병렬성이 높다고 해서 Autoregressive 생성 전체가 병렬화되는 것은 아니다.
 
-## 5. MHA, MQA, GQA
+## 7. MHA, MQA, GQA
 
 이 세 가지 구조는 이후 LLM Serving과 Tensor Parallelism을 이해하는 데 특히 중요하다.
 
-### 5.1 Multi-Head Attention (MHA)
+### 7.1 Multi-Head Attention (MHA)
 
 Attention Head를 여러 개 사용하는 이유는 서로 다른 Projection 공간에서 다양한 관계를 계산할 수 있도록 하기 위해서다.
 
 $$ \operatorname{head}_i =\operatorname{Attention}(Q_i,K_i,V_i) $$
 
-$$ Y=\operatorname{Concat} (\operatorname{head}_1,\ldots,\operatorname{head}_H)W_O $$
+$$ Y=\operatorname{Concat} (\operatorname{head}_1,\ldots,\operatorname{head}_{H_q})W_O $$
 
 예를 들어
 
-$$ D=4096,\quad H=32,\quad d_h=128 $$
+$$ H=4096,\quad H_q=32,\quad d_h=128 $$
 
 이라면
 
@@ -574,7 +577,7 @@ Concat:
 
 각 Head는 독립적인 Q, K, V를 가지고 있다.
 
-### 5.2 MHA의 문제점
+### 7.2 MHA의 문제점
 
 학습에서는 MHA가 충분히 효율적일 수 있지만, Decode에서는 이전 모든 Token의 K와 V를 반복적으로 읽어야 한다.
 
@@ -584,7 +587,7 @@ Head가 32개라면 Token 하나당 32개의 K Vector와 32개의 V Vector를 �
 
 이를 해결하기 위해 MQA와 GQA가 등장했다.
 
-### 5.3 Multi-Query Attention (MQA)
+### 7.3 Multi-Query Attention (MQA)
 
 MQA는 Query Head는 여러 개 유지하면서 모든 Query Head가 하나의 K/V Head를 공유하도록 한다.
 
@@ -592,7 +595,7 @@ $$ H_q=32,\quad H_{kv}=1 $$
 
 Query마다 서로 다른 관련도를 계산할 수 있지만, 참고하는 Key와 Value의 표현은 공유하게 된다.
 
-### 5.4 Grouped-Query Attention (GQA) {#sec-tf-grouped-query-attention-gqa}
+### 7.4 Grouped-Query Attention (GQA) {#sec-tf-grouped-query-attention-gqa}
 
 GQA는 MHA와 MQA의 중간 형태다.
 
@@ -638,7 +641,7 @@ viewof hs_mode = Inputs.radio(["MHA", "GQA", "MQA"], {value: "GQA"})
 }
 ```
 
-### 5.5 Tensor Shape 비교
+### 7.5 Tensor Shape 비교
 
 앞에서 정의한 4096 Hidden Dimension 기준이다.
 
@@ -652,27 +655,27 @@ viewof hs_mode = Inputs.radio(["MHA", "GQA", "MQA"], {value: "GQA"})
 | Output Shape | B,S,4096   | 동일        | 동일        |
 | KV Cache 비율  | 100%       | 25%       | 3.125%    |
 
-### 5.6 Parameter 수 비교 {#sec-tf-parameter}
+### 7.6 Parameter 수 비교 {#sec-tf-parameter}
 
-Bias를 제외하고 $D=H_qd_h$라고 하면(그렇지 않은 모델의 일반형은 $P_{\text{attn}}=2DH_qd_h+2DH_{kv}d_h$이다)
+Bias를 제외하고 $H=H_qd_h$라고 하면(그렇지 않은 모델의 일반형은 $P_{\text{attn}}=2HH_qd_h+2HH_{kv}d_h$이다)
 
-$$ P_Q=D^2 $$
+$$ P_Q=H^2 $$
 
-$$ P_K=P_V=DH_{kv}d_h $$
+$$ P_K=P_V=HH_{kv}d_h $$
 
-$$ P_O=D^2 $$
+$$ P_O=H^2 $$
 
 따라서
 
-$$ \boxed{ P_{\text{attn}} =2D^2+2DH_{kv}d_h } $$
+$$ \boxed{ P_{\text{attn}} =2H^2+2HH_{kv}d_h } $$
 
 MHA의 경우
 
-$$ P_{\text{MHA}}=4D^2 $$
+$$ P_{\text{MHA}}=4H^2 $$
 
 GQA의 경우
 
-$$ P_{\text{GQA}} =2D^2+2D^2\frac{H_{kv}}{H_q} $$
+$$ P_{\text{GQA}} =2H^2+2H^2\frac{H_{kv}}{H_q} $$
 
 #### Attention Parameter 수 비교
 
@@ -705,7 +708,7 @@ Query Head가 여전히 32개이기 때문이다.
 
 즉, GQA의 가장 중요한 장점 중 하나는 FLOPs 감소보다 메모리 이동량 감소에 있다.
 
-### 5.7 PyTorch 구현
+### 7.7 PyTorch 구현
 
 ```python
 import torch
@@ -756,13 +759,13 @@ out = F.scaled_dot_product_attention(
 
 최적화된 GQA Kernel은 K/V를 물리적으로 반복 복사하지 않고 여러 Query Head가 공유하도록 처리할 수 있다.
 
-## 7. MLA — Multi-head Latent Attention
+## 8. MLA — Multi-head Latent Attention
 
 MLA는 DeepSeek 계열 모델이 사용하는 Attention 구조다. GQA와 MLA의 차이를 이해하려면 단순한 Head 공유와 Low-rank Compression을 구분해야 한다.
 
 MLA는 2024년 [DeepSeek-V2](https://arxiv.org/abs/2405.04434)에서 제안됐다.
 
-### 7.1 GQA의 한계
+### 8.1 GQA의 한계
 
 GQA는 KV Head의 개수를 줄이는 방식이다.
 
@@ -774,7 +777,7 @@ MLA는 다른 접근법을 사용한다.
 
 **K와 V를 직접 Cache하는 대신 K와 V를 복원할 수 있는 저차원 Latent Vector를 Cache하는 것**이다.
 
-### 7.2 Low-rank Factorization
+### 8.2 Low-rank Factorization
 
 일반적인 K Projection을 Column Vector 표기법으로 작성하면
 
@@ -782,7 +785,7 @@ $$ k=W_Kh $$
 
 여기서
 
-$$ W_K\in\mathbb R^{D_K\times D} $$
+$$ W_K\in\mathbb R^{D_K\times H} $$
 
 이다.
 
@@ -790,7 +793,7 @@ $$ W_K\in\mathbb R^{D_K\times D} $$
 
 $$ W_K=W_{UK}W_{DK} $$
 
-$$ W_{DK}\in\mathbb R^{r\times D} $$
+$$ W_{DK}\in\mathbb R^{r\times H} $$
 
 $$ W_{UK}\in\mathbb R^{D_K\times r} $$
 
@@ -821,7 +824,7 @@ flowchart LR
 
 MLA의 Joint KV Compression 개념도. 위치 정보를 위한 별도 RoPE Key는 다음 절에서 추가한다.
 
-### 7.3 그런데 복원하는 연산이 추가되지 않을까? {#sec-tf-mla-reconstruction-cost}
+### 8.3 그런데 복원하는 연산이 추가되지 않을까? {#sec-tf-mla-reconstruction-cost}
 
 만약 Decode할 때마다 과거 모든 Token의 Latent를 읽어서 전체 K, V를 복원한다면 메모리는 절약되지만 추가 GEMM 비용이 커질 수 있다.
 
@@ -873,7 +876,7 @@ flowchart LR
   B -.- N2["전체 K/V를 명시적으로 복원하지 않음"]
 ```
 
-### 7.4 RoPE가 문제를 만드는 이유 {#sec-tf-rope}
+### 8.4 RoPE가 문제를 만드는 이유 {#sec-tf-rope}
 
 일반적인 RoPE를 MLA의 Key에 그대로 적용하면
 
@@ -909,12 +912,12 @@ $$ k_t^R=\text{RoPE}_t\left(W^{KR}h_t\right) $$
 
 | Tensor | Shape (Token 하나) | Cache 여부 |
 | ------ | ----------------- | --------- |
-| $q^C$ (Content Query) | $[H, 128]$ | 아니오 |
-| $q^R$ (RoPE Query) | $[H, 64]$ | 아니오 |
+| $q^C$ (Content Query) | $[H_q, 128]$ | 아니오 |
+| $q^R$ (RoPE Query) | $[H_q, 64]$ | 아니오 |
 | $c^{KV}$ (Latent) | $[512]$ | 예 |
 | $k^R$ (RoPE Key) | $[64]$, Head 공통 | 예 |
 
-여기서 $H=128$이다. RoPE Key를 Head마다 64차원씩 저장한다면 Token 하나에 $128\times64=8{,}192$개의 원소가 더 필요하지만, 공유하므로 64개만 추가된다.
+여기서 $H_q=128$이다. RoPE Key를 Head마다 64차원씩 저장한다면 Token 하나에 $128\times64=8{,}192$개의 원소가 더 필요하지만, 공유하므로 64개만 추가된다.
 
 따라서 실제 Cache는
 
@@ -922,7 +925,7 @@ $$ \boxed{ \text{Cache}_t=[c_t^{KV};k_t^R] } $$
 
 가 된다.
 
-### 7.5 MLA의 KV Cache 크기 {#sec-tf-mla-kv-cache}
+### 8.5 MLA의 KV Cache 크기 {#sec-tf-mla-kv-cache}
 
 대표적인 DeepSeek-V3 계열의 MLA 차원을 예시로 사용하면
 
@@ -976,7 +979,7 @@ MLA의 장점은 단순히 KV Head를 공유하는 것이 아니라 여러 Head�
 
 대신 Latent Attention의 연산 차원이 커지므로 FLOPs와 Memory Bandwidth 사이에 새로운 Trade-off가 생긴다. 그 크기를 다음 절에서 계산한다.
 
-### 7.6 Absorption 이후 MLA Decode의 연산 형태 {#sec-tf-absorption-mla-decode}
+### 8.6 Absorption 이후 MLA Decode의 연산 형태 {#sec-tf-absorption-mla-decode}
 
 [@sec-tf-mla-reconstruction-cost]의 Absorption을 Head 128개 모두에 적용해 보자. Head $i$의 Key 복원 행렬을 $W_i^{UK}\in\mathbb R^{128\times512}$라고 하면, Head $i$의 Content Query를 Latent 공간으로 옮긴 결과는
 
@@ -1015,7 +1018,7 @@ $$ AI_{\text{MLA decode}}\approx\frac{278{,}528}{576\times2}\approx242\text{ FLO
 
 Prefill에서는 판단이 달라진다. Prefill은 Query가 $S$개라 이미 Compute-bound이므로 FLOPs가 적은 쪽이 유리하다. K/V를 복원하는 비용은 Token마다 한 번이라 $S$에 비례하지만, Attention Score와 가중합은 Query-Key 쌍마다 발생해 $S^2$에 비례한다. 그래서 Context가 길면 Query-Key 쌍당 FLOPs가 3.4배 적은 MHA 형태가 유리하다. DeepSeek-V3.2 보고서와 [TensorRT-LLM의 DeepSeek-V3.2 최적화 문서](https://nvidia.github.io/TensorRT-LLM/blogs/tech_blog/blog15_Optimizing_DeepSeek_V32_on_NVIDIA_Blackwell_GPUs.html)에 따르면 DeepSeek-V3 계열의 MLA 구현은 Prefill에서 MHA Mode, Decode에서 MQA Mode를 쓴다.
 
-### 7.7 Matrix Absorption 직접 검증하기
+### 8.7 Matrix Absorption 직접 검증하기
 
 ```python
 import torch
@@ -1057,9 +1060,9 @@ torch.testing.assert_close(
 
 실제 MLA에는 Multi-Head 구조, Query Compression, Decoupled RoPE, Normalization 등 추가 요소가 포함될 수 있다.
 
-## 6. RoPE — Rotary Position Embedding
+## 9. RoPE — Rotary Position Embedding
 
-### 6.1 Transformer는 Token의 순서를 어떻게 아는가?
+### 9.1 Transformer는 Token의 순서를 어떻게 아는가?
 
 위에서 배운 Attention 수식 자체에는 Token Position이라는 개념이 직접 들어 있지 않다.
 
@@ -1071,19 +1074,19 @@ $$ \operatorname{Attn}(PX) =P\operatorname{Attn}(X) $$
 
 Causal Mask가 순서에 따른 접근 제약을 제공하기는 하지만, Token 간 거리와 위치를 직접 표현하기 위해 별도의 Positional Encoding을 사용한다.
 
-### 6.2 기존 Positional Encoding
+### 9.2 기존 Positional Encoding
 
 2017년 Transformer에서는 입력 Embedding에 Sinusoidal Position Encoding을 더했다.
 
-$$ PE(p,2i)= \sin\left(\frac{p}{10000^{2i/D}}\right) $$
+$$ PE(p,2i)= \sin\left(\frac{p}{10000^{2i/H}}\right) $$
 
-$$ PE(p,2i+1)= \cos\left(\frac{p}{10000^{2i/D}}\right) $$
+$$ PE(p,2i+1)= \cos\left(\frac{p}{10000^{2i/H}}\right) $$
 
 $$ X'=X+PE $$
 
 반면 RoPE는 위치 정보를 더하는 것이 아니라 Q와 K Vector를 회전시킨다.
 
-### 6.3 2차원 Rotation Matrix
+### 9.3 2차원 Rotation Matrix
 
 2차원 Vector를 각도 $\theta$만큼 회전시키는 행렬은
 
@@ -1135,7 +1138,7 @@ Query Position과 Key Position을 같은 값만큼 증가시켜 보자.
 
 이것이 RoPE의 핵심 성질이다.
 
-### 6.4 상대 위치가 나타나는 수학적 이유 {#sec-tf-rope-relative-position}
+### 9.4 상대 위치가 나타나는 수학적 이유 {#sec-tf-rope-relative-position}
 
 Rotation Matrix는 다음 성질을 만족한다.
 
@@ -1153,7 +1156,7 @@ $$ \boxed{ =q_m^TR((n-m)\theta)k_n } $$
 
 즉, 위치에 의한 회전 효과는 두 Token의 절대 위치가 아니라 상대 위치 차이 $n-m$에 의존한다.
 
-### 6.5 고차원 RoPE
+### 9.5 고차원 RoPE
 
 실제 Head Dimension이 128이라면 Vector를 64개의 2차원 Pair로 나눌 수 있다.
 
@@ -1191,7 +1194,7 @@ Base 변경만으로 부족한 경우에는 위치나 주파수를 직접 조정
 
 이 기법들은 대부분 소량의 추가 학습(Fine-tuning)과 함께 쓴다. 정확한 보간 식과 계수는 각 모델의 구현과 논문(Position Interpolation, YaRN)을 확인해야 한다.
 
-### 6.6 PyTorch 구현
+### 9.6 PyTorch 구현
 
 ```python
 import torch
@@ -1233,7 +1236,7 @@ def apply_rope(x, positions, base=10000.0):
 
 Checkpoint를 불러올 때는 학습에 사용된 RoPE Layout과 동일하게 구현해야 한다.
 
-### 6.7 RoPE의 GPU 연산 특성
+### 9.7 RoPE의 GPU 연산 특성
 
 RoPE는 GEMM이 아니라 주로 Elementwise 연산이다.
 
@@ -1249,9 +1252,9 @@ GEMM에 비해 FLOPs는 매우 작다.
 
 실제 Serving Engine에서는 RoPE와 Q/K 처리, KV Cache 기록을 Fusion하는 최적화가 유용하다.
 
-## 8. FFN과 SwiGLU
+## 10. FFN과 SwiGLU
 
-### 8.1 Attention만 있으면 안 될까?
+### 10.1 Attention만 있으면 안 될까?
 
 Attention은 Token 간 정보를 섞는 데 특화되어 있다.
 
@@ -1279,7 +1282,7 @@ flowchart LR
   end
 ```
 
-### 8.2 기존 FFN
+### 10.2 기존 FFN
 
 원래 Transformer에서는 두 개의 Linear Layer를 사용했다.
 
@@ -1301,19 +1304,19 @@ Tensor Shape:
 
 예를 들어
 
-$$ D=4096,\quad I=16384 $$
+$$ H=4096,\quad I=16384 $$
 
 라면 4배 확장했다가 다시 원래 크기로 축소하는 구조다.
 
 Parameter 수는
 
-$$ P_{\text{FFN}}=2DI $$
+$$ P_{\text{FFN}}=2HI $$
 
 FLOPs는
 
-$$ F_{\text{FFN}}=4BSDI $$
+$$ F_{\text{FFN}}=4BSHI $$
 
-### 8.3 SwiGLU
+### 10.3 SwiGLU
 
 현대 LLM에서는 일반 FFN 대신 Gated FFN을 많이 사용한다.
 
@@ -1331,7 +1334,7 @@ $$ \operatorname{SiLU}(x) =x\sigma(x) =\frac{x}{1+e^{-x}} $$
 
 단, SiLU 출력은 0\~1로 제한되지 않기 때문에 단순한 확률 Gate라고 생각하면 안 된다.
 
-### 8.4 Activation Function 비교
+### 10.4 Activation Function 비교
 
 #### Activation Function
 
@@ -1363,19 +1366,19 @@ viewof act_sel = Inputs.radio(["전체", "ReLU", "SiLU", "GELU"], {value: "전�
 }
 ```
 
-### 8.5 SwiGLU의 Parameter와 FLOPs {#sec-tf-swiglu-parameter-flops}
+### 10.5 SwiGLU의 Parameter와 FLOPs {#sec-tf-swiglu-parameter-flops}
 
 SwiGLU에는 3개의 Weight Matrix가 존재한다.
 
-$$ W_g,W_u\in\mathbb R^{D\times I} $$
+$$ W_g,W_u\in\mathbb R^{H\times I} $$
 
-$$ W_d\in\mathbb R^{I\times D} $$
+$$ W_d\in\mathbb R^{I\times H} $$
 
 따라서
 
-$$ \boxed{ P_{\text{SwiGLU}}=3DI } $$
+$$ \boxed{ P_{\text{SwiGLU}}=3HI } $$
 
-$$ \boxed{ F_{\text{SwiGLU}}=6BSDI } $$
+$$ \boxed{ F_{\text{SwiGLU}}=6BSHI } $$
 
 동일한 Intermediate Dimension이라면 일반 FFN보다 Parameter와 주요 GEMM FLOPs가 50% 증가한다.
 
@@ -1385,15 +1388,15 @@ $$ I_{\text{SwiGLU}} =\frac23I_{\text{FFN}} $$
 
 처럼 Intermediate Dimension을 조정할 수 있다.
 
-$D=4096$이면 $\frac23\times4D\approx10923$이다. Llama 2 7B는 이 값을 256의 배수로 올림한 11008을 쓴다. 이 챕터의 예시 모델인 Llama 3 8B의 $I=14336$은 같은 값에 `ffn_dim_multiplier=1.3`을 곱한 약 14199를 1024의 배수로 올림한 것이고, $I/D=3.5$이다. 즉 14336은 2/3 규칙의 결과가 아니라 Parameter Budget을 의도적으로 키운 값이다.
+$H=4096$이면 $\frac23\times4H\approx10923$이다. Llama 2 7B는 이 값을 256의 배수로 올림한 11008을 쓴다. 이 장의 예시 모델인 Llama 3 8B의 $I=14336$은 같은 값에 `ffn_dim_multiplier=1.3`을 곱한 약 14199를 1024의 배수로 올림한 것이고, $I/H=3.5$이다. 즉 14336은 2/3 규칙의 결과가 아니라 Parameter Budget을 의도적으로 키운 값이다.
 
-SwiGLU가 일반 FFN보다 좋은 이유는 원 논문(Shazeer, 2020)에서도 이론이 아니라 실험 결과로만 제시되며, 이 챕터에서도 설명하지 않는다.
+SwiGLU가 일반 FFN보다 좋은 이유는 원 논문(Shazeer, 2020)에서도 이론이 아니라 실험 결과로만 제시되며, 이 장에서도 설명하지 않는다.
 
-### 8.6 Attention보다 FFN이 더 큰 이유
+### 10.6 Attention보다 FFN이 더 큰 이유
 
-이번 챕터의 예시 모델을 사용하면
+이 장의 예시 모델을 사용하면
 
-$$ D=4096,\quad I=14336 $$
+$$ H=4096,\quad I=14336 $$
 
 $$ P_{\text{FFN}} =3\times4096\times14336 $$
 
@@ -1401,7 +1404,7 @@ $$ =176,160,768 $$
 
 GQA Attention Parameter는 약 41.94M이었다.
 
-$D^2$ 단위로 쓰면 이 차이가 드러난다. $H_{kv}/H_q=1/4$인 GQA Attention은 $2D^2+0.5D^2=2.5D^2$이고, SwiGLU FFN은 $3\times D\times3.5D=10.5D^2$이다. FFN이 약 4.2배 큰 이유는 Matrix가 3개이고 $I/D$ 비율이 3.5이기 때문이다.
+$H^2$ 단위로 쓰면 이 차이가 드러난다. $H_{kv}/H_q=1/4$인 GQA Attention은 $2H^2+0.5H^2=2.5H^2$이고, SwiGLU FFN은 $3\times H\times3.5H=10.5H^2$이다. FFN이 약 4.2배 큰 이유는 Matrix가 3개이고 $I/H$ 비율이 3.5이기 때문이다.
 
 #### Transformer Layer 내부 Parameter 비율
 
@@ -1436,7 +1439,7 @@ LLM의 이름은 Transformer이고 핵심 기술은 Attention이지만, 일반�
 
 이후 [@sec-expert-parallelism]에서 공부할 MoE는 바로 이 FFN 부분을 여러 Expert로 분리하는 대표적인 구조다.
 
-### 8.7 PyTorch 구현
+### 10.7 PyTorch 구현
 
 ```python
 import torch.nn as nn
@@ -1476,21 +1479,21 @@ hidden = F.silu(gate) * up
 
 [@sec-cuda-triton]에서 배운 Kernel Fusion이 실제 LLM에서 적용되는 대표적인 사례다.
 
-## 9. RMSNorm과 Residual Connection
+## 11. RMSNorm과 Residual Connection
 
-### 9.1 Layer Normalization
+### 11.1 Layer Normalization
 
 LayerNorm은 각 Token의 Feature 차원에 대해 평균과 분산을 계산한다.
 
-$$ \mu=\frac1D\sum_{i=1}^{D}x_i $$
+$$ \mu=\frac1H\sum_{i=1}^{H}x_i $$
 
-$$ \sigma^2=\frac1D\sum_{i=1}^{D}(x_i-\mu)^2 $$
+$$ \sigma^2=\frac1H\sum_{i=1}^{H}(x_i-\mu)^2 $$
 
 $$ \operatorname{LayerNorm}(x) =\gamma\odot \frac{x-\mu}{\sqrt{\sigma^2+\epsilon}} +\beta $$
 
 Feature의 평균을 제거하고 분산을 정규화하는 구조다.
 
-### 9.2 RMSNorm {#sec-tf-rmsnorm}
+### 11.2 RMSNorm {#sec-tf-rmsnorm}
 
 RMSNorm은 평균을 제거하지 않고 Root Mean Square만 계산한다.
 
@@ -1533,11 +1536,11 @@ Shift를 변경하면 LayerNorm은 평균을 제거하기 때문에 거의 동�
 
 RMSNorm은 평균을 제거하지 않으므로 출력이 달라진다.
 
-### 9.3 GPU 관점에서의 RMSNorm
+### 11.3 GPU 관점에서의 RMSNorm
 
-RMSNorm은 대략 $O(BSD)$의 연산량을 가진다.
+RMSNorm은 대략 $O(BSH)$의 연산량을 가진다.
 
-GEMM의 $O(BSD^2)$와 비교하면 매우 작다.
+GEMM의 $O(BSH^2)$와 비교하면 매우 작다.
 
 하지만 전체 Activation을 읽고, Reduction을 수행하고, 다시 기록해야 한다.
 
@@ -1568,7 +1571,7 @@ class RMSNorm(nn.Module):
 
 FP16이나 BF16 입력을 사용하더라도 Reduction은 FP32로 계산하는 것이 수치 안정성 측면에서 일반적으로 유리하다.
 
-### 9.4 Residual Connection {#sec-tf-residual-connection}
+### 11.4 Residual Connection {#sec-tf-residual-connection}
 
 Residual Connection은
 
@@ -1584,7 +1587,7 @@ Identity 경로가 존재하기 때문에 깊은 네트워크에서 Gradient가 
 
 물론 Residual이 존재한다고 Gradient 문제가 완전히 사라지는 것은 아니다.
 
-### 9.5 Pre-Norm과 Post-Norm
+### 11.5 Pre-Norm과 Post-Norm
 
 **Post-Norm**
 
@@ -1608,7 +1611,7 @@ $$ y=u+\operatorname{FFN}(\operatorname{Norm}_2(u)) $$
 
 Gemma 2와 Gemma 3는 Attention과 FFN의 입력뿐 아니라 출력에도 Norm을 둔다(Sandwich Norm으로 부르기도 한다). Q와 K에 Norm을 적용하는 QK-Norm은 [@sec-tf-qk-norm]에서 다룬다.
 
-### 9.6 QK-Norm {#sec-tf-qk-norm}
+### 11.6 QK-Norm {#sec-tf-qk-norm}
 
 [@sec-tf-attention-scaling]의 $\sqrt{d_h}$ Scaling은 $q$와 $k$의 성분 분산이 1이라고 가정한다. 학습이 진행되면서 $W_Q$, $W_K$의 크기가 커지면 이 가정이 깨지고, Attention Logit이 커져 Softmax가 한 Token에 거의 모든 확률을 주는 포화 상태가 된다. 대형 모델 학습의 Loss Spike 원인 중 하나로 알려진 현상이다.
 
@@ -1626,7 +1629,7 @@ $$ \left|\frac{\hat q_i^T\hat k_j}{\sqrt{d_h}}\right| \le\frac{\sqrt{d_h}\cdot\s
 
 GPU 관점에서 QK-Norm은 $d_h$ 단위의 작은 Reduction이 Head마다 하나씩 추가되는 것이라 FLOPs는 무시할 만하다. Cache에는 Norm과 RoPE를 적용한 Key를 저장하므로 KV Cache 크기도 변하지 않는다. 다만 Kernel 수가 늘어나므로 RoPE와 함께 Fusion하는 대상이 된다.
 
-## 15. PyTorch로 현대적인 LLM 직접 구현하기
+## 12. PyTorch로 현대적인 LLM 직접 구현하기
 
 지금까지 배운 모든 내용을 하나의 작은 Decoder-only Transformer로 구현해 보자.
 
@@ -1634,7 +1637,7 @@ GPU 관점에서 QK-Norm은 $d_h$ 단위의 작은 Reduction이 Head마다 하�
 
 실제 Pretrained Llama Checkpoint를 불러오는 구현은 아니고, 아키텍처와 실행 원리를 이해하기 위한 독립적인 학습용 모델이다.
 
-### 15.1 전체 구현 {#sec-tf-llm-implementation}
+### 12.1 전체 구현 {#sec-tf-llm-implementation}
 
 ```python
 import math
@@ -1841,7 +1844,7 @@ if __name__ == "__main__":
 
 하지만 실제 LLM의 Forward Pass와 KV Cache의 동작 구조를 실험할 수 있다.
 
-### 15.2 KV Cache의 정확성 검증
+### 12.2 KV Cache의 정확성 검증
 
 KV Cache를 사용한 결과와 전체 Context를 다시 계산한 결과가 일치하는지 확인해야 한다.
 
@@ -1894,7 +1897,7 @@ def test_kv_cache(model, ids):
 
 Query는 Cache의 마지막 Position에 해당하므로 Bottom-right 정렬이어야 한다. PyTorch 2.11에서 `is_causal=True`의 결과가 `v[:, :, :1]`과 일치하는 것을 확인했다. Decode에서는 Mask 없이 호출하거나(Query 1개는 모든 Key를 볼 수 있다), `torch.nn.attention.bias.causal_lower_right`를 `attn_mask`로 쓴다. [@sec-tf-llm-implementation] 구현이 Mask를 Position 기준으로 직접 만드는 이유도 이것이다. Cache 위에 Token 여러 개를 한 번에 추가하는 경우(Chunked Prefill)에도 같은 이유로 Top-left 정렬은 맞지 않는다.
 
-### 15.3 Training Loop
+### 12.3 Training Loop
 
 ```python
 model.train()
@@ -1933,34 +1936,33 @@ print("Loss:", loss.item())
 
 ## 핵심 정리
 
+이 장의 핵심 수식은 다음과 같다.
 
-### 반드시 기억해야 하는 수식
+**① Linear Layer FLOPs**
 
-**① Scaled Dot-Product Attention**
+$$ F_{\text{linear}}=2BSHN $$
+
+$X\in\mathbb R^{B\times S\times H}$와 $W\in\mathbb R^{H\times N}$의 곱은 Batch와 Sequence 차원을 합친 GEMM이며, 곱셈과 덧셈을 각각 1 FLOP으로 센 값이다.
+
+**② Sampling Temperature**
+
+$$ p_i=\operatorname{softmax}\left(\frac{z_i}{\tau}\right) $$
+
+$\tau<1$이면 분포가 뾰족해져 Greedy에 가까워지고, $\tau>1$이면 평평해진다.
+
+**③ Scaled Dot-Product Attention과 FLOPs**
 
 $$ A=\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}+M\right)V $$
 
-Token 간 관련도를 계산하고 Value를 가중합한다.
+$$ F_{\text{prefill}}\approx4BS^2H,\quad F_{\text{decode}}\approx4BSH $$
 
-**② Attention FLOPs**
+Token 간 관련도를 계산하고 Value를 가중합한다. FLOPs는 Layer 하나 기준이며 $H=H_qd_h$를 가정한다. 전체 정사각형 Matrix(Dense) 기준이며, Causal Prefill에서 불필요한 삼각 영역을 생략하면 약 절반으로 감소한다.
 
-$$ F_{\text{prefill}}\approx4BS^2D $$
+**④ GQA Parameter 수**
 
-$$ F_{\text{decode}}\approx4BSD $$
-
-Layer 하나 기준이며 $D=H_qd_h$를 가정한다. 전체 정사각형 Matrix(Dense) 기준이며, Causal Prefill에서 불필요한 삼각 영역을 생략하면 약 절반으로 감소한다.
-
-**③ GQA Parameter 수**
-
-$$ P_{\text{attn}}=2D^2+2DH_{kv}d_h $$
+$$ P_{\text{attn}}=2H^2+2HH_{kv}d_h $$
 
 KV Head를 줄이면 Projection Parameter와 Cache 비용이 감소한다.
-
-**④ RoPE**
-
-$$ (R_mq)^T(R_nk)=q^TR_{n-m}k $$
-
-회전에 의한 위치 효과가 상대 위치 차이로 표현된다.
 
 **⑤ MLA Matrix Absorption**
 
@@ -1968,21 +1970,41 @@ $$ q^TWc=(W^Tq)^Tc $$
 
 전체 Key를 복원하지 않고 Latent 공간에서 Attention을 계산할 수 있다.
 
-**⑥ SwiGLU**
+**⑥ RoPE**
+
+$$ (R_mq)^T(R_nk)=q^TR_{n-m}k $$
+
+회전에 의한 위치 효과가 상대 위치 차이로 표현된다.
+
+**⑦ SwiGLU와 RMSNorm**
 
 $$ y=(\operatorname{SiLU}(XW_g)\odot XW_u)W_d $$
 
-$$ P=3DI,\quad F=6BSDI $$
-
-**⑦ RMSNorm**
+$$ P_{\text{SwiGLU}}=3HI,\quad F_{\text{SwiGLU}}=6BSHI $$
 
 $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
+
+FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다. RMSNorm은 평균을 빼는 Re-centering 없이 크기만 조정한다.
 
 ## 이해도 확인
 
 단순히 용어를 기억하는 것이 아니라 수학적 원리와 실제 GPU 동작을 연결해서 이해했는지 확인하는 문제다.
 
-**Q1. QKᵀ 연산의 역할은 무엇인가?**
+**1. Linear Layer의 입력이 [1, 2048, 4096]이고 `nn.Linear(4096, 1024, bias=False)`를 통과할 때 Forward FLOPs는? (곱셈과 덧셈을 각각 1 FLOP으로 계산)**
+
+- 약 4.3 GFLOPs
+- 약 8.6 GFLOPs
+- 약 17.2 GFLOPs
+- 약 34.4 GFLOPs
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 17.2 GFLOPs
+
+해설([@sec-tf-linear-layer]): $F_{\text{linear}}=2BSHN$에 $B=1$, $S=2048$, $H=4096$, $N=1024$를 넣으면 $2\times1\times2048\times4096\times1024\approx1.72\times10^{10}$이다.
+
+:::
+
+**2. QKᵀ 연산의 역할은 무엇인가?**
 
 - Value의 Feature Dimension을 확장한다.
 - Query와 Key의 관련도를 계산한다.
@@ -1996,7 +2018,21 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-**Q2. Head Dimension이 128일 때 √128로 내적을 나누는 주요 이유는?**
+**3. Softmax Temperature $\tau$를 1보다 작게 하면 다음 Token의 확률 분포는?**
+
+- 평평해져 Token이 더 다양하게 뽑힌다.
+- 뾰족해져 Greedy에 가까워진다.
+- 변하지 않는다.
+- Vocabulary 크기가 줄어든다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 뾰족해져 Greedy에 가까워진다.
+
+해설([@sec-tf-sampling]): $p_i=\operatorname{softmax}(z_i/\tau)$에서 $\tau<1$이면 Logit 차이가 커져서 확률이 가장 큰 Token에 몰리고, $\tau>1$이면 분포가 평평해진다.
+
+:::
+
+**4. Head Dimension이 128일 때 √128로 내적을 나누는 주요 이유는?**
 
 - Parameter 수를 줄이기 위해
 - KV Cache를 줄이기 위해
@@ -2010,7 +2046,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-**Q3. Query Head 32개, KV Head 8개의 GQA에서 하나의 KV Head를 공유하는 Query Head 수는?**
+**5. Query Head 32개, KV Head 8개의 GQA에서 하나의 KV Head를 공유하는 Query Head 수는?**
 
 - 1개
 - 4개
@@ -2024,7 +2060,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-**Q4. MHA를 GQA로 변경할 때 KV Head가 4분의 1이 되면 QKᵀ와 AV의 FLOPs는?**
+**6. MHA를 GQA로 변경할 때 KV Head가 4분의 1이 되면 QKᵀ와 AV의 FLOPs는?**
 
 - 반드시 4분의 1로 감소한다.
 - Query Head 수가 동일하다면 주요 FLOPs는 거의 동일하다.
@@ -2038,7 +2074,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-**Q5. RoPE에서 Q와 K의 Position을 모두 동일하게 10 증가시키면 위치 회전에 의한 내적은?**
+**7. RoPE에서 Q와 K의 Position을 모두 동일하게 10 증가시키면 위치 회전에 의한 내적은?**
 
 - 동일하게 유지된다.
 - 10배 증가한다.
@@ -2052,7 +2088,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-**Q6. MLA의 Matrix Absorption이 가능한 핵심 수학적 성질은?**
+**8. MLA의 Matrix Absorption이 가능한 핵심 수학적 성질은?**
 
 - Softmax의 선형성
 - 행렬 곱셈의 결합법칙
@@ -2066,21 +2102,21 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-**Q7. SwiGLU의 Parameter 수는 D와 I를 사용하면?**
+**9. SwiGLU의 Parameter 수는 H와 I를 사용하면?**
 
-- DI
-- 2DI
-- 3DI
-- 4DI
+- HI
+- 2HI
+- 3HI
+- 4HI
 
 ::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 3DI
+정답: 3HI
 
-해설([@sec-tf-swiglu-parameter-flops]): SwiGLU에는 $W_g$, $W_u$($D\times I$)와 $W_d$($I\times D$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3DI$이다.
+해설([@sec-tf-swiglu-parameter-flops]): SwiGLU에는 $W_g$, $W_u$($H\times I$)와 $W_d$($I\times H$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3HI$이다.
 
 :::
 
-**Q8. RMSNorm과 LayerNorm의 주요 차이는?**
+**10. RMSNorm과 LayerNorm의 주요 차이는?**
 
 - RMSNorm은 평균을 제거하지 않는다.
 - RMSNorm은 행렬 곱셈이다.
@@ -2094,11 +2130,14 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 :::
 
-## 19. 포트폴리오 실습 프로젝트
+## 실습 프로젝트
 
-이번 챕터의 실습에서는 작은 LLM Inference Runtime을 직접 만든다.
+### 과제 1. Mini LLM Inference Runtime
 
-[@sec-gpu-roofline]과 [@sec-cuda-triton]에서 GPU Kernel을 구현했다면, 이번 Chapter부터는 그 Kernel들을 조합해 실제 모델을 실행하는 방향으로 발전시키는 것이다.
+- 목표: Transformer의 각 구성 요소를 직접 구현해 작은 LLM Inference Runtime으로 조립하고, KV Cache와 Attention 변형이 성능에 주는 영향을 측정한다. [@sec-gpu-roofline]과 [@sec-cuda-triton]에서 구현한 Kernel을 조합해 실제 모델을 실행하는 방향으로 발전시킨다.
+- 준비물: PyTorch와 NVIDIA GPU 1개. Triton Fused Attention 실습에는 Triton이 필요하다.
+- 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
+- 확인할 결과: Cache 유무에 따른 Logit 일치 여부, Prefill과 Decode의 Latency, Context Length별 KV Cache 크기, Roofline 기반 성능 보고서
 
 ```text
 mini-llm/
@@ -2130,7 +2169,7 @@ mini-llm/
 └── README.md
 ```
 
-### Chapter 3 실습 체크리스트
+#### 구현 체크리스트
 
 **Level 1 — Transformer Architecture**
 
@@ -2164,18 +2203,15 @@ mini-llm/
 - [ ] Nsight Systems / Compute 분석
 - [ ] Roofline 기반 성능 보고서 작성
 
-
 이 프로젝트를 이후 [@sec-serving-engine]에서 PagedAttention, Continuous Batching, Scheduler, CUDA Graph 등을 추가하여 Mini-vLLM 형태로 발전시킬 수 있다.
 
-이번 챕터의 코드들은 학습용으로 작성했으며 실제 NVIDIA GPU에서 실행 검증하지는 않았다. 또한 FLOPs와 Roofline 계산은 주요 연산과 이상적인 데이터 이동을 기준으로 단순화했기 때문에 실제 측정값과 구분해야 한다.
+이 장의 코드들은 학습용으로 작성했으며 실제 NVIDIA GPU에서 실행 검증하지는 않았다. 또한 FLOPs와 Roofline 계산은 주요 연산과 이상적인 데이터 이동을 기준으로 단순화했기 때문에 실제 측정값과 구분해야 한다.
 
 ## 참고 자료
 
-이번 챕터의 기술들은 한 번에 등장한 것이 아니라 Transformer의 여러 문제를 해결하는 과정에서 발전해 왔다.
+### 핵심 논문
 
-구현과 함께 공부하기 좋은 자료도 있다.
-
-이 중 Triton Fused Attention Tutorial에서는 [@sec-cuda-triton]에서 배운 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이번 챕터의 Attention과 어떻게 결합되는지 확인할 수 있다.
+이 장의 기술들은 한 번에 등장한 것이 아니라 Transformer의 여러 문제를 해결하는 과정에서 발전해 왔다.
 
 | 연도 | 논문 | 핵심 내용 |
 | ---- | ---- | ---- |
@@ -2186,6 +2222,12 @@ mini-llm/
 | 2021 | RoFormer: Enhanced Transformer with Rotary Position Embedding | RoPE의 상대 위치 표현 원리 |
 | 2023 | GQA: Training Generalized Multi-Query Transformer Models | MHA와 MQA 사이의 Grouped Query 구조 |
 | 2024 | DeepSeek-V2 | MLA, Low-rank KV Compression, Decoupled RoPE |
+
+### 공식 문서와 코드
+
+구현과 함께 공부하기 좋은 자료도 있다.
+
+이 중 Triton Fused Attention Tutorial에서는 [@sec-cuda-triton]에서 배운 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이 장의 Attention과 어떻게 결합되는지 확인할 수 있다.
 
 | 자료                                                                                                                                          | 학습 내용                       |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |

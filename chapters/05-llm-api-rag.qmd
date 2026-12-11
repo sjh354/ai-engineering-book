@@ -10,7 +10,7 @@ execute:
 simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
 ```
 
-#### Prefix Cache를 고려한 비용
+## 1. Prefix Cache를 고려한 비용
 
 위 식은 매 호출의 입력 전체를 새로 처리한다고 가정한다. 하지만 History를 뒤에 덧붙이기만 하는 Agent Loop에서는 호출 $t$의 입력 앞부분 $C_{t-1}$이 직전 호출의 입력과 완전히 같다. [@sec-serving-engine]의 Prefix Caching 절에서 본 것처럼 이 부분의 KV Cache를 재사용하면, 새로 Prefill하는 양은 호출마다 $m$ Token뿐이다. API 과금도 재사용된 Prefix에는 일반 입력 단가 $c_{\text{in}}$보다 낮은 Cached Input 단가 $c_{\text{cached}}$를 적용하는 경우가 많다.
 
@@ -100,9 +100,9 @@ viewof ctx_cache = Inputs.range([0, 100], {value: 10, step: 1, label: "Cached In
 
 초기 Context 2,000 Token을 가정한다. 비용은 일반 입력 Token으로 환산한 값이다. 요약을 만드는 호출의 비용, 요약으로 인한 정보 손실, Cache 쓰기에 추가 단가를 매기는 API의 과금 규칙은 제외한다.
 
-## Part 13. 비용 및 지연 시간 최적화
+## 2. 비용 및 지연 시간 최적화
 
-### 13.1 Agent 시스템의 전체 비용
+### 2.1 Agent 시스템의 전체 비용
 
 Agent가 여러 번 LLM을 호출하면 전체 비용은 모든 호출 비용의 합이다.
 
@@ -147,7 +147,7 @@ viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "�
 
 초기 단가는 가상의 예시다. 실제 모델 단가와 Cached Input 단가, Cache 쓰기 과금 규칙, Tool 비용은 사용하는 API의 가격표로 조정해야 한다.
 
-### 13.2 Agent Latency와 Model Serving의 관계
+### 2.2 Agent Latency와 Model Serving의 관계
 
 [@sec-cluster-serving]에서 배운 TTFT와 TPOT를 다시 사용하자.
 
@@ -206,7 +206,7 @@ viewof lat_ttft = Inputs.range([0.1, 10], {value: 1.0, step: 0.1, label: "TTFT (
 
 모든 Worker가 동일한 속도로 독립 실행된다고 가정한다. 실제로는 GPU 경합, Queueing, Rate Limit, Aggregation 비용이 추가된다.
 
-### 13.3 Agent Parallelism과 GPU Parallelism {#sec-rag-agent-parallelism-gpu-parallelism}
+### 2.3 Agent Parallelism과 GPU Parallelism {#sec-rag-agent-parallelism-gpu-parallelism}
 
 두 개념을 혼동하지 않아야 한다.
 
@@ -225,7 +225,7 @@ Agent 10개를 `asyncio.gather()`로 실행했다고 해서 GPU 연산 능력이
 
 Batching으로 GPU 전체 Throughput은 증가할 수 있지만, 각 Agent의 TPOT가 증가할 수도 있다.
 
-### 13.4 GPU Serving과 Multi-Agent의 결합
+### 2.4 GPU Serving과 Multi-Agent의 결합
 
 ```{mermaid}
 flowchart TB
@@ -241,9 +241,9 @@ flowchart TB
   IE --> GC["<b>GPU Cluster</b><br/>TP · PP · EP · CUDA Kernels · NCCL"]
 ```
 
-Chapter 1\~12에서 공부한 기술이 모두 이 구조에 들어간다.
+[@sec-gpu-roofline]의 GPU 연산, [@sec-serving-engine]의 추론 엔진, [@sec-multidimensional-parallelism]의 분산 병렬화, [@sec-model-specialization]의 모델 특화에서 다루는 기술이 모두 이 구조에 들어간다.
 
-### 13.5 Distillation을 이용한 Agent 최적화
+### 2.5 Distillation을 이용한 Agent 최적화
 
 강력한 Multi-Agent 시스템이 생성한 작업 기록을 학습 데이터로 사용해 작은 Agent를 만들 수도 있다.
 
@@ -270,7 +270,7 @@ $$ \mathcal L_{\text{BC}} = -\sum_t \log\pi_\theta(a_t|h_t) $$
 
 ## 이해도 확인
 
-**7. 전체 History를 매 Step마다 다시 입력하면 누적 Input Token 복잡도는?**
+**1. 전체 History를 매 Step마다 다시 입력하면 누적 Input Token 복잡도는?**
 
 - O(1)
 - O(T²)
@@ -283,7 +283,7 @@ $$ \mathcal L_{\text{BC}} = -\sum_t \log\pi_\theta(a_t|h_t) $$
 
 :::
 
-**13. Agent 10개를 asyncio.gather로 실행하면?**
+**2. Agent 10개를 asyncio.gather로 실행하면?**
 
 - GPU 처리량이 무조건 10배 증가한다.
 - 요청은 병렬화되지만 실제 GPU 성능은 Serving 자원에 제한된다.

@@ -123,7 +123,7 @@ Column/Row Parallel 조합과 Transformer Tensor Parallelism의 출발점이다.
 
 - 본문 안 수식은 `$...$`, 별도 줄 수식은 `$$ ... $$`로 씁니다. `관례`
 - 기호는 처음 나올 때 뜻과 단위를 밝힙니다. 예: "$B$는 Batch size, $S$는 Sequence length, $b$는 원소 하나의 Byte 수다." `관례`
-- 장을 넘나드는 기호(Batch $B$, Sequence $S$, Hidden $H$, TP degree $T$, Temperature $\tau$ 등)는 [notation.md](notation.md)의 기호 표를 따릅니다. 기호 표는 아직 제안 상태이고, 확정한 뒤 4단계에서 옮긴 원고에 적용합니다. `새 규칙`
+- 장을 넘나드는 기호(Batch $B$, Sequence $S$, Hidden $H$, TP degree $T$, Temperature $\tau$ 등)는 [notation.md](notation.md)의 기호 표를 따릅니다. 기호 표는 2026-12-11에 확정했고, 4단계에서 옮긴 원고에 적용합니다. `새 규칙`
 
 ### 5.2 코드
 

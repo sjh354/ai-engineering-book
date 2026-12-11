@@ -117,9 +117,9 @@ ppTimeline = (r, {kinds = ["Forward", "Backward", "Idle"], xLabel = "시간 (Slo
 }
 ```
 
-## Part 14. 벤치마크 및 실무 성능 분석
+## 1. 벤치마크 및 실무 성능 분석
 
-### 14.1 Collective별 통신량 계산기
+### 1.1 Collective별 통신량 계산기
 
 아래 계산기는 균일한 통신 환경에서 Rank당 송신량과 이상적인 전송 시간을 계산한다.
 
@@ -149,7 +149,7 @@ viewof calc_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Effective B
 
 All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 [@sec-comm-collective] 표와 같다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
 
-### 14.2 nccl-tests
+### 1.2 nccl-tests
 
 NCCL의 성능을 직접 측정하는 대표적인 도구는 NVIDIA의 [nccl-tests](https://github.com/NVIDIA/nccl-tests)다.
 
@@ -192,13 +192,13 @@ make -j
 
 Multi-node Benchmark에서는 MPI 지원 빌드 및 Cluster의 Launcher 설정이 추가로 필요하다.
 
-### 14.3 Algorithm Bandwidth vs Bus Bandwidth {#sec-ops-algorithm-bandwidth-bus-bandwidth}
+### 1.3 Algorithm Bandwidth vs Bus Bandwidth {#sec-ops-algorithm-bandwidth-bus-bandwidth}
 
 nccl-tests의 결과에는 `algbw`와 `busbw`가 존재한다.
 
 Algorithm Bandwidth는:
 
-$$ B_{\text{alg}}=\frac{M}{T} $$
+$$ B_{\text{alg}}=\frac{M}{t} $$
 
 하지만 All-Reduce에서는 실제 Rank당 송신량이 Tensor Size와 다르다.
 
@@ -225,7 +225,7 @@ $$ B_{\text{bus}}=50\times1.75=87.5GB/s $$
 
 따라서 nccl-tests의 `busbw`를 해석할 때에는 Collective 종류와 Rank 수를 함께 확인해야 한다.
 
-### 14.4 PyTorch 통신 벤치마크 직접 구현
+### 1.4 PyTorch 통신 벤치마크 직접 구현
 
 다음 코드는 메시지 크기를 변화시키면서 All-Reduce의 평균 실행 시간을 측정한다.
 
@@ -336,15 +336,15 @@ Alpha-Beta 모델을 설명하기 위한 가상 결과다. 실제 GPU에서 측�
 
 큰 메시지에서는 Startup 비용이 상대적으로 작아지면서 대역폭이 포화된다.
 
-### 14.5 측정 결과로 Alpha와 Beta 추정하기 {#sec-ops-alpha-beta}
+### 1.5 측정 결과로 Alpha와 Beta 추정하기 {#sec-ops-alpha-beta}
 
 Ring All-Reduce의 시간 모델을 다시 보자.
 
-$$ T(M)= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} $$
+$$ t(M)= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} $$
 
 이를 선형식으로 표현하면:
 
-$$ T(M)=a+cM $$
+$$ t(M)=a+cM $$
 
 Linear Regression으로 $a,c$를 구하면:
 
@@ -394,7 +394,7 @@ NCCL은 메시지 크기에 따라 Algorithm과 Protocol을 변경할 수 있으
 
 동일한 실행 경로를 사용하는 구간을 선택하는 것이 중요하다.
 
-### 14.6 NCCL Debugging {#sec-ops-nccl-debugging}
+### 1.6 NCCL Debugging {#sec-ops-nccl-debugging}
 
 대표적인 환경변수는 다음과 같다.
 
@@ -451,7 +451,7 @@ torchrun \
 
 환경변수로 알고리즘을 강제하는 것은 비교 실험이나 디버깅에 유용하다. 실제 서비스에서는 특별한 이유가 없다면 NCCL의 자동 선택을 우선 사용하는 것이 좋다.
 
-### 14.8 Nsight Systems Profiling
+### 1.7 Nsight Systems Profiling
 
 ```bash
 nsys profile \
@@ -496,7 +496,7 @@ nsys profile \
 
 설명용 Timeline. Compute와 Communication의 Overlap 및 마지막 통신 Tail을 확인한다.
 
-### 14.9 실무 병목 분석
+### 1.8 실무 병목 분석
 
 | 관찰된 문제            | 의심할 원인               | 확인 방법                 |
 | ----------------- | -------------------- | --------------------- |
@@ -510,29 +510,29 @@ nsys profile \
 | 프로그램 Hang         | Collective 순서 불일치    | Rank별 로그, Timeout     |
 | GPU 메모리 부족        | 통신 Buffer 및 Shard 복원 | Peak Memory Profiling |
 
-## Part 15. 분산 Roofline Model
+## 2. 분산 Roofline Model
 
 [@sec-gpu-roofline]에서 배운 Roofline Model을 분산 시스템으로 확장해 보자.
 
 GPU 하나의 연산 시간은:
 
-$$ T_c=\frac{F}{P} $$
+$$ t_c=\frac{F}{P_{\text{peak}}} $$
 
 GPU 메모리 접근 시간은:
 
-$$ T_m=\frac{Q}{B_{\text{HBM}}} $$
+$$ t_m=\frac{Q}{B_{\text{HBM}}} $$
 
 GPU 간 통신 시간은:
 
-$$ T_n=k\alpha+\frac{V}{B_{\text{network}}} $$
+$$ t_n=k\alpha+\frac{V}{B_{\text{network}}} $$
 
 완전한 Overlap이 가능하다는 낙관적인 가정에서는:
 
-$$ T\geq \max(T_c,T_m,T_n) $$
+$$ t\geq \max(t_c,t_m,t_n) $$
 
 Overlap이 불가능한 부분은 별도로 더해야 한다.
 
-### 15.1 Communication Intensity
+### 2.1 Communication Intensity
 
 Arithmetic Intensity가 GPU 메모리 접근량 대비 FLOPs였다면 통신량 대비 FLOPs도 생각할 수 있다.
 
@@ -578,7 +578,7 @@ HBM 및 Network의 Byte당 연산량이 동일한 비율로 변화한다고 가�
 
 GPU의 Tensor Core 성능이 아무리 높더라도 GPU 간 통신이 병목이면 그 성능을 활용할 수 없다.
 
-### 15.2 LLM Decode에서 TP Scaling 시뮬레이션
+### 2.2 LLM Decode에서 TP Scaling 시뮬레이션
 
 7B BF16 모델의 가중치 읽기 비용과 Tensor Parallelism의 통신 비용을 결합해 보자.
 
@@ -621,9 +621,9 @@ Startup Latency 기본값 1.5μs는 TP=4에서 Collective 하나가 [@sec-comm-t
 
 **모델이 GPU에 들어간다는 것과 모델이 효율적으로 실행된다는 것은 서로 다른 문제다.**
 
-## Part 10. Performance Analysis
+## 3. Performance Analysis
 
-### 32. Strong Scaling과 Weak Scaling {#sec-ops-strong-scaling-weak-scaling}
+### 3.1 Strong Scaling과 Weak Scaling {#sec-ops-strong-scaling-weak-scaling}
 
 GPU를 추가했을 때 성능을 평가하는 두 가지 방식이다.
 
@@ -635,7 +635,7 @@ $$ B_{\text{global}}=\text{constant} $$
 
 GPU가 많아질수록 각 GPU의 연산량이 감소한다. 이상적으로는 실행 시간이 $1/N$으로 줄어들어야 한다.
 
-$$ S_N=\frac{T_1}{T_N} $$
+$$ S_N=\frac{t_1}{t_N} $$
 
 $$ E_N=\frac{S_N}{N} $$
 
@@ -678,7 +678,7 @@ Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통�
 
 Weak Scaling에서는 Global Batch Size가 증가하기 때문에 모델의 수렴 특성까지 함께 평가해야 한다. 그 한계를 다음 절에서 정량적으로 다룬다.
 
-### 33. Model FLOPs Utilization (MFU) {#sec-ops-model-flops-utilization-mfu}
+### 3.2 Model FLOPs Utilization (MFU) {#sec-ops-model-flops-utilization-mfu}
 
 대규모 LLM 학습에서 자주 사용하는 성능 지표다.
 
@@ -686,7 +686,7 @@ $$ \boxed{ \text{MFU}= \frac{\text{Model FLOPs/s}} {N\times\text{GPU Peak FLOPS}
 
 Dense LLM의 학습 연산량을 $6PT$로 근사하면,
 
-$$ \text{MFU}\approx \frac{6P\times\text{Tokens/s}} {N\times F_{\text{peak}}} $$
+$$ \text{MFU}\approx \frac{6P_m\times\text{Tokens/s}} {N\times F_{\text{peak}}} $$
 
 #### Model FLOPs Utilization 계산기
 
@@ -712,7 +712,7 @@ GPU Utilization이 100%여도 통신 Kernel, Memory Copy, 비효율적인 Kernel
 
 Activation Checkpointing의 재계산을 포함한 실제 하드웨어 연산 효율을 측정하는 HFU(Hardware FLOPs Utilization)와도 구분할 필요가 있다.
 
-### 36. Nsight Systems Profiling
+### 3.3 Nsight Systems Profiling
 
 학습 프로세스 전체의 CUDA Kernel과 NCCL Timeline을 확인한다.
 
@@ -742,7 +742,7 @@ nsys profile \
 
 CPU 연산 또는 Host-Device 전송으로 인해 빈 구간이 발생한다.
 
-#### 36.1 Bottleneck별 해결 방법
+#### Bottleneck별 해결 방법
 
 | 관찰된 문제                  | 가능한 원인                    | 우선 검토할 최적화                    |
 | ----------------------- | ------------------------- | ----------------------------- |
@@ -755,19 +755,19 @@ CPU 연산 또는 Host-Device 전송으로 인해 빈 구간이 발생한다.
 | GPU Utilization은 높은데 느림 | NCCL 또는 비효율적 Kernel       | MFU, Nsight Kernel 분석         |
 | GPU마다 실행 시간이 다름         | Straggler                 | Batch 균형, NUMA, 데이터 로딩        |
 
-## 19. MFU — Model FLOPs Utilization
+## 4. MFU — Model FLOPs Utilization
 
 Pipeline Efficiency와 GPU Utilization, MFU는 모두 다른 지표다.
 
-$$ \boxed{ MFU=\frac{F_{\text{model}}} {N_{\text{GPU}}P_{\text{peak}}T_{\text{step}}} } $$
+$$ \boxed{ MFU=\frac{F_{\text{model}}} {N\,P_{\text{peak}}t_{\text{step}}} } $$
 
 Dense Transformer 학습의 FLOPs를 $6PN$으로 근사하면,
 
-$$ MFU\approx \frac{6P R_{\text{tokens}}} {N_{\text{GPU}}P_{\text{peak}}} $$
+$$ MFU\approx \frac{6P_m R_{\text{tokens}}} {N\,P_{\text{peak}}} $$
 
 이다.
 
-### MFU Calculator
+### 4.1 MFU Calculator
 
 ```{ojs}
 viewof mfu_params = Inputs.range([1, 1000], {value: 70, step: 1, label: "Model Parameters (B)"})
@@ -791,7 +791,7 @@ Pipeline Bubble이 없더라도 Kernel 자체의 성능, TP Collective, FSDP All
 
 [@sec-gpu-roofline]의 Roofline Model이 개별 연산의 성능을 분석하는 도구라면 MFU는 전체 분산 학습 시스템의 성능을 평가하는 도구다.
 
-## 20. Nsight Systems Profiling {#sec-ops-nsight-systems-profiling}
+## 5. Nsight Systems Profiling {#sec-ops-nsight-systems-profiling}
 
 Pipeline Parallelism에서는 개별 Kernel뿐 아니라 GPU 전체의 실행 타임라인을 분석해야 한다.
 
@@ -814,7 +814,7 @@ with torch.cuda.nvtx.range("pipeline_step"):
     schedule.step(...)
 ```
 
-### GPU Timeline 분석 예시
+### 5.1 GPU Timeline 분석 예시
 
 ```{ojs}
 ppTimeline(ppSimulate(4, 6, "1f1b", 1, 2, 0.3), {kinds: ["Forward", "Backward", "NCCL"], xLabel: "시간 (상대 단위)"})
@@ -834,13 +834,13 @@ ppTimeline(ppSimulate(4, 6, "1f1b", 1, 2, 0.3), {kinds: ["Forward", "Backward", 
 
 성능 실험에서는 반드시 Warmup 이후의 Step Time을 비교하고, Global Batch Size를 고정한 실험과 Microbatch Size를 고정한 실험을 구분해야 한다.
 
-## Part 11. MFU와 Scaling Efficiency
+## 6. MFU와 Scaling Efficiency
 
-### 11.1 Model FLOPs Utilization
+### 6.1 Model FLOPs Utilization
 
 대규모 모델 학습에서는 GPU Utilization보다 MFU가 더 중요한 지표로 사용된다.
 
-$$ \boxed{ MFU= \frac{F_{\text{model}}} {N_{\text{GPU}}F_{\text{peak}}t} } $$
+$$ \boxed{ MFU= \frac{F_{\text{model}}} {N\,F_{\text{peak}}t} } $$
 
 Dense Transformer의 근사적인 학습 FLOPs:
 
@@ -848,7 +848,7 @@ $$ F_{\text{model}}\approx6P_mN_{\text{tokens}} $$
 
 따라서 초당 처리 Token 수를 $R$이라고 하면:
 
-$$ MFU\approx \frac{6P_mR} {N_{\text{GPU}}F_{\text{peak}}} $$
+$$ MFU\approx \frac{6P_mR} {N\,F_{\text{peak}}} $$
 
 #### MFU 계산기
 
@@ -872,7 +872,7 @@ viewof mfu_r = Inputs.range([1000, 500000], {value: 60000, step: 1000, label: "�
 
 6P 근사식이며 Long-context Attention FLOPs, MoE routing, Embedding 등은 정밀하게 반영하지 않았다.
 
-### 11.2 MFU와 HFU의 차이
+### 6.2 MFU와 HFU의 차이
 
 HFU는 Hardware FLOPs Utilization이다.
 
@@ -886,7 +886,7 @@ $$ HFU\approx \frac{F_{\text{model}}+F_{\text{recompute}}} {F_{\text{peak,total}
 
 GPU가 바쁘게 일하는 것과 모델이 효율적으로 학습되는 것은 다른 문제다.
 
-### 11.3 Strong Scaling
+### 6.3 Strong Scaling
 
 전체 문제 크기를 고정하고 GPU 수만 증가시킨다.
 
@@ -898,7 +898,7 @@ $$ Efficiency(N)=\frac{Speedup(N)}{N} $$
 
 단일 GPU에 모델이 들어가지 않는다면 실행 가능한 최소 GPU 구성을 기준으로 계산한다.
 
-### 11.4 Weak Scaling
+### 6.4 Weak Scaling
 
 GPU당 문제 크기를 유지하면서 전체 문제 크기를 증가시킨다.
 
@@ -962,7 +962,7 @@ GPU당 Batch size를 고정한 가상의 측정 결과
 }
 ```
 
-### 11.5 Amdahl's Law
+### 6.5 Amdahl's Law
 
 전체 실행 시간 중 병렬화할 수 없는 비율을 $f$라고 하면:
 
@@ -988,9 +988,9 @@ viewof am_n = Inputs.radio([8, 32, 64, 256, 1024], {value: 64, label: "병렬 �
 
 실제 분산 학습에서는 통신 비용 자체가 GPU 수에 따라 증가하기도 한다. 따라서 Amdahl's Law만으로 모든 Scaling behavior를 설명할 수는 없다.
 
-## Part 16. 실제 성능 분석과 Profiling
+## 7. 실제 성능 분석과 Profiling
 
-### 16.1 NCCL Benchmark
+### 7.1 NCCL Benchmark
 
 분산 학습을 시작하기 전에 네트워크의 실측 성능을 확인해야 한다.
 
@@ -1029,7 +1029,7 @@ NCCL benchmark에서 Algorithm bandwidth와 Bus bandwidth를 구분해서 확인
 
 $$ BW_{\text{bus}}= BW_{\text{alg}}\times2\frac{N-1}{N} $$
 
-### 16.2 Nsight Systems
+### 7.2 Nsight Systems
 
 ```bash
 nsys profile \
@@ -1068,7 +1068,7 @@ nsys profile \
 
 가상의 Timeline이다. 실제 Trace에서는 Collective 전후의 GPU idle time과 Rank 간 실행 시간 차이를 확인한다.
 
-### 16.3 병목에 따른 해결 전략
+### 7.3 병목에 따른 해결 전략
 
 | 관측된 문제             | 의심할 원인                | 해결 방향                      |
 | ------------------ | --------------------- | -------------------------- |
@@ -1081,7 +1081,7 @@ nsys profile \
 | GPU Util 높고 MFU 낮음 | 통신, 재연산, 비효율 kernel   | Kernel 및 Timeline 분석       |
 | GPU 추가 후 속도 정체     | 통신 비용 증가              | Parallelism strategy 재탐색   |
 
-### 16.4 성능 최적화의 올바른 순서
+### 7.4 성능 최적화의 올바른 순서
 
 처음부터 모든 Parallelism을 최대한 적용하는 방식은 피하는 것이 좋다.
 
@@ -1092,7 +1092,7 @@ nsys profile \
 5. **Load balancing**: Pipeline stage, Expert, Context의 연산량을 균등화한다.
 6. **Strategy search**: 여러 구성을 실측하고 Throughput 및 MFU를 비교한다.
 
-### 29. DeepSpeed ZeRO 설정
+## 8. DeepSpeed ZeRO 설정
 
 PyTorch FSDP 대신 DeepSpeed를 사용할 수도 있다.
 
@@ -1167,7 +1167,7 @@ for batch in dataloader:
 
 DeepSpeed Engine이 설정된 Gradient Accumulation과 Optimizer Step 시점을 관리한다.
 
-## 21. Megatron-LM에서는 어떻게 사용하는가?
+## 9. Megatron-LM에서는 어떻게 사용하는가?
 
 Megatron-LM은 대규모 Transformer 학습을 위해 개발된 프레임워크이며 TP를 비롯한 다양한 병렬화 전략을 지원한다.
 
@@ -1187,7 +1187,7 @@ torchrun \
 
 이 구성에서는 다른 병렬화 차원이 1이라고 가정할 때,
 
-$$ DP=\frac{8}{4\times1}=2 $$
+$$ D=\frac{8}{4\cdot1}=2 $$
 
 가 된다.
 
@@ -1207,7 +1207,7 @@ Megatron Core의 주요 내부 구성 요소를 살펴보면 다음과 같다.
 
 공식 Megatron 문서에서는 TP와 SP를 함께 사용하고 모델 크기와 클러스터 구조에 맞춰 다른 병렬화 차원을 조합하는 방식을 안내한다.
 
-### 21.1 Vocabulary Parallelism
+### 9.1 Vocabulary Parallelism
 
 LLM의 마지막 LM Head 역시 매우 큰 Linear Layer다.
 
@@ -1221,7 +1221,7 @@ LM Head만 약 10억 개의 파라미터를 가진다.
 
 이를 Vocabulary Dimension으로 분할할 수 있다.
 
-$$ Z_i\in\mathbb R^{M\times V/p} $$
+$$ Z_i\in\mathbb R^{M\times V/T} $$
 
 문제는 Cross-Entropy 계산에서 전체 Vocabulary에 대한 Softmax가 필요하다는 것이다.
 
@@ -1247,7 +1247,7 @@ $$ L=-z_y+m+\log s $$
 
 FlashAttention에서 전체 Softmax Matrix를 저장하지 않고 통계량을 이용했던 아이디어와도 연결된다.
 
-## 17. Megatron-LM과 3D Parallelism 구현
+## 10. Megatron-LM과 3D Parallelism 구현
 
 Megatron-LM에서는 다음과 같은 설정을 통해 TP, PP, Virtual PP를 결합할 수 있다.
 
@@ -1262,7 +1262,7 @@ Megatron-LM에서는 다음과 같은 설정을 통해 TP, PP, Virtual PP를 결
 
 32개의 Transformer Block과 GPU 64개를 가정하면,
 
-$$ DP=\frac{64}{4\times4}=4 $$
+$$ D=\frac{64}{4\cdot4}=4 $$
 
 $$ VPP=\frac{32}{4\times4}=2 $$
 
@@ -1295,9 +1295,9 @@ megatron/core/
 └── transformer/
 ```
 
-특히 `schedules.py`에서 Warmup, Steady State, Cooldown을 어떻게 구현하는지 분석하면 이번 챕터의 내용이 실제 산업 수준 코드와 연결된다.
+특히 `schedules.py`에서 Warmup, Steady State, Cooldown을 어떻게 구현하는지 분석하면 이 장의 내용이 실제 산업 수준 코드와 연결된다.
 
-### PyTorch DeviceMesh
+### 10.1 PyTorch DeviceMesh
 
 PyTorch Native 3D Parallelism에서는 다음과 같이 Mesh를 구성할 수 있다.
 
@@ -1351,7 +1351,7 @@ stage = PipelineStage(
 
 [TorchTitan](https://github.com/pytorch/torchtitan)이 이러한 결합 구조를 공부하기 좋은 실제 프로젝트다.
 
-## 24. MoE 학습 및 Serving 프레임워크
+## 11. MoE 학습 및 Serving 프레임워크
 
 | 프로젝트                                                                          | 공부할 핵심 내용                       |
 | ----------------------------------------------------------------------------- | ------------------------------- |
@@ -1384,11 +1384,11 @@ megatron/core/
 
 `MoELayer.forward()` → Router → Token Dispatcher → Expert GEMM → Token Combine
 
-이후 각각의 함수에서 어떤 Process Group과 Collective가 사용되는지 확인하면 이번 챕터의 모든 개념을 실제 산업 수준 코드와 연결할 수 있다.
+이후 각각의 함수에서 어떤 Process Group과 Collective가 사용되는지 확인하면 이 장의 모든 개념을 실제 산업 수준 코드와 연결할 수 있다.
 
-## Part 13. Megatron-LM과 TorchTitan 내부 구조
+## 12. Megatron-LM과 TorchTitan 내부 구조
 
-### 13.1 Megatron-LM
+### 12.1 Megatron-LM
 
 Megatron-LM은 대규모 Transformer 분산 학습에 특화된 프레임워크다.
 
@@ -1428,7 +1428,7 @@ flowchart TB
 
 [Megatron-LM GitHub](https://github.com/NVIDIA/Megatron-LM) · [Parallelism 공식 가이드](https://docs.nvidia.com/megatron/parallelism-guide)
 
-### 13.2 TorchTitan
+### 12.2 TorchTitan
 
 TorchTitan은 PyTorch native 분산 학습 기능을 조합하는 방식을 공부하기 좋은 프로젝트다.
 
@@ -1458,7 +1458,7 @@ flowchart TB
 
 둘 중 하나만 공부하기보다는 Megatron에서 최적화 기법을 이해하고 TorchTitan에서 이를 구성하는 추상화 방식을 이해하는 것이 좋다. TorchTitan 소스 코드는 [pytorch/torchtitan](https://github.com/pytorch/torchtitan) 저장소에 있다.
 
-### 13.3 PyTorch Native TP + FSDP2 코드
+### 12.3 PyTorch Native TP + FSDP2 코드
 
 ```python
 from torch.distributed.device_mesh import (
@@ -1506,7 +1506,7 @@ fully_shard(model, mesh=dp_mesh)
 
 실제 모델에서는 TP-local head 수에 맞춰 Attention reshape를 수정하고, Embedding, LM head, Loss, RNG, 초기화 및 DTensor layout까지 처리해야 한다. 따라서 임의의 Transformer에 그대로 적용할 수 있는 완성된 학습 스크립트는 아니다.
 
-### 14.7 NCCL Hang과 Deadlock
+## 13. NCCL Hang과 Deadlock
 
 분산 프로그램에서 자주 발생하는 문제다.
 
@@ -1540,7 +1540,7 @@ Tensor 크기와 타입이 다르면 Hang이나 오류가 발생할 수 있고, 
 
 Collective Communication에서는 참여하는 Rank들의 호출 순서와 연산 종류, 호환되는 Shape 및 dtype이 일치해야 한다.
 
-#### 37.5 Checkpoint 저장
+### 13.1 Checkpoint 저장
 
 DDP에서는 일반적으로 Rank 0의 모델과 Optimizer State를 저장할 수 있다.
 
@@ -1574,11 +1574,11 @@ dcp.save(
 
 Scaling Efficiency
 
-$$ E_N=\frac{T_1}{NT_N} $$
+$$ E_N=\frac{t_1}{Nt_N} $$
 
 **Model FLOPs Utilization**
 
-$$ \text{MFU}\approx\frac{6P\times\text{Tokens/s}}{N F_{\text{peak}}} $$
+$$ \text{MFU}\approx\frac{6P_m\times\text{Tokens/s}}{N F_{\text{peak}}} $$
 
 | 개념                     | 핵심 공식                                           |
 | ---------------------- | ----------------------------------------------- |
@@ -1596,13 +1596,13 @@ $$ \text{MFU}\approx\frac{6P\times\text{Tokens/s}}{N F_{\text{peak}}} $$
 | [Megatron-LM (2019)](https://arxiv.org/abs/1909.08053)                                   | Tensor Parallelism         |
 | [TorchTitan (2024)](https://arxiv.org/abs/2410.06511)                                    | PyTorch native 대규모 학습      |
 
-### 17.2 공식 문서 및 소스 코드
+### 공식 문서와 코드
 
 | 자료                                                                                                   | 학습 내용                 |
 | ---------------------------------------------------------------------------------------------------- | --------------------- |
 | [Nsight Systems](https://docs.nvidia.com/nsight-systems/)                     | 분산 실행 Profiling       |
 
-### 43. 공식 문서와 소스 코드
+### 공식 문서와 코드
 
 | 자료                                                                                                                                      | 중점적으로 볼 부분                        |
 | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |

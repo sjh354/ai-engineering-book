@@ -8,20 +8,32 @@ execute:
 
 지금까지는 GPU의 내부 연산부터 Transformer, Serving Engine, 그리고 각각의 분산 병렬화 기법을 공부했다.
 
-이번 Chapter에서는 이 모든 지식을 종합해서 **수십억\~수천억 개의 파라미터를 가진 모델을 실제 GPU 클러스터에서 어떻게 학습시키고 서빙할 것인가**를 다룬다.
+이 장에서는 이 모든 지식을 종합해서 **수십억\~수천억 개의 파라미터를 가진 모델을 실제 GPU 클러스터에서 어떻게 학습시키고 서빙할 것인가**를 다룬다.
 
 단순히 GPU를 많이 연결한다고 모델의 학습 속도가 빨라지는 것은 아니다. 모델의 구조, GPU 메모리, 연산량, 통신량, 네트워크 토폴로지를 종합적으로 고려해서 병렬화 전략을 설계해야 한다.
 
-이번 장은 분산 AI 시스템 엔지니어링의 핵심에 해당한다.
+이 장은 분산 AI 시스템 엔지니어링의 핵심에 해당한다. 먼저 DDP, FSDP, TP, PP, EP에서 통신을 연산 뒤에 숨기는 Overlap을 정리하고, 긴 Context를 나누는 Context Parallelism과 Ring Attention을 다룬다. 이어서 DP·TP·PP·CP·EP를 하나의 DeviceMesh로 묶는 다차원 구성과 GPU Topology에 맞춘 Rank Mapping, Memory Budget과 통신 비용 모델을 세운다. 마지막으로 Parallelism 전략 탐색을 최적화 문제로 풀고, 70B Dense 모델과 671B MoE 모델의 Cluster를 설계한다.
 
-이번 장의 목표는 다음과 같은 질문에 스스로 답할 수 있게 되는 것이다.
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: Roofline Model. 통신이 연산 뒤에 숨는 조건을 연산 속도와 Bandwidth의 비율로 해석한다.
+- [@sec-transformer]: Attention과 FFN의 구조, GQA의 Head 수와 Activation Tensor Shape
+- [@sec-llm-inference]: KV Cache와 Decode 단계의 특성. 671B 모델의 Inference Cluster 설계에 쓴다.
+- [@sec-training-basics]: Mixed Precision과 AdamW의 Optimizer State. GPU당 Model State를 계산하는 데 쓴다.
+- [@sec-distributed-basics]: Collective Communication과 Alpha-Beta 통신 비용 모델
+- [@sec-data-parallelism]: DDP, FSDP·ZeRO, Activation Memory 계산
+- [@sec-tensor-parallelism]: Column·Row Parallel Linear와 Sequence Parallelism
+- [@sec-pipeline-parallelism]: 1F1B Schedule, Bubble, Microbatch 수의 조건
+- [@sec-expert-parallelism]: Expert Parallelism과 All-to-All Dispatch
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
 - 70B 모델을 64개의 GPU에서 학습한다면 TP, PP, DP를 각각 몇으로 설정해야 하는가?
 - 671B MoE 모델은 전체 파라미터와 활성 파라미터 중 무엇을 기준으로 GPU를 할당해야 하는가?
 - TP는 왜 NVLink 내부에 배치하고 DP는 노드 사이에 배치하는 경우가 많은가?
 - Sequence Parallelism과 Context Parallelism은 무엇이 다른가?
 - GPU를 두 배 늘렸는데 학습 속도가 1.3배밖에 증가하지 않는 이유는 무엇인가?
-- 병렬화 전략을 수학적으로 탐색하고 최적화할 수 있는가?
+- 병렬화 전략 탐색을 어떤 최적화 문제로 표현하는가?
 
 ```{ojs}
 //| output: false
@@ -116,9 +128,9 @@ ppTimeline = (r, {kinds = ["Forward", "Backward", "Idle"], xLabel = "시간 (Slo
 }
 ```
 
-## Part 10. Communication-Computation Overlap
+## 1. DDP·FSDP의 Communication-Computation Overlap
 
-### 10.1 통신과 연산을 동시에 수행할 수 있는가? {#sec-mdp-overlap-feasibility}
+### 1.1 통신과 연산을 동시에 수행할 수 있는가? {#sec-mdp-overlap-feasibility}
 
 GPU가 계산을 완료할 때까지 기다린 후 통신을 수행하면 GPU 자원을 낭비할 수 있다.
 
@@ -154,15 +166,15 @@ GPU가 계산을 완료할 때까지 기다린 후 통신을 수행하면 GPU �
 
 Overlap이 없으면:
 
-$$ T=T_{\text{compute}}+T_{\text{comm}} $$
+$$ t=t_{\text{compute}}+t_{\text{comm}} $$
 
 완전한 Overlap이 가능하면:
 
-$$ T=\max(T_{\text{compute}},T_{\text{comm}}) $$
+$$ t=\max(t_{\text{compute}},t_{\text{comm}}) $$
 
 실제 상황을 단순화하면:
 
-$$ T= T_c+T_m-\eta\min(T_c,T_m) $$
+$$ t= t_c+t_m-\eta\min(t_c,t_m) $$
 
 여기서 $\eta$는 Overlap 효율이다.
 
@@ -186,7 +198,7 @@ viewof ov_eta = Inputs.range([0, 100], {value: 75, step: 1, label: "Overlap Effi
 
 통신과 연산의 동시 실행으로 인한 추가 자원 경합은 생략한 모델이다.
 
-### 10.2 DDP Gradient Bucket
+### 1.2 DDP Gradient Bucket
 
 Transformer가 4개의 Layer를 가지고 있다고 하자.
 
@@ -214,7 +226,7 @@ Bucket Size에는 Trade-off가 존재한다.
 | Overlap 기회 증가       | Startup 비용 감소    |
 | Collective 호출 횟수 증가 | 대역폭 활용에 유리할 수 있음 |
 
-### 10.3 비동기 Collective
+### 1.3 비동기 Collective
 
 ```python
 work = dist.all_reduce(
@@ -244,7 +256,7 @@ update_parameters(gradient)
 
 CUDA Tensor에 대한 `work.wait()`는 일반적으로 현재 CUDA Stream이 결과를 안전하게 사용할 수 있도록 의존성을 설정한다. CPU가 모든 GPU 작업의 물리적 완료까지 기다린다는 의미와는 구분해야 한다.
 
-### 10.4 CUDA Stream과 Event
+### 1.4 CUDA Stream과 Event
 
 CUDA 수준에서는 다음과 같이 Compute Stream과 Communication Stream을 분리할 수 있다.
 
@@ -282,7 +294,7 @@ next_backward_kernel<<<grid, block, 0, compute_stream>>>();
 
 Optimizer가 Gradient를 사용하기 전에는 통신 완료에 대한 추가 Event 또는 Synchronization이 필요하다.
 
-### 7. Communication-Computation Overlap
+### 1.5 Communication-Computation Overlap
 
 Transformer가 4개의 Layer로 구성되어 있다고 가정하자.
 
@@ -335,25 +347,25 @@ GPU는 서로 다른 CUDA Stream을 이용해 GEMM Kernel과 NCCL 통신 Kernel�
 
 Overlap이 없으면,
 
-$$ T=T_{\text{compute}}+T_{\text{comm}} $$
+$$ t=t_{\text{compute}}+t_{\text{comm}} $$
 
 이상적으로 완전히 겹칠 수 있다면,
 
-$$ T\approx\max(T_{\text{compute}},T_{\text{comm}}) $$
+$$ t\approx\max(t_{\text{compute}},t_{\text{comm}}) $$
 
 실제로는 다음처럼 표현하는 것이 적절하다.
 
-$$ T=T_{\text{compute}}+ T_{\text{comm}}-T_{\text{overlap}} $$
+$$ t=t_{\text{compute}}+ t_{\text{comm}}-t_{\text{overlap}} $$
 
 여기서 최적화해야 하는 것은 단순한 총 통신 시간이 아니라 **실제로 학습을 지연시키는 Exposed Communication Time**이다.
 
-#### 7.1 통신이 숨겨지는 조건: GPU당 Token 수의 하한 {#sec-mdp-gpu-token}
+#### 통신이 숨겨지는 조건: GPU당 Token 수의 하한 {#sec-mdp-gpu-token}
 
 [@sec-train-training-vs-inference-flops]의 연산량과 [@sec-dp-ddp-fsdp]의 통신량을 연결하면 "GPU당 Batch가 얼마 이상이어야 Gradient 통신이 숨겨지는가"를 계산할 수 있다.
 
 기호를 다음과 같이 둔다.
 
-- $P$: Parameter 수
+- $P_m$: Parameter 수
 - $b_{\text{tok}}$: GPU 하나가 한 번의 Gradient 동기화 동안 처리하는 Token 수(Microbatch Size × Sequence Length)
 - $F$: GPU당 BF16 Dense Peak FLOPS
 - $u$: 실제로 달성하는 연산 효율([@sec-ops-model-flops-utilization-mfu]의 MFU와 같은 비율)
@@ -361,17 +373,17 @@ $$ T=T_{\text{compute}}+ T_{\text{comm}}-T_{\text{overlap}} $$
 
 DDP의 All-Reduce는 Backward와만 겹칠 수 있다. Forward 동안에는 아직 Gradient가 없고, Optimizer Step은 All-Reduce가 끝나야 시작할 수 있기 때문이다. 따라서 비교 대상은 Backward 시간이다.
 
-$$ T_{\text{bwd}}\approx\frac{4P\,b_{\text{tok}}}{uF} $$
+$$ t_{\text{bwd}}\approx\frac{4P_m\,b_{\text{tok}}}{uF} $$
 
-BF16 Gradient는 $2P$ Bytes이고, Ring All-Reduce의 GPU당 송신량은 $2\frac{N-1}{N}\cdot2P\approx4P$ Bytes다($N$이 클 때).
+BF16 Gradient는 $2P_m$ Bytes이고, Ring All-Reduce의 GPU당 송신량은 $2\frac{N-1}{N}\cdot2P_m\approx4P_m$ Bytes다($N$이 클 때).
 
-$$ T_{\text{comm}}\approx\frac{4P}{W} $$
+$$ t_{\text{comm}}\approx\frac{4P_m}{W} $$
 
-$T_{\text{comm}}\le T_{\text{bwd}}$를 풀면,
+$t_{\text{comm}}\le t_{\text{bwd}}$를 풀면,
 
-$$ \frac{4P}{W}\le\frac{4P\,b_{\text{tok}}}{uF} \quad\Longrightarrow\quad \boxed{b_{\text{tok}}\ge\frac{uF}{W}} $$
+$$ \frac{4P_m}{W}\le\frac{4P_m\,b_{\text{tok}}}{uF} \quad\Longrightarrow\quad \boxed{b_{\text{tok}}\ge\frac{uF}{W}} $$
 
-$P$가 양변에서 소거된다. 모델이 커지면 Gradient 통신량과 Backward 연산량이 같은 비율로 늘어나기 때문이다. 통신이 숨겨지는지는 모델 크기가 아니라 **GPU의 연산 속도와 연결 Bandwidth의 비율**, 그리고 GPU당 Token 수로 정해진다.
+$P_m$가 양변에서 소거된다. 모델이 커지면 Gradient 통신량과 Backward 연산량이 같은 비율로 늘어나기 때문이다. 통신이 숨겨지는지는 모델 크기가 아니라 **GPU의 연산 속도와 연결 Bandwidth의 비율**, 그리고 GPU당 Token 수로 정해진다.
 
 H100 SXM(BF16 Dense 989 TFLOPS), $u=0.4$를 가정하면 $uF\approx395.6$ TFLOPS다.
 
@@ -382,11 +394,11 @@ H100 SXM(BF16 Dense 989 TFLOPS), $u=0.4$를 가정하면 $uF\approx395.6$ TFLOPS
 
 Sequence Length가 4,096이라면 Node 간 DDP에서는 GPU당 Microbatch가 최소 2개 정도 필요하다는 뜻이다. 이 값은 필요조건이다. Backward의 마지막 Bucket(입력에 가까운 Layer)은 Backward가 끝난 뒤에야 준비되므로 그 Bucket의 통신은 겹칠 연산이 없다. 그리고 NCCL Kernel이 SM과 메모리 Bandwidth를 나누어 쓰므로 실제로는 이보다 더 큰 $b_{\text{tok}}$가 필요하다.
 
-**FSDP에서도 같은 조건이 나온다.** Forward에서는 Parameter All-Gather($\approx2P$ Bytes)가 Forward 연산($2P\,b_{\text{tok}}$ FLOPs)과 겹치고, Backward에서는 All-Gather와 Reduce-Scatter($\approx4P$ Bytes)가 Backward 연산($4P\,b_{\text{tok}}$ FLOPs)과 겹친다. 두 구간 모두 통신량과 연산량의 비율이 $1/b_{\text{tok}}$이므로 조건은 $b_{\text{tok}}\ge uF/W$로 같다. FSDP의 통신량은 DDP의 1.5배지만, 늘어난 통신을 Forward 연산 동안 수행하기 때문이다.
+**FSDP에서도 같은 조건이 나온다.** Forward에서는 Parameter All-Gather($\approx2P_m$ Bytes)가 Forward 연산($2P_m\,b_{\text{tok}}$ FLOPs)과 겹치고, Backward에서는 All-Gather와 Reduce-Scatter($\approx4P_m$ Bytes)가 Backward 연산($4P_m\,b_{\text{tok}}$ FLOPs)과 겹친다. 두 구간 모두 통신량과 연산량의 비율이 $1/b_{\text{tok}}$이므로 조건은 $b_{\text{tok}}\ge uF/W$로 같다. FSDP의 통신량은 DDP의 1.5배지만, 늘어난 통신을 Forward 연산 동안 수행하기 때문이다.
 
 **Gradient Accumulation과 `no_sync()`를 쓰면** 통신은 마지막 Microbatch의 Backward와만 겹친다. 따라서 위 조건의 $b_{\text{tok}}$은 Step 전체가 아니라 마지막 Microbatch의 Token 수다. 대신 숨겨지지 않은 통신 시간은 $K$개 Microbatch의 연산 시간 전체에 나누어 부담된다.
 
-$$ \text{노출 통신 비율}\approx\frac{\max(0,\;T_{\text{comm}}-T_{\text{bwd,micro}})}{K\,T_{\text{micro}}+\max(0,\;T_{\text{comm}}-T_{\text{bwd,micro}})} $$
+$$ \text{노출 통신 비율}\approx\frac{\max(0,\;t_{\text{comm}}-t_{\text{bwd,micro}})}{K\,t_{\text{micro}}+\max(0,\;t_{\text{comm}}-t_{\text{bwd,micro}})} $$
 
 #### DDP 통신 Overlap 조건 계산기
 
@@ -421,9 +433,9 @@ viewof hide_k = Inputs.range([1, 16], {value: 1, step: 1, label: "Gradient Accum
 }
 ```
 
-BF16 Gradient, Ring All-Reduce의 $4P/W$ 근사, 완전한 Overlap 가정. 마지막 Bucket의 노출, $\alpha$ 항, 통신 Kernel과 연산 Kernel의 자원 경합은 제외했다. 2,250 TFLOPS는 B200의 BF16 Dense 근사값이다.
+BF16 Gradient, Ring All-Reduce의 $4P_m/W$ 근사, 완전한 Overlap 가정. 마지막 Bucket의 노출, $\alpha$ 항, 통신 Kernel과 연산 Kernel의 자원 경합은 제외했다. 2,250 TFLOPS는 B200의 BF16 Dense 근사값이다.
 
-### 34. FSDP Communication Overlap {#sec-mdp-fsdp-communication-overlap}
+### 1.6 FSDP Communication Overlap {#sec-mdp-fsdp-communication-overlap}
 
 FSDP에서는 DDP보다 더 복잡한 통신 스케줄링이 필요하다.
 
@@ -479,7 +491,7 @@ Prefetching은 현재 Layer를 계산하는 동안 다음 Layer의 Parameter를 
 
 이때 통신이 연산 시간보다 짧다면 상당 부분 숨길 수 있다.
 
-$$ T_{\text{AG}}\le T_{\text{compute}} $$
+$$ t_{\text{AG}}\le t_{\text{compute}} $$
 
 반면 Prefetch를 지나치게 많이 수행하면 동시에 존재하는 Unsharded Parameter가 많아져 FSDP의 메모리 절약 효과가 감소한다.
 
@@ -494,7 +506,7 @@ for i in range(len(model.blocks) - 1):
 
 실제 성능은 기본 스케줄링과 비교한 뒤 결정하는 것이 좋다.
 
-## 22. Communication Overlap {#sec-mdp-communication-overlap}
+## 2. TP의 Communication-Computation Overlap {#sec-mdp-communication-overlap}
 
 TP 성능 최적화에서 가장 어려운 부분 중 하나다.
 
@@ -510,7 +522,7 @@ $dX_i$는 All-Reduce가 필요하지만 $dW_i$는 로컬에서 계산할 수 있
 
 따라서 $dX_i$를 먼저 계산하고 All-Reduce를 비동기로 시작한 후, $dW_i$를 계산할 수 있다.
 
-### Backward Communication Overlap
+### 2.1 Backward Communication Overlap
 
 ```{ojs}
 viewof tp_ovl_mode = Inputs.radio(["Sequential", "Overlapped"], {value: "Overlapped"})
@@ -574,23 +586,23 @@ work.wait()
 
 NCCL Kernel 역시 GPU의 SM, 메모리 Bandwidth 등을 사용할 수 있으므로 GEMM과 자원 경쟁이 발생할 수 있다.
 
-### 22.1 Forward 임계 경로의 통신: Collective Matmul {#sec-mdp-forward-collective-matmul}
+### 2.2 Forward 임계 경로의 통신: Collective Matmul {#sec-mdp-forward-collective-matmul}
 
 위의 Backward Overlap은 $dX$와 $dW$가 서로를 기다리지 않기 때문에 가능했다. Forward의 통신은 사정이 다르다. SP를 적용한 Column Parallel Linear를 보자.
 
-$$ Y_i=\operatorname{AllGather}(X_0,\dots,X_{p-1})\,W_i $$
+$$ Y_i=\operatorname{AllGather}(X_0,\dots,X_{T-1})\,W_i $$
 
 GEMM은 All-Gather가 끝나야 시작할 수 있고, 다음 Layer는 GEMM이 끝나야 시작할 수 있다. Row Parallel Linear 뒤의 Reduce-Scatter도 GEMM 결과를 기다린다. 이렇게 데이터 의존성으로 이어진 통신은 실행 시간의 임계 경로(Critical Path)에 놓이므로, `async_op=True`로 시작해도 바로 다음 줄에서 `wait()`를 해야 해서 숨길 대상이 없다. [@sec-tp-communication-arithmetic-intensity]에서 $I_{\text{network}}>B_{\text{net}}$이 통신을 숨길 수 있는 필요조건일 뿐이라고 한 이유가 이것이다.
 
 해법은 통신과 그 통신에 의존하는 GEMM을 함께 작은 조각으로 쪼개는 것이다. Wang et al.(ASPLOS 2023)이 TPU에서 제안했고, 흔히 Collective Matmul이라고 부른다. 핵심 관찰은 All-Gather 뒤의 GEMM이 행(Sequence) 방향으로 독립이라는 점이다.
 
-$$ Y_i=\begin{bmatrix}X_0\\X_1\\\vdots\\X_{p-1}\end{bmatrix}W_i =\begin{bmatrix}X_0W_i\\X_1W_i\\\vdots\\X_{p-1}W_i\end{bmatrix} $$
+$$ Y_i=\begin{bmatrix}X_0\\X_1\\\vdots\\X_{T-1}\end{bmatrix}W_i =\begin{bmatrix}X_0W_i\\X_1W_i\\\vdots\\X_{T-1}W_i\end{bmatrix} $$
 
-$X_jW_i$는 $X_j$ 하나만 있으면 계산할 수 있다. 각 Rank는 자기 Shard $X_i$를 이미 가지고 있으므로 통신 없이 $X_iW_i$부터 계산한다. 그동안 Ring의 다음 Rank에서 Shard 하나를 받아 두고, 계산이 끝나면 받은 Shard로 다음 GEMM을 수행한다. $p-1$번의 P2P 전송이 $p$번의 작은 GEMM 사이사이에 숨는다.
+$X_jW_i$는 $X_j$ 하나만 있으면 계산할 수 있다. 각 Rank는 자기 Shard $X_i$를 이미 가지고 있으므로 통신 없이 $X_iW_i$부터 계산한다. 그동안 Ring의 다음 Rank에서 Shard 하나를 받아 두고, 계산이 끝나면 받은 Shard로 다음 GEMM을 수행한다. $T-1$번의 P2P 전송이 $T$번의 작은 GEMM 사이사이에 숨는다.
 
 GEMM 뒤의 Reduce-Scatter는 대칭적으로 분해한다. Row Parallel의 출력 $Z=\sum_r Z^{(r)}$에서 Rank $j$가 받을 Sequence 구간은 $Z_j=\sum_r Z^{(r)}_j$다. 각 Rank는 구간 하나의 부분 결과를 계산해 Ring의 다음 Rank로 보내고, 받은 Rank는 같은 구간의 자기 부분 결과를 더해 다시 넘긴다. 그동안 다음 구간의 GEMM을 계산한다.
 
-### Forward All-Gather + GEMM 분해
+### 2.3 Forward All-Gather + GEMM 분해
 
 ```{ojs}
 viewof cmm_mode = Inputs.radio(["Sequential", "Decomposed"], {value: "Decomposed"})
@@ -653,7 +665,7 @@ viewof cmm_ovh = Inputs.range([0, 1], {value: 0.3, step: 0.05, label: "Chunk당 
 
 세 구현 모두 SP의 All-Gather·Reduce-Scatter 형태를 대상으로 한다. SP가 없는 기본 TP의 All-Reduce도 Reduce-Scatter + All-Gather로 쪼갤 수 있으므로([@sec-tp-attention-sequence]) 같은 방식을 적용할 수 있다. 또한 다른 GPU의 메모리에 직접 쓰는 P2P 접근을 쓰기 때문에 NVLink 도메인 안에서 효과가 크다. 추론의 Decode처럼 메시지가 작아 $\alpha$가 지배하는 구간에는 분해보다 지연이 짧은 All-Reduce Kernel이 더 중요해진다.
 
-## 10. Communication-Computation Overlap {#sec-mdp-overlap-pp}
+## 3. PP의 Communication-Computation Overlap {#sec-mdp-overlap-pp}
 
 비동기 P2P 통신을 사용하면 GPU 연산과 통신을 중첩할 수 있다.
 
@@ -701,11 +713,11 @@ Compute와 통신이 독립적으로 실행 가능한 이상적인 2단계 Pipel
 
 통신과 연산이 순차적으로 실행되면,
 
-$$ T=T_{\text{compute}}+T_{\text{comm}} $$
+$$ t=t_{\text{compute}}+t_{\text{comm}} $$
 
 완전히 중첩되는 정상상태에서는,
 
-$$ T\approx\max(T_{\text{compute}},T_{\text{comm}}) $$
+$$ t\approx\max(t_{\text{compute}},t_{\text{comm}}) $$
 
 까지 감소할 수 있다.
 
@@ -713,25 +725,25 @@ $$ T\approx\max(T_{\text{compute}},T_{\text{comm}}) $$
 
 #### PP에서 통신을 숨길 수 없는 구간
 
-위 모델은 통신과 독립적인 연산이 있다는 전제다. PP에서는 다음 Stage가 받은 Activation으로 계산을 시작하므로 이 전제가 깨지는 구간이 있다. Fill 구간에서 Stage $i+1$은 Stage $i$의 Forward와 전송이 모두 끝나야 시작하고, Drain 구간의 Backward도 마찬가지다. 전송 시간을 $t_{\text{comm}}$이라 하면 Fill에 $(p-1)(t_f+t_{\text{comm}})$, Drain에 $(p-1)(t_b+t_{\text{comm}})$이 걸리고, Bubble은 최소
+위 모델은 통신과 독립적인 연산이 있다는 전제다. PP에서는 다음 Stage가 받은 Activation으로 계산을 시작하므로 이 전제가 깨지는 구간이 있다. Fill 구간에서 Stage $i+1$은 Stage $i$의 Forward와 전송이 모두 끝나야 시작하고, Drain 구간의 Backward도 마찬가지다. 전송 시간을 $t_{\text{comm}}$이라 하면 Fill에 $(P-1)(t_f+t_{\text{comm}})$, Drain에 $(P-1)(t_b+t_{\text{comm}})$이 걸리고, Bubble은 최소
 
-$$ T_{\text{bubble}}\ge(p-1)(t_f+t_b+2t_{\text{comm}}) $$
+$$ t_{\text{bubble}}\ge(P-1)(t_f+t_b+2t_{\text{comm}}) $$
 
-이다. Interleaved 1F1B에서는 Chunk 하나의 연산 시간이 $1/v$로 줄지만 Stage 경계 전송량은 그대로이므로 $(p-1)\left(\frac{t_f+t_b}{v}+2t_{\text{comm}}\right)$로 계산 항만 줄고 통신 항은 줄지 않는다. 경계 수가 $pv-1$개로 늘어난 점은 [@sec-pp-interleaving]에서 다뤘다.
+이다. Interleaved 1F1B에서는 Chunk 하나의 연산 시간이 $1/v$로 줄지만 Stage 경계 전송량은 그대로이므로 $(P-1)\left(\frac{t_f+t_b}{v}+2t_{\text{comm}}\right)$로 계산 항만 줄고 통신 항은 줄지 않는다. 경계 수가 $Pv-1$개로 늘어난 점은 [@sec-pp-interleaving]에서 다뤘다.
 
-1F1B는 정상상태에서도 통신이 노출될 수 있다. GPU 0이 동시에 진행시키는 Microbatch는 $p$개뿐이고, Microbatch 하나가 Forward로 끝까지 갔다가 Backward로 돌아오는 시간은 $p(t_f+t_b)+2(p-1)t_{\text{comm}}$이다. 그래서 Microbatch 하나를 처리하는 주기가 $(t_f+t_b)+2(p-1)t_{\text{comm}}/p$로 늘어난다. $p=4$, $t_f=t_b=1$, $t_{\text{comm}}=0.3$, 전송을 비동기로 겹치는 단순 시뮬레이션에서 $m=64$일 때 Step 시간이 통신이 없을 때보다 30.0 Slot 늘었고, 이는 Microbatch당 0.45 Slot($=2\times3\times0.3/4$)과 일치한다. [@sec-pp-gpipe-1f1b]의 비교 시뮬레이터에서 전송 시간 슬라이더를 올리면 Efficiency가 낮아지는 것을 볼 수 있다.
+1F1B는 정상상태에서도 통신이 노출될 수 있다. GPU 0이 동시에 진행시키는 Microbatch는 $P$개뿐이고, Microbatch 하나가 Forward로 끝까지 갔다가 Backward로 돌아오는 시간은 $P(t_f+t_b)+2(P-1)t_{\text{comm}}$이다. 그래서 Microbatch 하나를 처리하는 주기가 $(t_f+t_b)+2(P-1)t_{\text{comm}}/P$로 늘어난다. $P=4$, $t_f=t_b=1$, $t_{\text{comm}}=0.3$, 전송을 비동기로 겹치는 단순 시뮬레이션에서 $m=64$일 때 Step 시간이 통신이 없을 때보다 30.0 Slot 늘었고, 이는 Microbatch당 0.45 Slot($=2\times3\times0.3/4$)과 일치한다. [@sec-pp-gpipe-1f1b]의 비교 시뮬레이터에서 전송 시간 슬라이더를 올리면 Efficiency가 낮아지는 것을 볼 수 있다.
 
-## 19. Communication-Computation Overlap {#sec-mdp-overlap-ep}
+## 4. EP의 Communication-Computation Overlap {#sec-mdp-overlap-ep}
 
 MoE Layer의 단순 실행 시간은 다음과 같다.
 
-$$ T_{\text{MoE}} = T_{\text{router}} +T_{\text{dispatch}} +T_{\text{expert}} +T_{\text{combine}} $$
+$$ t_{\text{MoE}} = t_{\text{router}} +t_{\text{dispatch}} +t_{\text{expert}} +t_{\text{combine}} $$
 
 모든 연산을 순차적으로 수행하면 네트워크 통신 중에는 Expert GEMM이 실행되지 않는다.
 
 하지만 독립적인 Microbatch 또는 Token Chunk가 있다면 통신과 연산을 중첩할 수 있다.
 
-### Two-microbatch Overlap
+### 4.1 Two-microbatch Overlap
 
 ```{ojs}
 {
@@ -759,13 +771,13 @@ $$ T_{\text{MoE}} = T_{\text{router}} +T_{\text{dispatch}} +T_{\text{expert}} +T
 
 충분한 독립 작업이 있고 통신과 연산이 서로 다른 리소스를 사용한다면 정상상태의 이상적인 처리 시간은
 
-$$ T_{\text{steady}}\gtrsim \max(T_{\text{comm}},T_{\text{compute}}) $$
+$$ t_{\text{steady}}\gtrsim \max(t_{\text{comm}},t_{\text{compute}}) $$
 
 에 접근할 수 있다.
 
-[@sec-ep-expert]에서 계산한 것처럼 노드 간 Fine-grained EP에서는 $T_{\text{comm}}$이 Expert GEMM 시간보다 클 수 있다. 이때는 Expert GEMM만으로 통신을 다 가릴 수 없으므로, 실제 시스템은 다른 Microbatch의 Attention과 Shared Expert 연산까지 통신과 겹친다. [@sec-pipeline-parallelism]의 DualPipe는 이 Overlap을 Pipeline 단위로 확장한 방식이다.
+[@sec-ep-expert]에서 계산한 것처럼 노드 간 Fine-grained EP에서는 $t_{\text{comm}}$이 Expert GEMM 시간보다 클 수 있다. 이때는 Expert GEMM만으로 통신을 다 가릴 수 없으므로, 실제 시스템은 다른 Microbatch의 Attention과 Shared Expert 연산까지 통신과 겹친다. [@sec-pipeline-parallelism]의 DualPipe는 이 Overlap을 Pipeline 단위로 확장한 방식이다.
 
-### Overlap 성능 계산기
+### 4.2 Overlap 성능 계산기
 
 ```{ojs}
 viewof ov_comp = Inputs.range([0, 30], {value: 8, step: 0.5, label: "Expert Compute (ms)"})
@@ -794,7 +806,7 @@ viewof ov_util = Inputs.range([0, 100], {value: 80, step: 1, label: "Overlap 가
 
 DeepEP 같은 라이브러리가 통신 자체의 Bandwidth뿐 아니라 통신에 사용되는 SM 수와 GPU 연산 간의 간섭을 중요하게 다루는 이유다.
 
-## Part 5. Context Parallelism
+## 5. Context Parallelism
 
 ### 5.1 Sequence Parallelism과 무엇이 다른가?
 
@@ -859,7 +871,7 @@ $$ O_i=\operatorname{softmax} \left(\frac{Q_iK_{\text{global}}^T}{\sqrt{d_h}}\ri
 
 이를 해결하는 대표적인 방법이 Ring Attention이다.
 
-## Part 6. Ring Attention
+## 6. Ring Attention
 
 ### 6.1 기본 알고리즘
 
@@ -929,7 +941,7 @@ $$ \boxed{O=\frac{u}{l}} $$
 
 결과적으로 전체 Attention matrix를 한 GPU에 저장하지 않고도 수학적으로 동일한 Dense Attention을 계산할 수 있다. 부동소수점 연산 순서에 따른 오차는 발생할 수 있다.
 
-### 6.3 Ring Attention 통신량
+### 6.3 Ring Attention 통신량 {#sec-mdp-ring-attention-volume}
 
 전체 KV tensor의 크기:
 
@@ -1159,7 +1171,7 @@ Ring의 송신량이 $C$와 거의 무관하게 $A_{KV}$에 가까운 반면, Ul
 
 GQA 모델에서는 KV가 Q의 1/8이므로 Ring과 All-Gather의 통신량이 이미 작고, Ulysses는 큰 Q와 O까지 옮기므로 오히려 조금 많다. MHA 모델에서는 KV가 Q만큼 커서 Ulysses의 통신량이 Ring의 1/4 수준이다. 그래서 KV head가 적은 LLM 학습에서는 Ring이나 All-Gather가, Head 수가 많고 KV를 나누기 쉬운 모델에서는 Ulysses가 유리하다. CP를 크게 키워야 하면 Hybrid로 Ulysses를 NVLink 안에 두고 남은 차원을 Ring으로 처리한다.
 
-## 15. TP와 FSDP를 결합하는 방법
+## 7. TP와 FSDP를 결합하는 방법
 
 실제 대규모 학습에서는 TP만 사용하지 않는다.
 
@@ -1167,11 +1179,11 @@ TP는 주로 빠른 GPU 간 연결, 즉 NVLink 도메인 내부에서 사용하�
 
 예를 들어 서버 2대에 각각 GPU 4개가 있다고 가정하자.
 
-$$ TP=4,\quad FSDP=2 $$
+$$ T=4,\quad D_s=2 $$
 
-$$ WorldSize=TP\times FSDP=8 $$
+$$ N=T\cdot D_s=8 $$
 
-### 2D Parallelism — TP 4 × FSDP 2
+### 7.1 2D Parallelism — TP 4 × FSDP 2
 
 ```{mermaid}
 flowchart LR
@@ -1213,7 +1225,7 @@ TP 그룹 내에서는 동일한 데이터를 처리하면서 서로 다른 Weig
 
 FSDP 그룹 내에서는 서로 다른 데이터를 처리하면서 동일한 논리적 TP Shard를 추가로 분할 저장한다.
 
-### 15.1 Weight가 어떻게 분할되는가?
+### 7.2 Weight가 어떻게 분할되는가?
 
 원본 Weight Shape이 다음과 같다고 하자.
 
@@ -1235,7 +1247,7 @@ $$ [4096,2048] \xrightarrow{\text{FSDP All-Gather}} [8192,2048] $$
 
 TP Shard만 복원한다.
 
-### 15.2 통신의 역할 분리
+### 7.3 통신의 역할 분리
 
 | 통신                        | 통신 그룹 | 대상                     |
 | ------------------------- | ----- | ---------------------- |
@@ -1248,13 +1260,13 @@ TP 통신과 FSDP 통신은 서로 다른 Process Group에서 수행된다.
 
 PyTorch의 `DeviceMesh`는 이런 다차원 병렬화 그룹을 구성하는 데 사용된다. 공식 TP 튜토리얼에서도 TP와 FSDP의 결합을 다룬다.
 
-### 15.3 Global Batch Size 계산 {#sec-mdp-global-batch-size}
+### 7.4 Global Batch Size 계산 {#sec-mdp-global-batch-size}
 
 TP GPU 수를 증가시킨다고 Global Batch Size가 증가하는 것은 아니다.
 
-$$ B_{\text{global}} =B_{\text{micro}}\times DP\times GAS $$
+$$ B_{\text{global}} =B_{\mu}\cdot D\cdot m $$
 
-여기서 GAS는 Gradient Accumulation Steps다.
+여기서 $m$은 DP rank당 Microbatch 수이며, Gradient Accumulation을 쓸 때는 Accumulation Step 수와 같다.
 
 예를 들어,
 
@@ -1269,21 +1281,21 @@ $$ B_{\text{global}}=2\times2\times8=32 $$
 
 8개 GPU를 사용하더라도 TP 그룹 내 GPU들은 동일한 샘플을 처리하기 때문에 Global Batch Size에 TP Size를 곱하지 않는다.
 
-## 11. TP + PP + FSDP: 3D Parallelism
+## 8. TP + PP + FSDP: 3D Parallelism
 
-이제 Chapter 6\~8에서 배운 Parallelism을 결합해 보자.
+이제 [@sec-data-parallelism], [@sec-tensor-parallelism], [@sec-pipeline-parallelism]에서 배운 Parallelism을 결합해 보자.
 
-$$ \boxed{N_{\text{GPU}}=dpt} $$
+$$ \boxed{N=D\cdot P\cdot T} $$
 
 GPU 16개에서 TP=4, PP=2, FSDP=2를 적용한다고 가정하자.
 
 같은 Stage 내부에서 TP를 수행하고, 같은 모델 조각을 가진 Replica 사이에서 FSDP를 수행한다.
 
-### 11.1 Rank Mapping
+### 8.1 Rank Mapping
 
 Global Rank를 다음과 같이 정의할 수 있다.
 
-$$ r=(d_i p+p_i)t+t_i $$
+$$ r=(d_i P+p_i)T+t_i $$
 
 GPU 0을 기준으로 Process Group은 다음과 같다.
 
@@ -1295,17 +1307,17 @@ GPU 0을 기준으로 Process Group은 다음과 같다.
 
 각 GPU는 동시에 세 가지 Process Group에 속한다.
 
-### 11.2 TP와 PP 사이의 Tensor Layout
+### 8.2 TP와 PP 사이의 Tensor Layout
 
 TP=4일 때 Row Parallel Linear의 All-Reduce 이후 Hidden State는 각 GPU에 복제되어 있을 수 있다.
 
-$$ [B_\mu,S,H] $$
+$$ [B_{\mu},S,H] $$
 
 이를 다음 Pipeline Stage로 그대로 전송하면 동일한 Activation이 네 번 전송될 수 있다.
 
 Sequence Parallelism을 사용해 Stage 경계의 Tensor를 분할된 상태로 유지한다면,
 
-$$ [B_\mu,S/4,H] $$
+$$ [B_{\mu},S/4,H] $$
 
 만 전송하면 된다.
 
@@ -1361,9 +1373,9 @@ flowchart LR
 
 전체 경계 전송량: Q
 
-SP가 이 분할을 받아주는 이유는 다음 Stage의 첫 연산이 LayerNorm이기 때문이다. LayerNorm은 Sequence 방향으로 독립이어서 $[B_\mu,S/4,H]$ 조각 그대로 처리할 수 있고, 이후 Attention 앞에서 SP의 All-Gather가 전체 Sequence를 복원한다([@sec-tensor-parallelism]의 Sequence Parallelism 절).
+SP가 이 분할을 받아주는 이유는 다음 Stage의 첫 연산이 LayerNorm이기 때문이다. LayerNorm은 Sequence 방향으로 독립이어서 $[B_{\mu},S/4,H]$ 조각 그대로 처리할 수 있고, 이후 Attention 앞에서 SP의 All-Gather가 전체 Sequence를 복원한다([@sec-tensor-parallelism]의 Sequence Parallelism 절).
 
-SP를 쓰지 않아 Row Parallel Linear 이후 Activation이 복제되어 있어도 경계 전송량을 줄일 수 있다. Megatron-LM 2021 논문은 송신 측 TP Rank $r$이 복제된 Tensor의 $1/t$ 조각만 수신 측 TP Rank $r$에 보내고, 수신 측이 TP Group의 NVLink All-Gather로 전체 Tensor를 복원하는 Scatter-Gather 최적화를 썼다.
+SP를 쓰지 않아 Row Parallel Linear 이후 Activation이 복제되어 있어도 경계 전송량을 줄일 수 있다. Megatron-LM 2021 논문은 송신 측 TP Rank $r$이 복제된 Tensor의 $1/T$ 조각만 수신 측 TP Rank $r$에 보내고, 수신 측이 TP Group의 NVLink All-Gather로 전체 Tensor를 복원하는 Scatter-Gather 최적화를 썼다.
 
 ```{mermaid}
 flowchart LR
@@ -1388,11 +1400,11 @@ flowchart LR
   b0 <-.->|"All-Gather (NVLink)"| b3
 ```
 
-노드 사이 전송량은 Q로 같아지고, 느린 노드 사이 연결에서 줄인 양을 빠른 노드 내부 NVLink에서 복원하는 구조다. 각 TP Rank가 같은 순번의 Rank와 통신하므로 Rail-optimized 구성에서는 Rank마다 자기 NIC을 쓰고, 경계 전송이 NIC $t$개의 대역폭을 동시에 사용한다. [@sec-pp-p2p-volume]의 통신 시간을 계산할 때 단일 NIC 대역폭이 아니라 이 합계를 쓸 수 있다.
+노드 사이 전송량은 Q로 같아지고, 느린 노드 사이 연결에서 줄인 양을 빠른 노드 내부 NVLink에서 복원하는 구조다. 각 TP Rank가 같은 순번의 Rank와 통신하므로 Rail-optimized 구성에서는 Rank마다 자기 NIC을 쓰고, 경계 전송이 NIC $T$개의 대역폭을 동시에 사용한다. [@sec-pp-p2p-volume]의 통신 시간을 계산할 때 단일 NIC 대역폭이 아니라 이 합계를 쓸 수 있다.
 
 단순히 TP와 PP를 결합하는 것뿐 아니라 Tensor Layout까지 설계해야 효율적인 통신이 가능하다.
 
-### 11.3 FSDP와 PP 사이의 충돌 {#sec-mdp-fsdp-pp}
+### 8.3 FSDP와 PP 사이의 충돌 {#sec-mdp-fsdp-pp}
 
 FSDP는 Forward 및 Backward에서 필요한 Parameter를 All-Gather한다.
 
@@ -1436,11 +1448,11 @@ ZeRO-2는 Gradient를 분할해 저장하므로 Microbatch의 Backward가 끝날
 - Megatron-LM에서 PP와 함께 쓰는 DP 방식은 보통 Distributed Optimizer(`--use-distributed-optimizer`)다. FP32 Master Weight와 Optimizer State만 DP Group에 분할하는 ZeRO-1 계열이다.
 - TorchTitan은 FSDP2와 PP를 함께 쓰면 기본값으로 `reshard_after_forward=False`를 적용한다. 코드는 Microbatch마다 반복되는 All-Gather가 비싸고 연산과 중첩되지 않는다는 이유를 든다. PyTorch `torch.distributed.pipelining`의 `PipelineStage`도 Microbatch Backward마다 FSDP의 Gradient 동기화와 Backward 뒤 Reshard를 끄고, Step 마지막에 Gradient를 한 번만 Reduce-Scatter한다.
 
-Unsharded Parameter를 Step 내내 유지하면 GPU당 $2P/(pt)$ bytes(BF16 Weight)가 추가로 필요하고, Gradient도 Step이 끝날 때까지 분할하지 않은 상태로 누적한다. 그러면 Step 동안의 Model State Memory는 ZeRO-1과 비슷해지고, Step 내내 분할된 상태로 남는 것은 Master Weight와 Optimizer State뿐이다. 70B, TP=4, PP=4 예시에서 $2P/(pt)$는 8.1 GiB다.
+Unsharded Parameter를 Step 내내 유지하면 GPU당 $2P_m/(T\cdot P)$ bytes(BF16 Weight)가 추가로 필요하고, Gradient도 Step이 끝날 때까지 분할하지 않은 상태로 누적한다. 그러면 Step 동안의 Model State Memory는 ZeRO-1과 비슷해지고, Step 내내 분할된 상태로 남는 것은 Master Weight와 Optimizer State뿐이다. 70B, TP=4, PP=4 예시에서 $2P_m/(T\cdot P)$는 8.1 GiB다.
 
 Looped BFS와 같은 Breadth-first Pipeline Schedule도 같은 Stage의 준비된 Microbatch를 연속적으로 실행하여 Parameter 재사용 기회를 제공한다.
 
-## 13. GPU Topology와 Parallelism 배치
+## 9. GPU Topology와 Parallelism 배치
 
 GPU 8개가 탑재된 서버 4대가 있다고 가정하자.
 
@@ -1485,9 +1497,9 @@ NCCL Tests의 `sendrecv_perf`, `all_reduce_perf` 등을 통해 실제 통신 성
 
 단순히 GPU 개수만 보고 TP와 PP Degree를 결정하는 것은 좋은 설계 방법이 아니다.
 
-## Part 1. 다차원 Parallelism의 본질
+## 10. 다차원 Parallelism의 본질
 
-### 1.1 모든 Parallelism을 하나의 관점에서 이해하기
+### 10.1 모든 Parallelism을 하나의 관점에서 이해하기
 
 Transformer의 학습 과정에는 여러 종류의 분할 가능한 차원이 존재한다.
 
@@ -1505,7 +1517,7 @@ $$ X\in\mathbb{R}^{B\times S\times H} $$
 | $I$ | FFN intermediate dimension |
 | $N$ | 전체 GPU 수                   |
 
-Parallelism degree와 개수를 나타내는 기호는 챕터 전체에서 다음처럼 구분한다. 같은 글자가 다른 뜻으로 쓰이지 않도록, degree와 크기를 나타내는 기호를 따로 둔다.
+Parallelism degree와 개수를 나타내는 기호는 이 장 전체에서 다음처럼 구분한다. 같은 글자가 다른 뜻으로 쓰이지 않도록, degree와 크기를 나타내는 기호를 따로 둔다.
 
 | 기호 | 의미 |
 | ---- | ---- |
@@ -1513,7 +1525,7 @@ Parallelism degree와 개수를 나타내는 기호는 챕터 전체에서 다�
 | $E_P,\ E_T,\ E_D$ | Expert Parallel, Expert Tensor Parallel, Expert Data Parallel degree |
 | $D_s$ | FSDP sharding degree |
 | $P_m$ | 모델 파라미터 수 |
-| $B_\mu,\ m$ | Microbatch 크기, DP rank당 Microbatch 수 |
+| $B_{\mu},\ m$ | Microbatch 크기, DP rank당 Microbatch 수 |
 | $N_{\text{tok}}$ | GPU당 입력 Token 수 |
 
 $P$는 Pipeline degree이고 파라미터 수는 $P_m$이다. 곱은 $T\cdot P$처럼 가운뎃점으로 쓰며, $TP$처럼 붙여 쓴 글자는 곱이 아니라 기법 이름으로만 사용한다.
@@ -1547,7 +1559,7 @@ flowchart LR
 
 한 모델에 DP, TP, PP, CP, EP를 동시에 적용할 수 있다. 이것이 다차원 Parallelism의 출발점이다.
 
-### 1.2 병렬화가 해결하는 네 가지 문제 {#sec-mdp-four-problems}
+### 10.2 병렬화가 해결하는 네 가지 문제 {#sec-mdp-four-problems}
 
 병렬화의 목적을 구분해야 올바른 전략을 선택할 수 있다.
 
@@ -1564,21 +1576,21 @@ flowchart LR
 
 네 번째 문제는 모델이 FSDP로 충분히 들어가더라도 생긴다. DP rank는 각자 최소 한 개의 Sequence를 처리해야 하므로 DP degree가 곧 Global batch의 하한이 된다. 그런데 Global batch를 Critical Batch Size보다 키우면 Batch를 두 배로 늘려도 필요한 Step 수가 절반으로 줄지 않아, 같은 Loss에 도달하는 데 필요한 총 Token 수가 늘어난다. Critical Batch Size와 Gradient Noise Scale은 [@sec-data-parallelism]의 Critical Batch Size와 DP 확장의 한계 절에서 유도한다.
 
-Microbatch 크기를 $B_\mu$, Pipeline 한 번에 흘려보내는 Microbatch 수를 $m$이라고 하면 Token 단위 Global batch는 다음과 같다.
+Microbatch 크기를 $B_{\mu}$, Pipeline 한 번에 흘려보내는 Microbatch 수를 $m$이라고 하면 Token 단위 Global batch는 다음과 같다.
 
-$$ B_{\text{global}}S=D\,m\,B_\mu S $$
+$$ B_{\text{global}}S=D\,m\,B_{\mu} S $$
 
 1F1B Pipeline은 모든 Stage를 채우려면 $m\ge P$가 필요하고, Bubble 비율 $(P-1)/(m+P-1)$을 줄이려면 $m$이 그보다 커야 한다([@sec-pipeline-parallelism]). $m\ge P$와 $N=D\cdot T\cdot P\cdot C$에서 $D\cdot m\ge D\cdot P=N/(TC)$이므로:
 
-$$ \boxed{ B_{\text{global}}S\ \ge\ \frac{N}{TC}B_\mu S } $$
+$$ \boxed{ B_{\text{global}}S\ \ge\ \frac{N}{TC}B_{\mu} S } $$
 
 이 하한을 낮추는 것은 TP와 CP뿐이다. PP는 DP를 줄여 주지만 그만큼 Microbatch를 더 요구하므로 Batch 하한을 낮추지 못한다.
 
-16,384개 GPU에서 8,192 Token Sequence를 DP만으로 학습하면 Global batch가 최소 $16384\times8192\approx134\text{M}$ Token이다. Llama 3 405B는 같은 GPU 수에서 $TP=8,\ PP=16,\ DP=128$을 쓰고 DP rank당 16개 Sequence($m=P=16,\ B_\mu=1$)를 처리해 Global batch를 $128\times16\times8192\approx16\text{M}$ Token으로 유지했다. 위 식의 하한 $16384\times8192/8\approx16\text{M}$과 정확히 같다. 128K Context 단계에서는 $CP=16$을 추가하고 DP를 8로 줄여 같은 16M Token batch를 유지했다([Llama 3 논문](https://arxiv.org/abs/2407.21783) Table 4).
+16,384개 GPU에서 8,192 Token Sequence를 DP만으로 학습하면 Global batch가 최소 $16384\times8192\approx134\text{M}$ Token이다. Llama 3 405B는 같은 GPU 수에서 $T=8,\ P=16,\ D=128$을 쓰고 DP rank당 16개 Sequence($m=P=16,\ B_{\mu}=1$)를 처리해 Global batch를 $128\times16\times8192\approx16\text{M}$ Token으로 유지했다. 위 식의 하한 $16384\times8192/8\approx16\text{M}$과 정확히 같다. 128K Context 단계에서는 $C=16$을 추가하고 DP를 8로 줄여 같은 16M Token batch를 유지했다([Llama 3 논문](https://arxiv.org/abs/2407.21783) Table 4).
 
-## Part 2. 3D Parallelism
+## 11. 3D Parallelism
 
-### 2.1 기본 수학적 구조
+### 11.1 기본 수학적 구조
 
 전통적인 3D Parallelism은 다음 세 기법의 결합이다.
 
@@ -1597,12 +1609,6 @@ $$ 64=4_{\text{DP}}\times4_{\text{TP}}\times4_{\text{PP}} $$
 #### 3D Parallelism 구성 시뮬레이터
 
 각 차원의 크기를 변경해서 GPU 배치를 확인해 보자.
-
-```{=html}
-<style>
-form[class^="oi-"] { --label-width: 220px; }
-</style>
-```
 
 ```{ojs}
 //| output: false
@@ -1637,7 +1643,7 @@ viewof p3_pp = Inputs.select([1, 2, 4, 8], {value: 2, label: "PP"})
 
 숫자는 global rank이며, 같은 행은 하나의 TP group이다. 같은 DP replica 내부의 서로 다른 행은 PP stage다.
 
-### 2.2 Process Group의 개념
+### 11.2 Process Group의 개념
 
 모든 GPU가 항상 모든 GPU와 통신하는 것은 아니다.
 
@@ -1687,7 +1693,7 @@ Rank 0은 세 개의 Process Group에 동시에 소속된다.
 
 이 개념이 Megatron-LM, DeepSpeed, TorchTitan과 같은 분산 학습 프레임워크 내부 구조의 기반이다.
 
-### 2.3 Tensor Shape 변화
+### 11.3 Tensor Shape 변화
 
 다음 모델을 가정하자.
 
@@ -1699,7 +1705,7 @@ Microbatch 수를 8로 설정한다면:
 
 $$ B_{\text{local}}=\frac{128}{4}=32 $$
 
-$$ B_{\text{micro}}=\frac{32}{8}=4 $$
+$$ B_{\mu}=\frac{32}{8}=4 $$
 
 | 항목                | 분할 전 | 분할 후           |
 | ----------------- | ---- | -------------- |
@@ -1715,9 +1721,9 @@ Column Parallel Linear 내부에서는 분할된 출력이 존재하지만, Row 
 
 SP가 필요한 이유가 바로 여기에 있다.
 
-## Part 3. 4D 및 5D Parallelism
+## 12. 4D 및 5D Parallelism
 
-### 3.1 3D에서 다차원으로 확장하기
+### 12.1 3D에서 다차원으로 확장하기
 
 기존 3D Parallelism만으로는 두 가지 문제가 남는다.
 
@@ -1738,7 +1744,7 @@ flowchart TB
 
 특히 EP는 반드시 독립적인 GPU 차원을 추가하는 방식으로 구현되지 않는다.
 
-### 3.2 EP와 DP의 관계 {#sec-mdp-ep-dp}
+### 12.2 EP와 DP의 관계 {#sec-mdp-ep-dp}
 
 이 부분이 다차원 Parallelism을 공부할 때 가장 혼동하기 쉬운 부분이다.
 
@@ -1787,9 +1793,9 @@ $$ N=T\cdot P\cdot C\cdot D_{\text{dense}} $$
 
 **병렬화 전략을 설계할 때는 이름보다 실제 Process Group의 구성과 각 파라미터의 복제·분할 상태를 확인해야 한다.**
 
-## Part 7. DeviceMesh와 Process Group
+## 13. DeviceMesh와 Process Group
 
-### 7.1 DeviceMesh가 필요한 이유
+### 13.1 DeviceMesh가 필요한 이유
 
 GPU 수가 수천 개로 증가하면 Process Group을 직접 관리하기 어려워진다.
 
@@ -1807,7 +1813,7 @@ mesh.shape == (2, 2, 2, 4)
 
 DeviceMesh는 물리적으로 새로운 GPU를 생성하는 것이 아니다. 기존 Global Rank를 논리적인 다차원 좌표에 대응시키는 추상화다.
 
-### 7.2 실제 PyTorch 코드
+### 13.2 실제 PyTorch 코드
 
 ```python
 # mesh_demo.py
@@ -1864,7 +1870,7 @@ torchrun --standalone \
   mesh_demo.py
 ```
 
-### 7.3 DTensor
+### 13.3 DTensor
 
 DeviceMesh가 GPU의 배치를 정의한다면 DTensor는 Tensor의 분산 상태를 정의한다.
 
@@ -1915,13 +1921,13 @@ Local shape:  [4096, 8192]
 
 이러한 추상화 덕분에 분산 연산의 구현을 보다 선언적으로 표현할 수 있다.
 
-## Part 8. GPU Topology-aware Rank Mapping
+## 14. GPU Topology-aware Rank Mapping
 
-### 8.1 모든 GPU 사이의 연결 속도가 같지 않다
+### 14.1 모든 GPU 사이의 연결 속도가 같지 않다
 
 대규모 GPU 클러스터는 계층적인 네트워크 구조를 갖는다.
 
-#### 16 GPU 클러스터의 물리적 Topology
+#### GPU 클러스터의 물리적 Topology
 
 ```{=html}
 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:1rem 0;">
@@ -1961,7 +1967,7 @@ Local shape:  [4096, 8192]
 
 이론적인 비교다. NVLink는 GPU당 집계 대역폭이고 InfiniBand와 NIC는 단일 포트 기준이다. GPU마다 NIC가 하나씩 붙는 구성에서는 포트 대역폭이 곧 GPU당 Scale-out 대역폭이다. B200(HGX, 8 GPU)과 GB200 NVL72(72 GPU)는 GPU당 NVLink 대역폭이 같고, 그 대역폭으로 묶이는 GPU 수가 다르다([@sec-mdp-nvlink-gpu-mapping]). 실제 Collective 대역폭은 NIC 수, PCIe 경로, Switch, 프로토콜 및 네트워크 혼잡에 따라 달라진다.
 
-### 8.2 Parallelism별 통신 특성
+### 14.2 Parallelism별 통신 특성
 
 | 기법   | 통신 빈도             | 메시지 크기        | 배치 우선순위       |
 | ---- | ----------------- | ------------- | ------------- |
@@ -1976,7 +1982,7 @@ Local shape:  [4096, 8192]
 
 반면 PP는 여러 Layer를 실행한 후 Stage 경계에서만 통신할 수 있다.
 
-### 8.3 좋은 Rank Mapping과 나쁜 Rank Mapping
+### 14.3 좋은 Rank Mapping과 나쁜 Rank Mapping
 
 16 GPU, TP=4, PP=2, DP=2를 가정하자.
 
@@ -2033,7 +2039,7 @@ NCCL_DEBUG_SUBSYS=INIT,GRAPH \
 torchrun --nproc_per_node=8 train.py
 ```
 
-### 8.4 NVLink 도메인이 72 GPU일 때의 Mapping {#sec-mdp-nvlink-gpu-mapping}
+### 14.4 NVLink 도메인이 72 GPU일 때의 Mapping {#sec-mdp-nvlink-gpu-mapping}
 
 지금까지는 NVLink 도메인이 8 GPU 노드 하나라고 가정했다. GB200·GB300 NVL72는 한 랙의 GPU 72개를 NVLink Switch로 묶어 하나의 NVLink 도메인으로 만든다. 구조는 [@sec-tensor-parallelism]의 NVLink 도메인의 확장: 서버에서 랙으로 절에서 다룬다. Topology 관점에서 달라지는 것은 두 가지다.
 
@@ -2050,11 +2056,11 @@ $$ T\cdot C\cdot E_P\ \le\ D_{\text{NVL}} $$
 
 Scale-out 쪽에서는 Rail-optimized 구조가 Mapping에 영향을 준다. GPU와 NIC를 1:1로 붙이고, 각 노드에서 같은 번호의 GPU에 붙은 NIC들을 같은 Leaf switch(Rail)에 연결하는 구조다. 이 구조에서는 노드마다 같은 Local rank를 가진 GPU끼리 통신할 때 Switch 하나만 거친다. 그래서 DP와 PP group은 노드마다 같은 Local rank의 GPU로 구성하는 것이 유리하다. [@sec-mdp-70b-initial-config]의 배치에서 PP stage가 노드 사이를 같은 위치의 GPU끼리 연결하는 것도 이 구조와 맞는다.
 
-Dense 모델에서는 효과가 상대적으로 작다. [@sec-mdp-python-strategy-search] 코드에서 `GPUS_PER_NODE = 72`로 바꿔 실행하면 64 GPU 전체가 하나의 도메인에 들어가 DP Gradient 동기화가 NVLink로 처리되지만, 가장 빠른 구성의 Step time은 54.9초($DP=1,\ TP=2,\ PP=8,\ CP=4$)에서 54.6초($DP=2,\ TP=2,\ PP=4,\ CP=4$)로 약 0.5% 줄어든다. 이 예시에서 자주 일어나는 TP·CP 통신은 이미 8 GPU 노드 안에 있었고, DP 통신은 Step마다 한 번뿐이기 때문이다. 코드는 PP 통신을 항상 Scale-out 대역폭으로 계산하므로 PP가 도메인 안에 들어가는 효과는 반영하지 않는다.
+Dense 모델에서는 효과가 상대적으로 작다. [@sec-mdp-python-strategy-search] 코드에서 `GPUS_PER_NODE = 72`로 바꿔 실행하면 64 GPU 전체가 하나의 도메인에 들어가 DP Gradient 동기화가 NVLink로 처리되지만, 가장 빠른 구성의 Step time은 54.9초($D=1,\ T=2,\ P=8,\ C=4$)에서 54.6초($D=2,\ T=2,\ P=4,\ C=4$)로 약 0.5% 줄어든다. 이 예시에서 자주 일어나는 TP·CP 통신은 이미 8 GPU 노드 안에 있었고, DP 통신은 Step마다 한 번뿐이기 때문이다. 코드는 PP 통신을 항상 Scale-out 대역폭으로 계산하므로 PP가 도메인 안에 들어가는 효과는 반영하지 않는다.
 
-## Part 9. Memory Budget 설계
+## 15. Memory Budget 설계
 
-### 9.1 모델의 전체 메모리 구성
+### 15.1 모델의 전체 메모리 구성
 
 학습 메모리는 Weight 크기만으로 결정되지 않는다.
 
@@ -2087,7 +2093,7 @@ $$ 70\times10^9\times16 =1.12\text{ TB} $$
 
 Activation memory는 아직 포함하지 않았다.
 
-### 9.2 병렬화에 따른 메모리 공식 {#sec-mdp-memory-formula}
+### 15.2 병렬화에 따른 메모리 공식 {#sec-mdp-memory-formula}
 
 파라미터 수를 $P_m$, TP degree를 $T$, PP degree를 $P$, FSDP sharding degree를 $D_s$라고 정의하자.
 
@@ -2111,13 +2117,13 @@ $$ M_{\text{Z3}}\approx \frac{16P_m}{T\cdot P\cdot D_s} $$
 
 FSDP는 Forward 및 Backward 시점에 Parameter All-Gather를 수행하므로 실제 Peak memory는 마지막 공식보다 크다.
 
-### 9.3 Activation memory 공식 {#sec-mdp-activation-memory}
+### 15.3 Activation memory 공식 {#sec-mdp-activation-memory}
 
 Model State와 달리 Activation $M_A$는 Sequence length와 Microbatch 크기에 비례한다. Korthikanti et al. (2022)은 BF16 Activation과 1 Byte Dropout mask를 가정하고 Layer 하나가 Backward를 위해 저장하는 Activation을 다음과 같이 계산했다. Tensor별 유도는 [@sec-data-parallelism]의 Layer당 전체 Activation Memory 절에서 한다.
 
-$$ M_{A,\text{layer}}=SB_\mu H\left(34+\frac{5H_qS}{H}\right)\ \text{Byte} $$
+$$ M_{A,\text{layer}}=SB_{\mu} H\left(34+\frac{5H_qS}{H}\right)\ \text{Byte} $$
 
-$34SB_\mu H$는 Linear·Norm 입력과 GeLU 입력·출력(폭 $4H$)처럼 Token 수에 비례하는 Tensor들의 합이고, $5H_qS^2B_\mu$는 Softmax 출력과 Attention Dropout의 mask·출력처럼 Token 수의 제곱에 비례하는 Tensor들이다. 상수 34는 GeLU MLP와 Dropout을 쓰는 GPT 구조 기준이므로, SwiGLU를 쓰거나 Dropout을 끄면 값이 조금 달라진다.
+$34SB_{\mu} H$는 Linear·Norm 입력과 GeLU 입력·출력(폭 $4H$)처럼 Token 수에 비례하는 Tensor들의 합이고, $5H_qS^2B_{\mu}$는 Softmax 출력과 Attention Dropout의 mask·출력처럼 Token 수의 제곱에 비례하는 Tensor들이다. 상수 34는 GeLU MLP와 Dropout을 쓰는 GPT 구조 기준이므로, SwiGLU를 쓰거나 Dropout을 끄면 값이 조금 달라진다.
 
 이 식을 각 병렬화 차원에 적용하면 다음과 같다.
 
@@ -2127,15 +2133,15 @@ $34SB_\mu H$는 Linear·Norm 입력과 GeLU 입력·출력(폭 $4H$)처럼 Token
 
 FlashAttention과 TP+SP, CP를 쓸 때 GPU 하나가 Layer당 저장하는 Activation은:
 
-$$ M_{A,\text{layer}}\approx\frac{34\,SB_\mu H}{TC} $$
+$$ M_{A,\text{layer}}\approx\frac{34\,SB_{\mu} H}{TC} $$
 
 PP는 이 값을 줄이지 않는다. 1F1B에서 첫 Stage는 첫 Backward가 시작되기 전까지 $\min(m,P)$개 Microbatch의 Activation을 들고 있다([@sec-pipeline-parallelism]의 1F1B Activation Memory 분석). 첫 Stage가 맡은 Layer는 $L/P$개이므로, $m\ge P$일 때:
 
-$$ \boxed{ M_A^{\text{stage 0}}\approx\frac{L}{P}\cdot P\cdot\frac{34\,SB_\mu H}{TC}=\frac{34\,LSB_\mu H}{TC} } $$
+$$ \boxed{ M_A^{\text{stage 0}}\approx\frac{L}{P}\cdot P\cdot\frac{34\,SB_{\mu} H}{TC}=\frac{34\,LSB_{\mu} H}{TC} } $$
 
-$P$가 약분되어 사라진다. PP를 4로 나누면 Stage당 Layer는 1/4이 되지만 동시에 보관하는 Microbatch가 4개가 되기 때문이다. 모델과 Sequence length가 정해져 있으면 Activation을 줄이는 주된 수단은 $T$, $C$, $B_\mu$, Recompute다.
+$P$가 약분되어 사라진다. PP를 4로 나누면 Stage당 Layer는 1/4이 되지만 동시에 보관하는 Microbatch가 4개가 되기 때문이다. 모델과 Sequence length가 정해져 있으면 Activation을 줄이는 주된 수단은 $T$, $C$, $B_{\mu}$, Recompute다.
 
-[@sec-mdp-70b-model-spec]의 70B 모델($L=80,\ H=8192$)을 $S=8192,\ B_\mu=1,\ T=4$로 학습하면 $34\times80\times8192\times8192/4\approx45.6$ GB이고, $C=2$를 추가하면 22.8 GB가 된다. [@sec-mdp-python-strategy-search] 코드의 `34 * tokens * HIDDEN / s.tp`가 SP를 가정한 Layer당 값이고, `(LAYERS / s.pp) * s.pp`가 첫 Stage의 $L/P$개 Layer와 $P$개 Microbatch를 곱한 값이다. 코드의 `is_valid`가 $m\ge P$를 확인하므로 이 곱은 항상 $L$이 된다.
+[@sec-mdp-70b-model-spec]의 70B 모델($L=80,\ H=8192$)을 $S=8192,\ B_{\mu}=1,\ T=4$로 학습하면 $34\times80\times8192\times8192/4\approx45.6$ GB이고, $C=2$를 추가하면 22.8 GB가 된다. [@sec-mdp-python-strategy-search] 코드의 `34 * tokens * HIDDEN / s.tp`가 SP를 가정한 Layer당 값이고, `(LAYERS / s.pp) * s.pp`가 첫 Stage의 $L/P$개 Layer와 $P$개 Microbatch를 곱한 값이다. 코드의 `is_valid`가 $m\ge P$를 확인하므로 이 곱은 항상 $L$이 된다.
 
 #### 첫 Stage Activation 계산기
 
@@ -2163,7 +2169,7 @@ viewof stgact_c = Inputs.select([1, 2, 4, 8, 16], {value: 1, label: "CP degree"}
 
 70B 모델($L=80,\ H=8192$), FlashAttention, TP+SP, 1F1B와 $m\ge P$를 가정한 decimal GB다. PP degree를 바꿔도 첫 Stage Activation이 변하지 않는 것을 확인할 수 있다. 이 값을 [@sec-mdp-memory-budget-planner] Planner의 Activation 입력에 넣으면 된다.
 
-### 9.4 대화형 Memory Budget Planner {#sec-mdp-memory-budget-planner}
+### 15.4 대화형 Memory Budget Planner {#sec-mdp-memory-budget-planner}
 
 #### GPU Cluster Memory Budget Planner
 
@@ -2216,21 +2222,21 @@ viewof mb_tmp = Inputs.range([0, 32], {value: 8, step: 1, label: "Temporary buff
 
 Dense 모델, 균등한 파라미터 분할, decimal GB 기준이다. 실제 FSDP unshard peak, Embedding 불균형, Allocator fragmentation 등은 별도 측정해야 한다.
 
-### 9.5 Activation Checkpointing과의 관계
+### 15.5 Activation Checkpointing과의 관계
 
 Activation을 저장하지 않고 Backward에서 다시 계산하면 메모리를 절약할 수 있다.
 
 일반적인 Transformer 학습 연산량:
 
-$$ F_{\text{train}}\approx6P_mN_{\text{tokens}} $$
+$$ F_{\text{train}}\approx6P_mN_{\text{tok}} $$
 
 전체 Forward를 한 번 추가로 계산한다면:
 
-$$ F_{\text{recompute}}\approx2P_mN_{\text{tokens}} $$
+$$ F_{\text{recompute}}\approx2P_mN_{\text{tok}} $$
 
 따라서 단순 모델에서는:
 
-$$ F_{\text{total}}\approx8P_mN_{\text{tokens}} $$
+$$ F_{\text{total}}\approx8P_mN_{\text{tok}} $$
 
 약 33%의 추가 연산량이 발생한다.
 
@@ -2238,9 +2244,9 @@ $$ F_{\text{total}}\approx8P_mN_{\text{tokens}} $$
 
 메모리 절감과 연산량 증가를 각각 독립적으로 판단해서는 안 되는 이유다.
 
-## Part 10. 다차원 통신 비용 모델
+## 16. 다차원 통신 비용 모델
 
-### 10.1 Alpha-Beta Model
+### 16.1 Alpha-Beta Model
 
 [@sec-distributed-basics]에서 공부한 통신 비용 모델을 확장하자.
 
@@ -2260,11 +2266,11 @@ $$ t_{\text{AG}}(V,n) =(n-1)\alpha+ \frac{n-1}{n}\frac{V}{BW} $$
 
 여기서 $V$는 All-Gather 결과의 전체 Tensor 크기다.
 
-### 10.2 Parallelism별 통신량
+### 16.2 Parallelism별 통신량
 
 다음 기호를 사용하자.
 
-$$ A=B_\mu S H b $$
+$$ A=B_{\mu} S H b $$
 
 $A$는 단일 Microbatch의 Hidden activation 크기다.
 
@@ -2281,7 +2287,7 @@ TP 공식은 일반적인 Transformer Block에서 Forward All-Reduce가 두 번 
 
 EP 공식에서 $N_{\text{tok}}$은 GPU당 입력 Token 수, $K$는 Top-K routing 수다. 균등한 Routing을 가정한 근사치이며 실제 통신량은 Expert 배치, Local routing, Token deduplication 등에 따라 달라진다.
 
-### 10.3 TP 통신을 실제 숫자로 계산하기
+### 16.3 TP 통신을 실제 숫자로 계산하기 {#sec-mdp-tp-comm-example}
 
 다음 조건을 가정하자.
 
@@ -2334,7 +2340,7 @@ viewof ar_alpha = Inputs.range([0, 50], {value: 5, step: 0.5, label: "단계별 
 }
 ```
 
-### 10.4 Communication-Computation Overlap
+### 16.4 Communication-Computation Overlap
 
 통신 시간 자체보다 중요한 것은 실제로 노출되는 통신 시간이다.
 
@@ -2378,17 +2384,17 @@ viewof ov_m = Inputs.range([0, 30], {value: 6, step: 1, label: "통신 시간 (m
 
 따라서 서로 다른 CUDA Stream에서 실행한다고 항상 완전한 Overlap이 달성되는 것은 아니다.
 
-## Part 12. Parallelism Strategy Search
+## 17. Parallelism Strategy Search
 
-### 12.1 병렬화 설계를 최적화 문제로 표현하기 {#sec-mdp-strategy-optimization}
+### 17.1 병렬화 설계를 최적화 문제로 표현하기 {#sec-mdp-strategy-optimization}
 
 지금까지 배운 내용을 종합하면 병렬화 전략은 하나의 최적화 문제로 정의할 수 있다.
 
-$$ \theta=(D,T,P,C,E_P,B_\mu,V,Z,R) $$
+$$ \theta=(D,T,P,C,E_P,B_{\mu},V,Z,R) $$
 
 여기서:
 
-- $B_\mu$: Microbatch size
+- $B_{\mu}$: Microbatch size
 - $E_P$: Expert Parallel degree (MoE 모델에서만 쓴다)
 - $V$: Virtual pipeline stages
 - $Z$: Sharding strategy
@@ -2404,17 +2410,17 @@ $$ N=D\cdot T\cdot P\cdot C $$
 
 $$ M_{\text{peak}}(\theta) \leq M_{\text{GPU}} $$
 
-$$ B_{\text{global}} =D\cdot B_\mu\cdot m $$
+$$ B_{\text{global}} =D\cdot B_{\mu}\cdot m $$
 
 $$ m\ge P,\qquad B_{\text{global}}S\le B_{\text{crit}} $$
 
-마지막 식은 Token 단위 Global batch가 Critical Batch Size $B_{\text{crit}}$를 넘지 않아야 한다는 조건이다. 두 식을 합치면 $N B_\mu S/(TC)\le B_{\text{crit}}$이 되어, GPU 수 $N$이 커질수록 허용되는 $TC$의 최솟값이 올라간다([@sec-mdp-four-problems]).
+마지막 식은 Token 단위 Global batch가 Critical Batch Size $B_{\text{crit}}$를 넘지 않아야 한다는 조건이다. 두 식을 합치면 $N B_{\mu} S/(TC)\le B_{\text{crit}}$이 되어, GPU 수 $N$이 커질수록 허용되는 $TC$의 최솟값이 올라간다([@sec-mdp-four-problems]).
 
 MoE 모델에서는 Attention 쪽과 Expert 쪽 GPU 수가 같아야 한다는 제약도 추가된다. $T\cdot C\cdot D=E_T\cdot E_P\cdot E_D$이며 PP는 양쪽에 공통이다([@sec-mdp-ep-dp]).
 
 추가로 Attention head divisibility, Expert divisibility, Layer partition, 물리적 Topology 등의 제약이 존재한다.
 
-### 12.2 Step Time 예측
+### 17.2 Step Time 예측
 
 간단한 비용 모델은 다음과 같이 작성할 수 있다.
 
@@ -2430,11 +2436,11 @@ $$ f_{\text{bubble}}\approx \frac{P-1}{m+P-1} $$
 
 균등한 Stage 실행 시간을 가정한 일반적인 non-interleaved pipeline 근사식이다.
 
-### 12.3 탐색 알고리즘
+### 17.3 탐색 알고리즘
 
 대표적인 연구 방향으로는 Alpa의 자동 병렬화, FlexFlow의 전략 탐색, Galvatron의 Hybrid Parallelism 최적화 등이 있다.
 
-### 12.4 Python Strategy Search 구현 {#sec-mdp-python-strategy-search}
+### 17.4 Python Strategy Search 구현 {#sec-mdp-python-strategy-search}
 
 다음은 70B Dense 모델을 대상으로 후보 구성을 탐색하는 간단한 비용 모델이다.
 
@@ -2597,9 +2603,9 @@ if __name__ == "__main__":
 
 현재 코드는 단순한 Heuristic search이며 정확한 Topology mapping, ZeRO-1 optimizer synchronization, SP layout 전환, Long-context Attention FLOPs 등을 모두 모델링하지는 않는다.
 
-## Part 14. 실제 Cluster 설계 — 70B Dense 모델
+## 18. 실제 Cluster 설계 — 70B Dense 모델
 
-### 14.1 모델 사양 {#sec-mdp-70b-model-spec}
+### 18.1 모델 사양 {#sec-mdp-70b-model-spec}
 
 Llama 3 계열 70B 모델과 유사한 구조를 가정한다.
 
@@ -2623,7 +2629,7 @@ Llama 3 계열 70B 모델과 유사한 구조를 가정한다.
 
 전체 GPU 메모리는 5.12TB다.
 
-### 14.2 후보 전략 비교 {#sec-mdp-70b-candidates}
+### 18.2 후보 전략 비교 {#sec-mdp-70b-candidates}
 
 | 전략                | TP | PP | CP | DP |
 | ----------------- | -- | -- | -- | -- |
@@ -2663,17 +2669,17 @@ CP rank들은 같은 Weight를 복제하고 서로 다른 Token의 Gradient를 �
 
 그러나 FSDP-64는 매우 큰 Parameter All-Gather group을 사용해야 한다. TP+PP 구성은 더 많은 상주 메모리를 사용하는 대신 통신 패턴을 개선할 가능성이 있다.
 
-### 14.3 권장 초기 실험 구성 {#sec-mdp-70b-initial-config}
+### 18.3 권장 초기 실험 구성 {#sec-mdp-70b-initial-config}
 
 Sequence length가 8192라면 다음을 초기 Benchmark 후보로 설정할 수 있다.
 
-$$ \boxed{TP=4,\ PP=4,\ CP=2,\ DP=2} $$
+$$ \boxed{T=4,\ P=4,\ C=2,\ D=2} $$
 
 NVIDIA의 Megatron 공식 가이드에도 64 GPU에서 70B급 모델을 위한 동일한 차원 구성이 예시로 제시되어 있다.
 
-8K Sequence에서 CP를 쓰는 이유는 Long-context가 아니라 Activation 메모리다. [@sec-mdp-python-strategy-search] 코드로 계산하면 CP 없이 $TP=4,\ PP=4,\ DP=4$로 구성할 때 GPU당 메모리가 84.3 GB로 80 GB를 넘는다. 1F1B에서 첫 Stage는 Microbatch $p$개분의 Activation을 저장해야 하기 때문이다([@sec-mdp-activation-memory]). CP=2로 Sequence를 나누면 GPU당 Activation이 절반이 되어 61.4 GB로 줄어든다. 반면 Model State는 [@sec-mdp-70b-candidates]에서 본 것처럼 DP×CP 그룹으로 sharding되므로 DP를 CP로 바꿔도 늘어나지 않는다.
+8K Sequence에서 CP를 쓰는 이유는 Long-context가 아니라 Activation 메모리다. [@sec-mdp-python-strategy-search] 코드로 계산하면 CP 없이 $T=4,\ P=4,\ D=4$로 구성할 때 GPU당 메모리가 84.3 GB로 80 GB를 넘는다. 1F1B에서 첫 Stage는 Microbatch $P$개분의 Activation을 저장해야 하기 때문이다([@sec-mdp-activation-memory]). CP=2로 Sequence를 나누면 GPU당 Activation이 절반이 되어 61.4 GB로 줄어든다. 반면 Model State는 [@sec-mdp-70b-candidates]에서 본 것처럼 DP×CP 그룹으로 sharding되므로 DP를 CP로 바꿔도 늘어나지 않는다.
 
-#### 64 GPU의 물리적 배치 예시
+#### GPU의 물리적 배치 예시
 
 TP4 × CP2를 한 노드에 배치하고 PP4를 네 노드에 걸쳐 구성한다.
 
@@ -2690,7 +2696,7 @@ TP4 × CP2를 한 노드에 배치하고 PP4를 네 노드에 걸쳐 구성한�
 - PP는 Node 사이를 연결한다.
 - DP는 두 개의 Pipeline replica를 구성한다.
 
-### 14.4 Megatron 설정 예시
+### 18.4 Megatron 설정 예시
 
 ```bash
 torchrun \
@@ -2725,7 +2731,7 @@ torchrun \
 
 데이터셋, Tokenizer, 학습률, Checkpoint 및 설치된 Megatron 버전에 필요한 추가 옵션은 생략했다.
 
-### 14.5 예상 학습 처리량
+### 18.5 예상 학습 처리량
 
 H100 SXM의 Dense BF16 peak를 GPU당 989 TFLOPS로 가정하자.
 
@@ -2764,9 +2770,9 @@ viewof pt_tokens = Inputs.select(new Map([["0.5T tokens", 0.5e12], ["1T tokens",
 
 **모델이 들어가는 최소 GPU 수와 목표 학습 기간을 만족하는 GPU 수는 전혀 다른 개념이다.**
 
-## Part 15. 실제 Cluster 설계 — 671B MoE 모델
+## 19. 실제 Cluster 설계 — 671B MoE 모델
 
-### 15.1 DeepSeek-V3의 구조
+### 19.1 DeepSeek-V3의 구조 {#sec-mdp-671b-model-structure}
 
 DeepSeek-V3를 대표적인 대규모 MoE 사례로 사용하자.
 
@@ -2817,7 +2823,7 @@ $$ \boxed{ \text{Compute}\rightarrow P_{\text{active}} } $$
 
 MoE는 더 많은 파라미터를 보유하면서도 Token당 활성화되는 파라미터를 제한한다.
 
-### 15.2 Expert Parallelism의 메모리 모델
+### 19.2 Expert Parallelism의 메모리 모델
 
 전체 파라미터를 Dense/shared 부분과 Routed Expert 부분으로 나누자.
 
@@ -2833,7 +2839,7 @@ Dense 부분의 TP degree와 Expert 부분의 TP degree는 반드시 같을 필�
 
 Optimizer sharding까지 고려할 때도 Dense parameter와 Expert parameter의 DP group이 다를 수 있으므로 각각 계산해야 한다.
 
-### 15.3 DeepSeek-V3의 실제 학습 구성
+### 19.3 DeepSeek-V3의 실제 학습 구성
 
 [DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)에서 공개한 주요 구성은 다음과 같다.
 
@@ -2852,7 +2858,7 @@ Optimizer sharding까지 고려할 때도 Dense parameter와 Expert parameter의
 
 TP를 사용하지 않고 EP와 PP를 적극적으로 활용함으로써 빈번한 TP Collective를 피하고, Expert 통신과 연산을 겹치는 방향으로 설계했다.
 
-### 15.4 2048 GPU 구성의 논리적 해석
+### 19.4 2048 GPU 구성의 논리적 해석
 
 단순화된 독립 차원 모델로 표현하면:
 
@@ -2879,7 +2885,7 @@ $$ \frac{256}{64}=4 $$
 
 GPU당 MoE layer마다 4개의 Routed Expert를 담당한다.
 
-### 15.5 MoE 통신량 계산
+### 19.5 MoE 통신량 계산
 
 DeepSeek-V3의 Hidden size는 7168이고 Top-K는 8이다.
 
@@ -2917,7 +2923,7 @@ viewof md_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 대�
 
 단일 MoE layer Forward, 균등한 Routing, Expert별 Token 복사 및 동일한 Dispatch/Combine precision을 가정했다. 실제 DeepSeek 통신 구현을 그대로 재현한 계산은 아니다.
 
-### 15.7 671B 모델의 Inference Cluster는 다르게 설계한다
+### 19.6 671B 모델의 Inference Cluster는 다르게 설계한다
 
 학습에서는 Optimizer와 Gradient를 고려해야 하지만 Inference에서는 Weight와 KV Cache, Throughput, Latency가 핵심이다.
 
@@ -2941,35 +2947,59 @@ DeepSeek-V3의 공개된 Prefill deployment 사례에서는 32 GPU를 최소 단
 
 ## 핵심 정리
 
-완전한 Communication Overlap
+이 장의 핵심 수식은 다음과 같다.
 
-$$ T=\max(T_{\text{compute}},T_{\text{comm}}) $$
+**① Communication-Computation Overlap**
 
-**통신이 숨겨지는 GPU당 Token 수**
+$$ t=t_{\text{compute}}+t_{\text{comm}}-t_{\text{overlap}} $$
+
+완전히 겹치면 $t=\max(t_{\text{compute}},t_{\text{comm}})$이다. 줄여야 하는 것은 총 통신 시간이 아니라 연산에 가려지지 않고 노출되는 통신 시간이다.
+
+**② 통신이 숨겨지는 GPU당 Token 수**
 
 $$ b_{\text{tok}}\ge\frac{uF}{W} $$
 
-3D Parallelism
+Gradient 통신량과 Backward 연산량이 모두 $P_m$에 비례하므로 $P_m$이 소거된다. 통신을 숨길 수 있는지는 모델 크기가 아니라 GPU의 연산 속도와 Bandwidth의 비율, 그리고 GPU당 Token 수로 정해진다.
 
-$$ N_{\text{GPU}}=dpt $$
+**③ Context Parallelism의 KV 통신량**
 
+$$ V_{\text{CP,fwd}}=\frac{C-1}{C}\,2BSH_{kv}d_hb $$
 
-이번 장의 핵심 공식은 다음과 같다.
+CP degree $C$가 커져도 Ring의 GPU당 송신량은 전체 KV 크기에 가깝게 유지된다.
 
-| 개념                     | 핵심 공식                                           |
-| ---------------------- | ----------------------------------------------- |
-| 3D Parallelism         | $N=DTP$                                     |
-| Dense 4D Parallelism   | $N=D\cdot T\cdot P\cdot C$                |
-| Expert DP 분해 예시        | $D_{\text{dense}}=E_PE_D$   |
-| Global batch           | $B_g=DB_\mu M$                             |
-| Batch 하한               | $B_gS\ge NB_\mu S/(TC)$                     |
-| CP KV 통신량              | $(C-1)A_{KV}/C$                            |
-| Full Shard Model State | $16P_m/(T\cdot P\cdot D_s)$                             |
-| Strategy search        | $\arg\min_\theta t_{\text{step}}(\theta)$ |
+**④ 다차원 Parallelism의 GPU 수와 Batch 하한**
+
+$$ N=D\cdot T\cdot P\cdot C,\qquad B_{\text{global}}=D\cdot B_{\mu}\cdot m $$
+
+$$ B_{\text{global}}S\ \ge\ \frac{N}{TC}B_{\mu}S $$
+
+MoE에서는 Attention 쪽 $T\cdot C\cdot D$와 Expert 쪽 $E_T\cdot E_P\cdot E_D$가 같아야 한다. GPU 수가 늘수록 Batch 하한이 올라가며, 이를 낮추는 것은 TP와 CP뿐이다.
+
+**⑤ Memory Budget**
+
+$$ M_{\text{Z3}}\approx\frac{16P_m}{T\cdot P\cdot D_s},\qquad M_A^{\text{stage 0}}\approx\frac{34\,LSB_{\mu}H}{TC} $$
+
+Model State는 $T$, $P$, $D_s$로 나뉘고, 첫 Stage의 Activation은 $P$가 약분되어 $T$, $C$, $B_{\mu}$, Recompute로만 줄어든다.
+
+**⑥ 다차원 통신 비용 모델**
+
+$$ t_{\text{comm}}=\alpha+\beta V $$
+
+$$ V_{\text{TP}}=\frac{4(T-1)}{T}A,\qquad V_{\text{PP}}=A,\qquad V_{\text{CP}}=\frac{C-1}{C}A_{KV} $$
+
+Parallelism마다 통신 빈도와 메시지 크기가 다르므로, 자주 통신하는 TP·EP·CP를 NVLink 도메인 안에 배치한다.
+
+**⑦ Parallelism 전략 탐색**
+
+$$ \theta^*=\arg\min_\theta t_{\text{step}}(\theta)\quad\text{s.t.}\quad M_{\text{peak}}(\theta)\le M_{\text{GPU}} $$
+
+$$ t_{\text{step}}\approx t_{\text{compute}}+t_{\text{exposed comm}}+t_{\text{bubble}}+t_{\text{imbalance}}+t_{\text{overhead}} $$
+
+메모리 제약을 만족하는 구성 가운데 Step 시간이 가장 짧은 구성을 고른다.
 
 ## 이해도 확인
 
-**8. Compute 10ms, Communication 6ms를 완전히 Overlap하면?**
+**1. Compute 10ms, Communication 6ms를 완전히 Overlap하면?**
 
 - 4 ms
 - 6 ms
@@ -2979,11 +3009,11 @@ $$ N_{\text{GPU}}=dpt $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 10 ms
 
-해설([@sec-mdp-overlap-feasibility]): 완전한 Overlap에서는 $T=\max(T_{\text{compute}},T_{\text{comm}})=\max(10,6)=10$ ms다.
+해설([@sec-mdp-overlap-feasibility]): 완전한 Overlap에서는 $t=\max(t_{\text{compute}},t_{\text{comm}})=\max(10,6)=10$ ms다.
 
 :::
 
-**10. FSDP Prefetch를 지나치게 많이 하면 어떤 문제가 발생할 수 있는가?**
+**2. FSDP Prefetch를 지나치게 많이 하면 어떤 문제가 발생할 수 있는가?**
 
 - Gradient가 항상 0이 된다
 - Parameter 수가 증가한다
@@ -2997,7 +3027,7 @@ $$ N_{\text{GPU}}=dpt $$
 
 :::
 
-**8. TP=4, FSDP=2, Micro Batch=2, Gradient Accumulation=8일 때 Global Batch Size는?**
+**3. TP=4, FSDP=2, Micro Batch=2, Gradient Accumulation=8일 때 Global Batch Size는?**
 
 - 16
 - 32
@@ -3007,11 +3037,11 @@ $$ N_{\text{GPU}}=dpt $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 32
 
-해설([@sec-mdp-global-batch-size]): $B_{\text{global}}=B_{\text{micro}}\times DP\times GAS=2\times2\times8=32$이다. TP 그룹의 GPU들은 같은 샘플을 처리하므로 TP Size는 곱하지 않는다.
+해설([@sec-mdp-global-batch-size]): $B_{\text{global}}=B_{\mu}\cdot D\cdot m=2\times2\times8=32$이다. 여기서 $D=2$는 FSDP가 나눈 DP degree이고, $m=8$은 Gradient Accumulation 횟수다. TP 그룹의 GPU들은 같은 샘플을 처리하므로 TP Size는 곱하지 않는다.
 
 :::
 
-**10. Column Parallel Backward에서 Input Gradient All-Reduce와 겹쳐 실행하기 좋은 연산은?**
+**4. Column Parallel Backward에서 Input Gradient All-Reduce와 겹쳐 실행하기 좋은 연산은?**
 
 - 해당 Input Gradient를 필요로 하는 이전 레이어
 - Optimizer Step 전체
@@ -3025,7 +3055,7 @@ $$ N_{\text{GPU}}=dpt $$
 
 :::
 
-### Q10. DeepSpeed가 PP와 ZeRO-2·ZeRO-3의 결합을 막고, Megatron-LM이 PP와 함께 ZeRO-1 계열의 Distributed Optimizer를 주로 쓰는 이유는?
+**5. DeepSpeed가 PP와 ZeRO-2·ZeRO-3의 결합을 막고, Megatron-LM이 PP와 함께 ZeRO-1 계열의 Distributed Optimizer를 주로 쓰는 이유는?**
 
 - A. ZeRO-2·ZeRO-3는 P2P 통신과 같은 NCCL Communicator를 쓸 수 없기 때문
 - B. PP는 Step마다 Microbatch $m$개를 처리하므로 Gradient Reduce-Scatter나 Parameter All-Gather가 Microbatch마다 반복되기 때문
@@ -3039,7 +3069,7 @@ $$ N_{\text{GPU}}=dpt $$
 
 :::
 
-**Q1. 64 GPU에서 TP=4, PP=4, CP=2라면 Dense DP degree는?**
+**6. 64 GPU에서 TP=4, PP=4, CP=2라면 Dense DP degree는?**
 
 - 1
 - 2
@@ -3049,13 +3079,76 @@ $$ N_{\text{GPU}}=dpt $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 2
 
-해설([@sec-mdp-strategy-optimization], [@sec-mdp-70b-initial-config]): Dense 모델의 GPU 수는 $N=D\cdot T\cdot P\cdot C$로 정해진다. 따라서 $D=64/(4\times4\times2)=2$이고, [@sec-mdp-70b-initial-config]의 권장 구성 $TP=4,\ PP=4,\ CP=2,\ DP=2$와 같다.
+해설([@sec-mdp-strategy-optimization], [@sec-mdp-70b-initial-config]): Dense 모델의 GPU 수는 $N=D\cdot T\cdot P\cdot C$로 정해진다. 따라서 $D=64/(4\times4\times2)=2$이고, [@sec-mdp-70b-initial-config]의 권장 구성 $T=4,\ P=4,\ C=2,\ D=2$와 같다.
 
 :::
 
-## Part 19. 실습 프로젝트 — Mini Distributed Training Engine
+**7. CP degree 8, Sequence 131,072, Batch 1, KV Head 8개, Head dimension 128, BF16일 때 Ring Attention에서 Layer 하나의 Forward가 GPU당 보내는 KV 양은?**
 
-Chapter 1부터 Chapter 10까지 공부한 내용을 종합하는 포트폴리오 프로젝트를 하나 만든다면 다음과 같은 구조를 추천한다.
+- 64 MiB
+- 448 MiB
+- 512 MiB
+- 3,584 MiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 448 MiB
+
+해설([@sec-mdp-ring-attention-volume]): 전체 KV 크기는 $A_{KV}=2BSH_{kv}d_hb=2\times1\times131072\times8\times128\times2$ Byte $=512$ MiB이다. Ring에서 GPU당 송신량은 $\frac{C-1}{C}A_{KV}=\frac78\times512=448$ MiB이다. 3,584 MiB는 KV Head가 64개인 MHA 모델의 값이다.
+
+:::
+
+**8. 70B 모델을 $T=4,\ P=4,\ D_s=4$로 ZeRO-1 방식으로 학습할 때 GPU당 Model State는? (BF16 Mixed-precision AdamW, Activation 제외)**
+
+- 4.4 GB
+- 17.5 GB
+- 30.6 GB
+- 70 GB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 30.6 GB
+
+해설([@sec-mdp-memory-formula]): $M_{\text{Z1}}\approx\frac{P_m}{T\cdot P}\left(4+\frac{12}{D_s}\right)=\frac{70\times10^9}{16}\times(4+3)\approx30.6$ GB이다. 17.5 GB는 같은 구성에서 ZeRO-3를 적용했을 때 $\frac{16P_m}{T\cdot P\cdot D_s}$의 값이다.
+
+:::
+
+**9. Microbatch 1, Sequence 4096, Hidden 8192, BF16, TP=8일 때 Ring All-Reduce 한 번이 GPU당 보내는 양은?**
+
+- 64 MiB
+- 112 MiB
+- 224 MiB
+- 448 MiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 112 MiB
+
+해설([@sec-mdp-tp-comm-example]): Activation 크기는 $A=B_{\mu}SHb=1\times4096\times8192\times2=64$ MiB이고, Ring All-Reduce의 GPU당 송신량은 $2\frac{T-1}{T}A=2\times\frac78\times64=112$ MiB이다. 224 MiB는 Layer Forward에서 All-Reduce를 두 번 할 때의 값이다.
+
+:::
+
+**10. 671B MoE 모델(Token당 활성 파라미터 약 37B)에서 GPU 메모리 요구량과 Token당 연산량은 각각 어떤 파라미터 수에 비례하는가?**
+
+- 메모리는 전체 파라미터, 연산량은 활성 파라미터
+- 메모리는 활성 파라미터, 연산량은 전체 파라미터
+- 둘 다 전체 파라미터
+- 둘 다 활성 파라미터
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 메모리는 전체 파라미터, 연산량은 활성 파라미터
+
+해설([@sec-mdp-671b-model-structure]): 모든 Expert의 가중치가 어딘가의 GPU 메모리에 상주해야 하므로 메모리는 $P_{\text{total}}$(671B)로 정해진다. Token 하나는 선택된 Expert만 거치므로 Token당 연산은 $P_{\text{active}}$(약 37B)에 비례한다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. Mini Distributed Training Engine
+
+- 목표: 작은 Transformer에서 DP·FSDP·TP·PP·EP·CP의 정확성을 단일 모델과 비교해 검증하고, GPU 수에 따른 성능 변화와 비용 모델의 예측 오차를 분석한다.
+- 준비물: PyTorch와 `torch.distributed`. 정확성 검증은 CPU Gloo backend와 GPU 1개로도 할 수 있지만, 실제 NCCL Scaling 검증에는 Multi-GPU 환경이 필요하다.
+- 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
+- 확인할 결과: 단일 모델 대비 Forward 출력과 Gradient의 오차, GPU별 Peak Memory의 이론값 대비 실측값, 비용 모델의 예측 Step 시간과 실측 Step 시간의 오차
+
+[@sec-data-parallelism]부터 [@sec-expert-parallelism]까지의 내용과 이 장의 설계 방법을 종합하는 포트폴리오 프로젝트를 하나 만든다면 다음과 같은 구조를 추천한다.
 
 ```text
 mini-distributed-llm/
@@ -3103,7 +3196,7 @@ mini-distributed-llm/
 
 RTX 3090 한 장처럼 단일 GPU만 확보할 수 있다면, CPU Gloo backend로 Process Group과 분산 알고리즘의 정확성을 먼저 검증하고 CUDA kernel은 단일 GPU에서 테스트할 수 있다. 실제 NCCL scaling 검증에는 별도의 Multi-GPU 환경이 필요하다.
 
-### 프로젝트 실습 체크리스트
+#### 구현 체크리스트
 
 **Level 1. Distributed correctness**
 
@@ -3136,35 +3229,9 @@ RTX 3090 한 장처럼 단일 GPU만 확보할 수 있다면, CPU Gloo backend�
 - [ ] Parallelism strategy search 구현
 - [ ] 예측 성능과 실측 성능의 오차 분석
 
-이번 장의 코드는 알고리즘과 설계 원리를 설명하기 위해 작성했으며 실제 Multi-GPU 클러스터에서 실행 검증하지는 않았다. 70B 및 671B의 설계 계산 역시 명시한 Precision, 메모리 구성, 대역폭, MFU를 가정한 비용 모델이므로 실제 구축 전에는 Benchmark를 통해 보정해야 한다.
+이 장의 코드는 알고리즘과 설계 원리를 설명하기 위해 작성했으며 실제 Multi-GPU 클러스터에서 실행 검증하지는 않았다. 70B 및 671B의 설계 계산 역시 명시한 Precision, 메모리 구성, 대역폭, MFU를 가정한 비용 모델이므로 실제 구축 전에는 Benchmark를 통해 보정해야 한다.
 
 ## 참고 자료
-
-이번 장에서는 특히 논문에서 공개하는 Parallelism configuration과 실제 Hardware topology를 함께 살펴보는 것이 중요하다.
-
-실습 및 소스코드 분석용 Repository
-
-- [Megatron-LM (GitHub)](https://github.com/NVIDIA/Megatron-LM): 다차원 병렬화의 실제 구현
-- [TorchTitan (GitHub)](https://github.com/pytorch/torchtitan): DeviceMesh, DTensor, FSDP2 조합
-- [nccl-tests (GitHub)](https://github.com/NVIDIA/nccl-tests): GPU Collective 통신 벤치마크
-- [Alpa (GitHub)](https://github.com/alpa-projects/alpa): 자동 병렬화 전략 탐색 연구
-- [DualPipe (GitHub)](https://github.com/deepseek-ai/DualPipe): 양방향 Pipeline scheduling
-- [DeepEP (GitHub)](https://github.com/deepseek-ai/DeepEP): MoE 고성능 Expert 통신
-
-| 논문                                                                                                              | 핵심 내용                      |
-| --------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| [Efficient Large-Scale Language Model Training (2021)](https://arxiv.org/abs/2104.04473) | 3D Parallelism             |
-| [Alpa (2022)](https://arxiv.org/abs/2201.12023)                                          | 자동 병렬화 탐색                  |
-| [DeepSpeed-Ulysses (2023)](https://arxiv.org/abs/2309.14509)                             | All-to-All 기반 Sequence 병렬화 |
-| [Ring Attention (2023)](https://arxiv.org/abs/2310.01889)                                | Blockwise 분산 Attention     |
-| [The Llama 3 Herd of Models (2024)](https://arxiv.org/abs/2407.21783)                    | 대규모 실제 4D Parallelism      |
-| [DeepSeek-V3 Technical Report (2024)](https://arxiv.org/abs/2412.19437)                  | EP64, DualPipe, FP8 학습     |
-
-### 2021
-
-**[Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM](https://arxiv.org/abs/2104.04473)**
-
-Tensor, Pipeline, Data Parallelism을 조합하는 대규모 분산 학습 시스템.
 
 ### 핵심 논문
 
@@ -3180,8 +3247,51 @@ TP, PP, DP의 결합과 대규모 클러스터에서의 병렬화 효율을 이�
 
 Collective와 그 결과에 의존하는 GEMM을 함께 분해해 Forward 통신을 숨기는 Collective Matmul 기법을 제안했다.
 
-### 공식 문서 및 소스 코드
+**[Alpa](https://arxiv.org/abs/2201.12023)**
 
-| 자료                                                                                                                          | 학습 목적            |
-| --------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| [Hugging Face Ultra-Scale Playbook](https://huggingface.co/spaces/nanotron/ultrascale-playbook)      | 대규모 분산 학습 설계     |
+2022
+
+자동 병렬화 탐색을 다룬다.
+
+**[DeepSpeed-Ulysses](https://arxiv.org/abs/2309.14509)**
+
+2023
+
+All-to-All 기반 Sequence 병렬화를 다룬다.
+
+**[Ring Attention](https://arxiv.org/abs/2310.01889)**
+
+2023
+
+Blockwise 분산 Attention을 다룬다.
+
+**[The Llama 3 Herd of Models](https://arxiv.org/abs/2407.21783)**
+
+2024
+
+대규모 실제 4D Parallelism 구성을 보여 준다.
+
+**[DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)**
+
+2024
+
+EP64, DualPipe, FP8 학습 구성을 보여 준다.
+
+### 공식 문서와 코드
+
+| 자료 | 학습 목적 |
+| ---- | ---- |
+| [Megatron-LM (GitHub)](https://github.com/NVIDIA/Megatron-LM) | 다차원 병렬화의 실제 구현 |
+| [TorchTitan (GitHub)](https://github.com/pytorch/torchtitan) | DeviceMesh, DTensor, FSDP2 조합 |
+| [nccl-tests (GitHub)](https://github.com/NVIDIA/nccl-tests) | GPU Collective 통신 벤치마크 |
+| [Alpa (GitHub)](https://github.com/alpa-projects/alpa) | 자동 병렬화 전략 탐색 연구 |
+| [DualPipe (GitHub)](https://github.com/deepseek-ai/DualPipe) | 양방향 Pipeline scheduling |
+| [DeepEP (GitHub)](https://github.com/deepseek-ai/DeepEP) | MoE 고성능 Expert 통신 |
+
+### 더 읽을거리
+
+이 장에서는 특히 논문에서 공개하는 Parallelism configuration과 실제 Hardware topology를 함께 살펴보는 것이 중요하다.
+
+| 자료 | 학습 목적 |
+| ---- | ---- |
+| [Hugging Face Ultra-Scale Playbook](https://huggingface.co/spaces/nanotron/ultrascale-playbook) | 대규모 분산 학습 설계 |

@@ -18,6 +18,21 @@ y = torch.matmul(x, w)
 
 이 코드 한 줄 뒤에는 Kernel Dispatch, 메모리 접근, Warp Scheduling, Tiling, Tensor Core 명령어, Register Allocation 등 수많은 시스템 기술이 숨어 있다.
 
+이 장은 Python 코드가 PTX와 SASS로 변환되는 과정, Occupancy와 Wave Quantization으로 보는 Kernel 실행 원리, Memory Coalescing·Shared Memory·Tiling·Double Buffering 같은 CUDA 최적화 기법, Tensor Core와 Hopper·Blackwell의 비동기 명령어, Triton으로 Kernel을 직접 작성하고 Auto-tuning하는 방법, Kernel Fusion과 PyTorch Compiler를 다룬다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: Roofline Model, Arithmetic Intensity, Ridge Point. Tile 크기와 Kernel 최적화의 효과를 같은 방식으로 분석한다.
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- Python 코드는 어떤 단계를 거쳐 PTX와 SASS로 변환되고, 그 둘은 어떻게 다른가?
+- Occupancy와 Wave Quantization은 Kernel의 실행 효율을 어떻게 제한하는가?
+- Memory Coalescing, Bank Conflict, Tiling, Double Buffering은 각각 어떤 병목을 줄이는가?
+- Tensor Core의 MMA 명령어는 어떤 크기의 행렬 연산을 하고, Hopper 이후에는 무엇이 달라졌는가?
+- Triton은 CUDA와 프로그래밍 모델이 어떻게 다르고, Auto-tuning은 무엇을 선택하는가?
+- Kernel Fusion은 왜 빨라지고, CUDA Graph와는 무엇이 다른가?
+
 ## 1. GPU 소프트웨어 스택
 
 ### 1.1 Python 코드가 GPU에서 실행되기까지
@@ -703,11 +718,11 @@ Wave Quantization을 줄이는 방법은 다음과 같다.
 - **Persistent Kernel**: SM 수 × 상주 Block 수만큼만 Block을 띄우고, 각 Block이 Loop를 돌면서 처리할 출력 Tile을 차례로 가져간다. Block을 새로 Launch하는 비용이 없고, 다음 Tile의 Load를 앞 Tile의 결과 저장과 겹칠 수 있다. CUDA 문서와 PTX에서는 Thread Block을 CTA(Cooperative Thread Array)라고 부르며, [@sec-expert-parallelism]에 나오는 Persistent CTA Scheduling이 이 방식이다. 다만 Persistent Kernel만으로는 불균형이 사라지지 않는다. 1,024개 Tile을 82개 SM이 나누면 40개 SM은 Tile 13개, 42개 SM은 Tile 12개를 처리한다.
 - **Stream-K**: 출력 Tile 단위로 일을 나누지 않고, 모든 Tile의 K 방향 반복을 이어 붙인 전체 작업량을 SM 수로 균등하게 나눈다. 한 출력 Tile의 K 구간이 두 SM에 걸치면 두 SM의 부분합을 나중에 더한다. [@sec-kernel-tile]의 Split-K를 일반화한 방식이다([Osama et al., 2023](https://arxiv.org/abs/2301.03598)).
 
-## 9. Matrix Multiplication과 Tiling {#sec-kernel-matrix-multiplication-tiling}
+## 5. Matrix Multiplication과 Tiling {#sec-kernel-matrix-multiplication-tiling}
 
 GPU 최적화에서 왜 Tiling이 중요한지 이제 수학적으로 이해할 수 있다.
 
-### 9.1 Naive Matrix Multiplication
+### 5.1 Naive Matrix Multiplication
 
 행렬 곱셈의 기본 구현은 다음과 같다.
 
@@ -748,7 +763,7 @@ __global__ void matmul_naive(
 
 캐시가 일부 접근을 처리할 수 있지만, 프로그래머가 명시적으로 데이터 재사용을 제어하지는 않는다.
 
-### 9.2 Tiled Matrix Multiplication {#sec-kernel-tiled-matrix-multiplication}
+### 5.2 Tiled Matrix Multiplication {#sec-kernel-tiled-matrix-multiplication}
 
 행렬 전체를 한꺼번에 처리하지 않고 작은 Tile 단위로 분할하는 방법이다.
 
@@ -863,7 +878,7 @@ matmul_tiled<<<grid, block>>>(A, B, C, N);
 
 여기서 `__syncthreads()`는 Block 내부 Thread들의 실행을 동기화한다. 다른 Thread가 Shared Memory에 필요한 데이터를 모두 적기 전에 연산을 시작하지 않도록 하는 것이다.
 
-### 9.3 Tiling은 얼마나 효과적인가? {#sec-kernel-tiling}
+### 5.3 Tiling은 얼마나 효과적인가? {#sec-kernel-tiling}
 
 T×T 크기의 A, B Tile을 읽는다고 가정하자.
 
@@ -955,9 +970,9 @@ $$ I_{\text{tile}}=\frac{2B_MB_N}{b(B_M+B_N)} $$
 
 cuBLAS, CUTLASS, Triton 등이 이런 최적화와 관련된 대표적인 라이브러리 및 도구다.
 
-## 5. Memory Coalescing
+## 6. Memory Coalescing
 
-### 5.1 메모리는 숫자 하나씩 전송하지 않는다 {#sec-kernel-memory-transactions}
+### 6.1 메모리는 숫자 하나씩 전송하지 않는다 {#sec-kernel-memory-transactions}
 
 FP32 데이터 하나는 4 Bytes이다. 하지만 GPU가 4 Bytes를 요청할 때마다 DRAM에서 정확히 4 Bytes만 전송하는 것은 아니다.
 
@@ -1027,7 +1042,7 @@ Stride를 8로 변경해 보자.
 
 이것이 GPU에서 메모리 레이아웃이 중요한 이유다.
 
-### 5.2 Row-major와 Column-major
+### 6.2 Row-major와 Column-major
 
 C/C++와 일반적인 PyTorch Contiguous Tensor는 Row-major 방식으로 저장된다.
 
@@ -1072,11 +1087,11 @@ print(z.stride())         # (4, 1)
 
 따라서 `.contiguous()`를 무조건 호출하는 것도 좋은 최적화는 아니다. 이후 Kernel이 해당 Stride를 효율적으로 처리할 수 있다면 복사 비용만 추가될 수 있기 때문이다.
 
-## 6. Shared Memory와 Bank Conflict {#sec-kernel-shared-memory-bank-conflict}
+## 7. Shared Memory와 Bank Conflict {#sec-kernel-shared-memory-bank-conflict}
 
 이번에는 Global Memory보다 훨씬 빠른 Shared Memory 내부에서 발생하는 병목을 알아보자.
 
-### 6.1 Shared Memory Bank란?
+### 7.1 Shared Memory Bank란?
 
 Shared Memory는 여러 개의 Bank로 나뉘어 있다. 현대 NVIDIA GPU에서는 일반적으로 32개의 Bank를 사용하며, 32-bit Word의 연속 주소가 서로 다른 Bank에 매핑된다.
 
@@ -1099,7 +1114,7 @@ $$ \operatorname{bank}(i)=i\bmod32 $$
 
 이를 **Bank Conflict**라고 한다.
 
-### 6.2 Bank Conflict 시뮬레이션
+### 7.2 Bank Conflict 시뮬레이션
 
 #### Shared Memory Bank Conflict Simulator
 
@@ -1135,7 +1150,7 @@ Stride 32를 선택하면 모든 Thread가 Bank 0에 접근한다.
 
 왜 이런 현상이 발생하는지 수학적으로 분석해 보자.
 
-### 6.3 Bank Conflict의 수학적 원리 {#sec-kernel-bank-conflict}
+### 7.3 Bank Conflict의 수학적 원리 {#sec-kernel-bank-conflict}
 
 Thread $t$가 다음 인덱스에 접근한다고 가정한다.
 
@@ -1161,7 +1176,7 @@ $$ \gcd(33,32)=1 $$
 
 그래서 Shared Memory 배열의 크기를 32에서 33으로 변경하는 것만으로도 Bank Conflict를 제거할 수 있는 경우가 있다.
 
-### 6.4 Matrix Transpose와 Padding {#sec-kernel-matrix-transpose-padding}
+### 7.4 Matrix Transpose와 Padding {#sec-kernel-matrix-transpose-padding}
 
 대표적인 사례가 행렬 전치 연산이다.
 
@@ -1316,7 +1331,7 @@ transpose<<<grid, block>>>(
 
 대역폭 순서는 Naive가 가장 낮고 Padding 버전이 가장 높을 것으로 예상할 수 있다. 실제 격차는 GPU와 행렬 크기에 따라 달라지므로 [@sec-kernel-ai-engineer] 실습에서 `transpose_naive.cu`와 직접 비교해 측정한다. 복사 Kernel의 대역폭을 상한으로 놓고 Transpose가 그에 얼마나 가까운지 보는 것이 일반적인 기준이다.
 
-### 6.5 XOR Swizzling
+### 7.5 XOR Swizzling
 
 Padding은 행마다 원소를 하나씩 밀어서 Bank를 어긋나게 하는 방식이다. 이 방식은 Shared Memory 용량을 더 쓰고, Tile 주소가 연속 배열이어야 하는 명령어와 맞지 않는 경우가 많다. `ldmatrix`, WGMMA, TMA는 Shared Memory Tile의 레이아웃을 정해진 규칙으로 요구하기 때문에, 현대 GEMM Kernel은 Padding 대신 XOR Swizzling을 쓴다. Swizzling은 용량을 늘리지 않고 데이터가 놓이는 위치를 XOR로 섞는다.
 
@@ -1330,11 +1345,11 @@ $\oplus$는 XOR이다. 같은 논리적 Chunk 번호라도 행마다 물리적 �
 
 TMA에는 이 패턴이 `SWIZZLE_32B`, `SWIZZLE_64B`, `SWIZZLE_128B` 모드로 내장되어 있어서, 개발자가 Tile 폭에 맞는 모드를 지정하면 하드웨어가 Swizzle된 위치에 데이터를 쓴다. Triton과 CUTLASS도 이 패턴을 Shared Memory Layout으로 생성한다.
 
-## 7. Tiling과 Register Blocking
+## 8. Tiling과 Register Blocking
 
 [@sec-gpu-roofline]에서는 Shared Memory Tiling을 배웠다. 하지만 실제 고성능 GEMM은 그보다 더 복잡한 계층 구조를 사용한다.
 
-### 7.1 Hierarchical Tiling
+### 8.1 Hierarchical Tiling
 
 실제 GEMM에서는 출력 행렬을 Block, Warp, Thread 또는 MMA Fragment 수준으로 계층적으로 분할한다.
 
@@ -1346,7 +1361,7 @@ TMA에는 이 패턴이 `SWIZZLE_32B`, `SWIZZLE_64B`, `SWIZZLE_128B` 모드로 �
 | Thread Tile | Register         |
 | MMA Tile    | Tensor Core 명령어  |
 
-### 7.2 일반적인 Block Tile의 연산 집약도 {#sec-kernel-block-tile}
+### 8.2 일반적인 Block Tile의 연산 집약도 {#sec-kernel-block-tile}
 
 행렬 곱셈에서 다음 Tile 크기를 사용한다고 하자.
 
@@ -1412,7 +1427,7 @@ $$ P\le\min\left(P_{\text{peak}},\ BW_{\text{DRAM}}I_{\text{DRAM}},\ BW_{\text{L
 
 가상 GPU의 L2 대역폭을 DRAM의 3배인 3 TB/s로 가정하면 L2 Ridge Point는 $140/3\approx46.7$ FLOP/B이다. 64×64 Tile($I_{\text{L2}}=32$)은 DRAM이 아니라 L2 대역폭에 막히고, 128×128 Tile($I_{\text{L2}}=64$)은 L2 지붕도 넘는다. Tensor Core GEMM이 128×128 이상의 Block Tile을 주로 쓰는 이유 중 하나다. Shared Memory 단계의 $I_{\text{smem}}$은 [@sec-kernel-register-blocking]의 Register Blocking이 높인다. Nsight Compute도 [@sec-gpu-roofline]에서 소개한 것처럼 DRAM, L2, L1 각각의 지붕을 그리는 Hierarchical Roofline을 보여 준다.
 
-### 7.3 Register Blocking {#sec-kernel-register-blocking}
+### 8.3 Register Blocking {#sec-kernel-register-blocking}
 
 Naive GEMM에서는 Thread 하나가 출력 원소 하나를 계산했다.
 
@@ -1462,7 +1477,7 @@ $$ I_{\text{shared}}=\frac{2}{8}=0.25 $$
 
 Shared Memory 접근 기준으로 연산 집약도가 4배 증가한 셈이다.
 
-### 7.4 Tile Size의 Trade-off {#sec-kernel-tile-size-trade-off}
+### 8.4 Tile Size의 Trade-off {#sec-kernel-tile-size-trade-off}
 
 #### GEMM Tile Configuration Calculator
 
@@ -1519,7 +1534,7 @@ Load Next Tile
 
 문제는 Load를 수행하는 동안 Compute Unit이 대기할 수 있다는 점이다.
 
-이전 Chapter의 Roofline Model에서는 이상적으로 메모리 전송과 연산이 겹칠 수 있다고 가정했다.
+[@sec-gpu-roofline]의 Roofline Model에서는 이상적으로 메모리 전송과 연산이 겹칠 수 있다고 가정했다.
 
 실제로 그 가정에 가까워지기 위한 기술이 Pipelining이다.
 
@@ -1570,11 +1585,11 @@ Tile이 N개이고 Load Time이 L, Compute Time이 C라고 하자.
 
 순차 실행 시간은
 
-$$ T_{\text{serial}}=N(L+C) $$
+$$ t_{\text{serial}}=N(L+C) $$
 
 이상적인 Pipeline 실행 시간은
 
-$$ T_{\text{pipeline}} =L+C+(N-1)\max(L,C) $$
+$$ t_{\text{pipeline}} =L+C+(N-1)\max(L,C) $$
 
 Tile 개수가 충분히 많아지면 Speedup은
 
@@ -1604,9 +1619,9 @@ Triton의 `num_stages`라는 설정은 이러한 Software Pipelining과 관련�
 
 다만 Stage 수를 증가시키면 Buffer를 더 많이 사용하므로 Shared Memory 사용량이 증가할 수 있다. 여기서 다시 Occupancy와 Trade-off가 발생한다.
 
-## 8. Tensor Core와 MMA 명령어
+## 10. Tensor Core와 MMA 명령어
 
-### 8.1 Tensor Core의 수학적 원리 {#sec-kernel-tensor-core}
+### 10.1 Tensor Core의 수학적 원리 {#sec-kernel-tensor-core}
 
 일반적인 Scalar FMA는 다음 연산을 수행한다.
 
@@ -1641,7 +1656,7 @@ $$ F=2\times16\times8\times16=4096 $$
 
 이것은 Warp 수준 명령어가 표현하는 전체 연산량이다. Tensor Core 하나가 반드시 한 Clock Cycle에 4,096 FLOPs를 처리한다는 뜻은 아니다.
 
-### 8.2 Warp-level MMA {#sec-kernel-warp-level-mma}
+### 10.2 Warp-level MMA {#sec-kernel-warp-level-mma}
 
 PTX에는 다음과 같은 명령어가 존재한다.
 
@@ -1674,7 +1689,7 @@ flowchart TB
 
 이런 분산된 Fragment를 효율적으로 배치하는 작업이 고성능 Tensor Core Kernel의 중요한 부분이다.
 
-### 8.3 CUDA에서 Tensor Core 직접 사용하기
+### 10.3 CUDA에서 Tensor Core 직접 사용하기
 
 CUDA에서는 WMMA(Warp Matrix Multiply-Accumulate) API를 이용해 Tensor Core 연산을 표현할 수 있다.
 
@@ -1751,7 +1766,7 @@ nvcc -O3 -arch=sm_86 \
 cuobjdump --dump-sass tensor_core.cubin
 ```
 
-### 8.4 FP16 입력인데 FP32 Accumulation을 하는 이유
+### 10.4 FP16 입력인데 FP32 Accumulation을 하는 이유
 
 행렬 곱셈은 많은 곱셈 결과를 누적하는 연산이다.
 
@@ -1794,9 +1809,9 @@ RTX 3090에서는 FP16, BF16, TF32 Tensor Core 연산을 활용할 수 있다. N
 
 #### GeForce의 FP32 누적 처리량
 
-GeForce 계열의 Ampere·Ada GPU는 FP16 입력에 FP32로 누적하면 Tensor Core 처리량이 FP16으로 누적할 때의 절반이다. RTX 3090의 Dense Tensor 처리량은 FP16 누적일 때 약 142 TFLOPS이고 FP32 누적일 때 약 71 TFLOPS이다(NVIDIA Ampere GA102 백서 기준). A100과 H100 같은 데이터센터 GPU에는 이 제한이 없다. 이 챕터의 GEMM은 모두 FP32 누적이므로 RTX 3090에서 실행한 cuBLAS와 Triton의 TFLOPS는 약 71 TFLOPS를 기준 Peak로 해석해야 한다. [@sec-gpu-roofline]의 Roofline 예시가 쓰는 140 TFLOPS는 FP16 누적 기준이므로 이 챕터의 측정값과 직접 비교하면 효율이 절반으로 보인다. [@sec-gpu-benchmark-experiment]의 결과도 이 기준으로 읽는다.
+GeForce 계열의 Ampere·Ada GPU는 FP16 입력에 FP32로 누적하면 Tensor Core 처리량이 FP16으로 누적할 때의 절반이다. RTX 3090의 Dense Tensor 처리량은 FP16 누적일 때 약 142 TFLOPS이고 FP32 누적일 때 약 71 TFLOPS이다(NVIDIA Ampere GA102 백서 기준). A100과 H100 같은 데이터센터 GPU에는 이 제한이 없다. 이 장의 GEMM은 모두 FP32 누적이므로 RTX 3090에서 실행한 cuBLAS와 Triton의 TFLOPS는 약 71 TFLOPS를 기준 Peak로 해석해야 한다. [@sec-gpu-roofline]의 Roofline 예시가 쓰는 140 TFLOPS는 FP16 누적 기준이므로 이 장의 측정값과 직접 비교하면 효율이 절반으로 보인다. [@sec-gpu-benchmark-experiment]의 결과도 이 기준으로 읽는다.
 
-### 8.5 GPU 세대별 Tensor Core 프로그래밍 방식
+### 10.5 GPU 세대별 Tensor Core 프로그래밍 방식
 
 | 기술         | 대표 아키텍처   | 특징                                     |
 | ---------- | --------- | -------------------------------------- |
@@ -1814,7 +1829,7 @@ GeForce 계열의 Ampere·Ada GPU는 FP16 입력에 FP32로 누적하면 Tensor 
 
 그래서 FlashAttention이나 GEMM 라이브러리가 GPU 아키텍처별로 서로 다른 Kernel을 제공하는 경우가 많다. 표의 WGMMA, TMA, `tcgen05`는 다음 절에서 자세히 다룬다.
 
-### 8.6 Hopper 이후의 비동기 Tensor Core {#sec-kernel-hopper-tensor-core}
+### 10.6 Hopper 이후의 비동기 Tensor Core {#sec-kernel-hopper-tensor-core}
 
 [@sec-kernel-warp-level-mma]의 `mma.sync`에서는 Warp의 32개 Thread가 A·B Fragment를 Register에 올려 둔 뒤 MMA를 발행하고, 결과가 Register에 돌아올 때까지 그 Warp가 함께 기다린다. Global Memory에서 Shared Memory로 옮기는 일도 [@sec-kernel-double-buffering]의 `cp.async`처럼 Thread마다 주소를 계산해 나눠 발행한다. Hopper(H100·H200, `sm_90`)와 데이터센터용 Blackwell(B200·B300)은 SM당 Tensor Core 처리량이 크게 늘어서, 이 방식으로는 Register 용량과 명령어 발행이 Tensor Core를 따라가기 어렵다. 그래서 데이터 이동과 MMA를 비동기 하드웨어 유닛에 맡기고, Warp는 발행과 동기화만 담당하는 방향으로 프로그래밍 모델이 바뀌었다. [@sec-expert-parallelism]의 Grouped GEMM 구현에 나오는 TMA, Warp Specialization 같은 용어를 이 절에서 정의한다.
 
@@ -1876,11 +1891,11 @@ Accumulator가 Register를 차지하지 않으므로 [@sec-kernel-occupancy]의 
 
 Triton에서는 같은 `tl.dot()`이 Ampere에서는 `mma.sync`로, Hopper에서는 `wgmma`로, 데이터센터 Blackwell에서는 `tcgen05.mma`로 Lowering된다. TMA는 `tl.make_tensor_descriptor`로 만든 Tensor Descriptor의 `load`·`store`로 사용하고, Warp Specialization은 `tl.range(..., warp_specialize=True)` 옵션으로 켤 수 있다. Warp Specialization 지원은 아직 실험적이고 Triton 버전마다 범위가 다르므로, 실제로 적용됐는지는 생성된 코드와 Profiler로 확인해야 한다. 이 기능들을 더 직접 제어하려면 Triton의 저수준 언어인 Gluon이나 CUTLASS를 쓴다. 명령어별 세부 규칙은 [PTX ISA 문서](https://docs.nvidia.com/cuda/parallel-thread-execution/)의 `wgmma`, `cp.async.bulk.tensor`, `tcgen05` 절에 있다.
 
-## 10. Triton의 설계 철학과 컴파일러
+## 11. Triton의 설계 철학과 컴파일러
 
 이제 CUDA에서 배운 내용을 바탕으로 Triton을 공부해 보자.
 
-### 10.1 Triton이 등장한 이유
+### 11.1 Triton이 등장한 이유
 
 고성능 CUDA Kernel을 직접 구현하려면 개발자가 많은 것을 관리해야 한다.
 
@@ -1896,7 +1911,7 @@ Triton에서는 같은 `tl.dot()`이 Ampere에서는 `mma.sync`로, Hopper에서
 
 Triton의 핵심 철학은 **Thread 중심의 프로그래밍을 Block 중심의 프로그래밍으로 추상화하는 것**이다.
 
-### 10.2 CUDA와 Triton의 프로그래밍 모델 {#sec-kernel-cuda-triton}
+### 11.2 CUDA와 Triton의 프로그래밍 모델 {#sec-kernel-cuda-triton}
 
 **CUDA — Thread-centric**
 
@@ -1935,7 +1950,7 @@ tl.store(C + offsets, a + b)
 
 예를 들어 `num_warps=4`라면 일반적인 NVIDIA Triton Kernel에서는 128개의 Thread가 해당 작업을 분담할 수 있다.
 
-### 10.3 Triton Compilation Pipeline
+### 11.3 Triton Compilation Pipeline
 
 ```{mermaid}
 flowchart TB
@@ -1970,11 +1985,11 @@ TTIR에서는 Tensor 수준의 연산을 표현하고, TTGIR에서는 해당 Ten
 
 Triton을 깊이 공부할 때는 단순히 Python DSL을 작성하는 수준을 넘어 **TTGIR Layout과 실제 SASS를 연결해서 이해하는 것**이 중요하다.
 
-## 11. Triton Kernel 직접 구현
+## 12. Triton Kernel 직접 구현
 
 실습은 Linux와 NVIDIA CUDA GPU 환경을 기준으로 한다.
 
-### 11.1 환경 구성
+### 12.1 환경 구성
 
 ```bash
 uv venv
@@ -1994,7 +2009,7 @@ print(torch.cuda.get_device_name())
 print(triton.__version__)
 ```
 
-### 11.2 Vector Addition
+### 12.2 Vector Addition
 
 아래는 실행 가능한 기본 Triton 예제다.
 
@@ -2092,7 +2107,7 @@ GPU 메모리의 주소를 계산하여 데이터를 읽거나 쓴다.
 
 `BLOCK_SIZE`를 컴파일 시점에 알고 있으면 컴파일러가 Loop Unrolling, Layout 선택 등의 최적화를 수행할 수 있다.
 
-### 11.3 Masking {#sec-kernel-masking}
+### 12.3 Masking {#sec-kernel-masking}
 
 입력 원소 개수가 10이고 Block Size가 4라면 3개의 Program이 필요하다.
 
@@ -2133,7 +2148,7 @@ viewof mask_n = Inputs.range([1, 24], {value: 10, step: 1, label: "Tensor 원소
 
 CUDA의 `if (i < N)`과 비슷한 목적이지만 Triton에서는 Block 단위 Mask로 표현한다.
 
-### 11.4 컴파일된 PTX 직접 확인하기
+### 12.4 컴파일된 PTX 직접 확인하기
 
 Triton Kernel을 실행하면 일반적으로 컴파일된 Kernel 객체를 얻을 수 있다.
 
@@ -2173,9 +2188,9 @@ nvdisasm add_kernel.cubin
 
 Triton 버전에 따라 컴파일 결과를 노출하는 API와 Key가 달라질 수 있으므로 `asm.keys()`를 먼저 확인하는 것이 좋다.
 
-## 12. Triton Matrix Multiplication {#sec-kernel-triton-matrix-multiplication}
+## 13. Triton Matrix Multiplication {#sec-kernel-triton-matrix-multiplication}
 
-### 12.1 전체 구현 {#sec-kernel-triton-matmul-implementation}
+### 13.1 전체 구현 {#sec-kernel-triton-matmul-implementation}
 
 다음 코드는 FP16 행렬 곱셈을 수행하면서 FP32 Accumulation을 사용하는 기본 Triton GEMM이다.
 
@@ -2282,7 +2297,7 @@ Triton에서는 이러한 구현 세부 사항의 상당 부분을 컴파일러�
 
 하지만 최적의 Tile Size와 Warp 수까지 항상 자동으로 결정해 주는 것은 아니다.
 
-### 12.2 `tl.dot()`은 내부적으로 무엇을 할까?
+### 13.2 `tl.dot()`은 내부적으로 무엇을 할까?
 
 ```python
 acc = tl.dot(a, b, acc)
@@ -2316,7 +2331,7 @@ HMMA 계열 SASS
 
 위 경로는 Ampere 기준이다. Hopper에서는 마지막 단계가 `wgmma`, 데이터센터 Blackwell에서는 `tcgen05.mma`가 된다([@sec-kernel-hopper-tensor-core]).
 
-### 12.3 L2 Cache를 고려한 Program Scheduling {#sec-kernel-l2-cache-program-scheduling}
+### 13.3 L2 Cache를 고려한 Program Scheduling {#sec-kernel-l2-cache-program-scheduling}
 
 위 코드에서는 출력 Tile을 2차원 Grid로 배치했다.
 
@@ -2378,7 +2393,7 @@ Program ID를 적절하게 매핑하면 인접한 Block들이 동일한 입력 T
 
 GEMM Kernel의 성능은 다음과 같은 여러 변수의 함수다.
 
-$$ T=f(M,N,K,B_M,B_N,B_K,W,S,H) $$
+$$ t=f(M,N,K,B_M,B_N,B_K,W,S,H) $$
 
 여기서 W는 Warp 수, S는 Pipeline Stage 수, H는 하드웨어 특성이다.
 
@@ -2428,7 +2443,7 @@ Split-K는 M이 작고 K가 큰 Shape에서만 이득이다. M이 크면 출력 
 
 가능한 설정들의 집합을 $\mathcal C$라고 하면
 
-$$ c^*=\underset{c\in\mathcal C}{\arg\min} \ T(c) $$
+$$ c^*=\underset{c\in\mathcal C}{\arg\min} \ t(c) $$
 
 실제로 여러 설정을 컴파일하고 실행 시간을 측정해서 가장 빠른 것을 선택하는 방식이다.
 
@@ -2551,7 +2566,7 @@ Padding 비용과 컴파일 재사용 효과를 비교하여 적절한 Bucket을
 
 또한 Auto-tuning은 성능 최적화 도구이지 정확성 검증 도구는 아니다. 모든 Configuration이 올바른 결과를 생성하는지 별도로 검증해야 한다.
 
-### 11.3 Kernel Fusion도 같은 원리다
+## 15. Kernel Fusion도 같은 원리다
 
 다음과 같은 연산을 생각해 보자.
 
@@ -2588,11 +2603,11 @@ FP32 원소 하나를 기준으로 scale과 bias의 읽기 비용을 무시하�
 
 물론 실제 DRAM 접근량은 Cache Hit 여부에 따라 달라진다.
 
-## 13. Kernel Fusion
+## 16. Kernel Fusion
 
 Kernel Fusion은 AI 모델 최적화에서 매우 실용적인 기술이다.
 
-### 13.1 수학적 원리
+### 16.1 수학적 원리
 
 다음 연산을 생각해 보자.
 
@@ -2610,21 +2625,21 @@ Scale과 Bias가 Scalar이며 별도 데이터 이동을 무시한다는 가정�
 
 Arithmetic Intensity는 이상적으로 3배 증가한다.
 
-### 13.2 Kernel Launch Overhead까지 고려하기
+### 16.2 Kernel Launch Overhead까지 고려하기
 
 Kernel 하나를 실행하는 데 고정 오버헤드가 존재한다고 하자.
 
 이를 $\tau$라고 하면 단순 모델에서
 
-$$ T_{\text{unfused}} \approx3\tau+\frac{24N}{BW} $$
+$$ t_{\text{unfused}} \approx3\tau+\frac{24N}{BW} $$
 
-$$ T_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
+$$ t_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
 
 Fusion은 데이터 이동량뿐 아니라 Kernel Launch 횟수도 줄일 수 있다.
 
 작은 Tensor에서는 Launch Overhead의 감소가 특히 중요할 수 있다.
 
-### 13.3 실제 Triton Fusion 구현
+### 16.3 실제 Triton Fusion 구현
 
 ```python
 import torch
@@ -2673,11 +2688,11 @@ def fused(x, scale, bias):
 
 이 예제에서는 Scale과 Bias를 컴파일 시점 상수로 처리했다. 값이 자주 변경되는 서비스에서는 매번 특수화된 Kernel이 생성되지 않도록 Runtime Scalar로 전달하는 방법도 고려해야 한다.
 
-### 13.4 RMSNorm 구현 원리
+### 16.4 RMSNorm 구현 원리
 
 LLM에서 많이 사용하는 RMSNorm을 생각해 보자.
 
-$$ y_i= \frac{x_i} {\sqrt{\frac1D\sum_{j=1}^{D}x_j^2+\epsilon}} w_i $$
+$$ y_i= \frac{x_i} {\sqrt{\frac1H\sum_{j=1}^{H}x_j^2+\epsilon}} w_i $$
 
 일반적인 연산으로 분리하면 다음 과정이 필요하다.
 
@@ -2758,7 +2773,7 @@ rmsnorm_kernel[(rows,)](
 
 매우 큰 Hidden Dimension에서는 Register Pressure나 Reduction 비용 때문에 다른 분할 방식이 필요할 수 있다.
 
-### 13.5 Fusion이 오히려 느려지는 경우
+### 16.5 Fusion이 오히려 느려지는 경우
 
 Fusion에도 Trade-off가 존재한다.
 
@@ -2772,9 +2787,9 @@ $$ \text{Fusion 증가} \rightarrow \text{Register Pressure 증가} \rightarrow 
 
 따라서 Fusion 역시 측정과 Profiling을 통해 효과를 검증해야 한다.
 
-## 15. PyTorch Compiler와 실제 AI 서빙 엔진
+## 17. PyTorch Compiler와 실제 AI 서빙 엔진
 
-### 15.1 `torch.compile()`은 무엇을 할까?
+### 17.1 `torch.compile()`은 무엇을 할까?
 
 PyTorch에서는 다음과 같이 모델을 컴파일할 수 있다.
 
@@ -2800,7 +2815,7 @@ TorchInductor는 여러 연산을 Fusion하거나 Triton Kernel을 생성할 수
 
 모든 연산을 Triton으로 바꾸는 것은 아니다.
 
-### 15.2 직접 비교하기
+### 17.2 직접 비교하기
 
 ```python
 import torch
@@ -2846,7 +2861,7 @@ TORCH_LOGS="output_code" python compile_test.py
 
 이를 통해 PyTorch 연산이 실제로 어떤 Triton Kernel로 변환되는지 확인할 수 있다.
 
-### 15.3 vLLM, SGLang, TensorRT-LLM과의 관계
+### 17.3 vLLM, SGLang, TensorRT-LLM과의 관계
 
 실제 LLM 서빙 엔진은 다양한 수준의 최적화를 함께 수행한다.
 
@@ -2862,9 +2877,9 @@ TORCH_LOGS="output_code" python compile_test.py
 
 Triton Kernel을 잘 작성하는 능력만으로 완전한 서빙 엔진을 만들 수 있는 것은 아니다.
 
-하지만 서빙 엔진이 어떤 Kernel을 선택하고 왜 특정 Workload에서 느려지는지 이해하려면 이번 챕터의 내용이 필수적인 기반이 된다.
+하지만 서빙 엔진이 어떤 Kernel을 선택하고 왜 특정 Workload에서 느려지는지 이해하려면 이 장의 내용이 필수적인 기반이 된다.
 
-### 15.4 CUDA Graph는 Kernel Fusion과 어떻게 다를까? {#sec-kernel-cuda-graph-kernel-fusion}
+### 17.4 CUDA Graph는 Kernel Fusion과 어떻게 다를까? {#sec-kernel-cuda-graph-kernel-fusion}
 
 둘 다 Kernel Launch Overhead를 줄이는 데 도움이 되지만 원리가 다르다.
 
@@ -2909,20 +2924,19 @@ LLM Decode나 반복적인 Diffusion Denoising처럼 비슷한 실행 패턴을 
 
 ## 핵심 정리
 
+이 장의 핵심 수식은 다음과 같다.
 
-이번 챕터의 핵심 수식은 다음과 같다.
+**① SM Occupancy와 Wave Quantization**
 
-**① SM Occupancy**
+$$ O=\frac{\text{Resident Warps}} {\text{Maximum Warps}},\ U_{\text{wave}}=\frac{N_{\text{block}}}{\lceil N_{\text{block}}/(N_{\text{SM}}B_{\text{resident}})\rceil\times N_{\text{SM}}B_{\text{resident}}} $$
 
-$$ O=\frac{\text{Resident Warps}} {\text{Maximum Warps}} $$
-
-Register, Shared Memory, Thread 수가 동시에 상주할 수 있는 Warp를 제한한다.
+Register, Shared Memory, Thread 수가 동시에 상주할 수 있는 Warp를 제한하고, Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부가 논다.
 
 **② Shared Memory Bank Conflict**
 
 $$ D=\gcd(s,32) $$
 
-32 Bank에서 서로 다른 FP32 Word에 규칙적인 Stride로 접근하는 경우.
+32 Bank에서 서로 다른 FP32 Word에 규칙적인 Stride $s$로 접근하는 경우의 Conflict Degree다.
 
 **③ GEMM Tile Arithmetic Intensity**
 
@@ -2938,25 +2952,25 @@ Tensor Core의 논리적인 행렬 연산량.
 
 **⑤ Pipeline Execution Time**
 
-$$ T=L+C+(N-1)\max(L,C) $$
+$$ t=L+C+(N-1)\max(L,C) $$
 
-메모리 이동과 연산을 이상적으로 겹쳤을 때의 실행 시간.
+메모리 이동과 연산을 이상적으로 겹쳤을 때의 실행 시간. $N$은 Tile 수, $L$은 Load Time, $C$는 Compute Time이다.
 
 **⑥ Auto-tuning**
 
-$$ c^*=\arg\min_{c\in\mathcal C}T(c) $$
+$$ c^*=\arg\min_{c\in\mathcal C}t(c) $$
 
 실제 측정을 기반으로 적절한 Kernel Configuration을 선택한다.
 
-**⑦ Wave Quantization**
+**⑦ Kernel Fusion**
 
-$$ U_{\text{wave}}=\frac{N_{\text{block}}}{\lceil N_{\text{block}}/(N_{\text{SM}}B_{\text{resident}})\rceil\times N_{\text{SM}}B_{\text{resident}}} $$
+$$ t_{\text{unfused}} \approx3\tau+\frac{24N}{BW},\ t_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
 
-Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부가 논다.
+Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인다. $N$은 원소 수, $\tau$는 Kernel Launch 오버헤드다.
 
 ## 이해도 확인
 
-**Q1. PTX와 SASS의 관계로 올바른 것은?**
+**1. PTX와 SASS의 관계로 올바른 것은?**
 
 - PTX가 GPU의 최종 Native Machine Code다.
 - SASS는 GPU가 직접 실행하는 Native Instruction이다.
@@ -2970,7 +2984,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q2. 32개 Thread가 FP32 데이터를 Stride 8로 읽으면, 정렬된 Sector 기준 접근 효율은?**
+**2. 32개 Thread가 FP32 데이터를 Stride 8로 읽으면, 정렬된 Sector 기준 접근 효율은?**
 
 - 100%
 - 50%
@@ -2984,7 +2998,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q3. 32 Bank Shared Memory에서 FP32 Stride 16의 Conflict Degree는?**
+**3. 32 Bank Shared Memory에서 FP32 Stride 16의 Conflict Degree는?**
 
 - 1-way
 - 2-way
@@ -2998,7 +3012,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q4. Shared Memory 배열에 Padding을 추가하는 주요 목적은?**
+**4. Shared Memory 배열에 Padding을 추가하는 주요 목적은?**
 
 - GPU의 VRAM 용량 증가
 - Bank Mapping 변경
@@ -3012,7 +3026,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q5. Tile Size를 무한히 증가시키면 안 되는 이유는?**
+**5. Tile Size를 무한히 증가시키면 안 되는 이유는?**
 
 - Arithmetic Intensity가 반드시 감소해서
 - GPU가 행렬 곱셈을 지원하지 않아서
@@ -3026,7 +3040,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q6. MMA Shape가 m16n8k16이라면 논리적인 FLOPs는?**
+**6. MMA Shape가 m16n8k16이라면 논리적인 FLOPs는?**
 
 - 128
 - 2048
@@ -3036,11 +3050,11 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 4096
 
-해설([@sec-kernel-tensor-core]): $F=2\times16\times8\times16=4096$이다. MAC 수는 2,048개이고 MAC 하나를 곱셈과 덧셈 2 FLOPs로 세.
+해설([@sec-kernel-tensor-core]): $F=2\times16\times8\times16=4096$이다. MAC 수는 2,048개이고 MAC 하나를 곱셈과 덧셈 2 FLOPs로 센다.
 
 :::
 
-**Q7. Tile 10개, Load 4ms, Compute 6ms일 때 이상적인 Pipeline 실행 시간은?**
+**7. Tile 10개, Load 4ms, Compute 6ms일 때 이상적인 Pipeline 실행 시간은?**
 
 - 60ms
 - 64ms
@@ -3050,11 +3064,11 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 64ms
 
-해설([@sec-kernel-double-buffering-analysis]): $T_{\text{pipeline}}=L+C+(N-1)\max(L,C)=4+6+9\times6=64$ms이다. 순차 실행은 $10\times(4+6)=100$ms이다.
+해설([@sec-kernel-double-buffering-analysis]): $t_{\text{pipeline}}=L+C+(N-1)\max(L,C)=4+6+9\times6=64$ms이다. 순차 실행은 $10\times(4+6)=100$ms이다.
 
 :::
 
-**Q8. Triton에서 BLOCK_SIZE=1024, num_warps=4라면 일반적인 NVIDIA 실행 모델에서 Thread 수는?**
+**8. Triton에서 BLOCK_SIZE=1024, num_warps=4라면 일반적인 NVIDIA 실행 모델에서 Thread 수는?**
 
 - 1024
 - 32
@@ -3068,7 +3082,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q9. Kernel Fusion과 CUDA Graph의 차이는?**
+**9. Kernel Fusion과 CUDA Graph의 차이는?**
 
 - 완전히 동일하다.
 - CUDA Graph가 항상 중간 Tensor 저장을 제거한다.
@@ -3082,7 +3096,7 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-**Q10. Auto-tuning의 핵심 목적은?**
+**10. Auto-tuning의 핵심 목적은?**
 
 - 모델 파라미터를 학습한다.
 - 실제 실행 성능을 측정해 적절한 Kernel 설정을 선택한다.
@@ -3096,9 +3110,14 @@ Block 수가 Wave 용량의 배수가 아니면 마지막 Wave에서 SM 일부�
 
 :::
 
-## 18. AI Engineer 포트폴리오 실습 {#sec-kernel-ai-engineer}
+## 실습 프로젝트 {#sec-kernel-ai-engineer}
 
-이번 챕터의 실습은 [@sec-gpu-roofline]의 `gpu-roofline-lab` 프로젝트에 CUDA와 Triton Kernel을 추가하는 방식으로 진행한다.
+### 과제 1. GPU Roofline Lab에 CUDA·Triton Kernel 추가
+
+- 목표: [@sec-gpu-roofline]의 `gpu-roofline-lab` 프로젝트에 CUDA와 Triton Kernel을 추가하고, 같은 GEMM을 최적화 단계별로 구현해 속도가 달라지는 이유를 하드웨어 지표와 수학적 근거로 설명한다.
+- 준비물: NVIDIA GPU, CUDA Toolkit, PyTorch, Triton, Nsight Compute
+- 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
+- 확인할 결과: 단계별 Latency와 TFLOPS, Register 사용량과 Occupancy, 최적화 전후의 Numerical Error, Roofline 기반 성능 보고서
 
 ```text
 gpu-roofline-lab/
@@ -3127,7 +3146,7 @@ gpu-roofline-lab/
 └── README.md
 ```
 
-### Chapter 2 실습 체크리스트
+#### 구현 체크리스트
 
 **Level 1 — Compiler 이해**
 
@@ -3165,6 +3184,8 @@ gpu-roofline-lab/
 - [ ] Nsight Compute Profiling
 - [ ] Roofline 기반 성능 보고서 작성
 
+#### 단계별 기록 항목
+
 특히 추천하는 실습은 **동일한 GEMM을 Naive CUDA → Shared Memory CUDA → Tensor Core CUDA → Triton → Auto-tuned Triton 순서로 구현하는 것**이다.
 
 각 단계마다 다음 데이터를 기록한다.
@@ -3183,38 +3204,37 @@ gpu-roofline-lab/
 
 단순히 빠른 Kernel을 구현했다는 결과보다, 왜 빨라졌는지 하드웨어 지표와 수학적 근거로 설명하는 것이 AI Systems Engineer 포트폴리오로서 더 가치 있다.
 
-이번 챕터의 코드는 NVIDIA GPU에서 직접 실행하여 검증한 결과물이 아니라 학습용 구현이다. 실제 실행 시 CUDA Toolkit, PyTorch, Triton 버전에 따라 수정이 필요할 수 있고, 시뮬레이터의 수치는 하드웨어 동작을 이해하기 위해 단순화했다.
+이 장의 코드는 NVIDIA GPU에서 직접 실행하여 검증한 결과물이 아니라 학습용 구현이다. 실제 실행 시 CUDA Toolkit, PyTorch, Triton 버전에 따라 수정이 필요할 수 있고, 시뮬레이터의 수치는 하드웨어 동작을 이해하기 위해 단순화했다.
 
 ## 참고 자료
 
-이 중 CUDA Matmul 단계별 최적화 글과 Triton 공식 Tutorial은 직접 따라 구현해 보면 이번 챕터의 이론이 실제 코드에서 어떻게 연결되는지 확인할 수 있다.
+이 중 CUDA Matmul 단계별 최적화 글과 Triton 공식 Tutorial은 직접 따라 구현해 보면 이 장의 이론이 실제 코드에서 어떻게 연결되는지 확인할 수 있다.
 
-### 공식 문서 및 실습 자료
+### 핵심 논문
 
-| 자료                                                                                                                        | 학습 목적                       |
-| ------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| [CUDA Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/)                     | GPU 실행 모델과 메모리 구조           |
-| [CUDA Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/)             | CUDA 성능 최적화                 |
-| [Triton Tutorials](https://triton-lang.org/main/getting-started/tutorials/index.html)              | GPU Kernel 직접 구현            |
-| [CUTLASS](https://github.com/NVIDIA/cutlass)                                                       | 고성능 행렬 곱셈 구현                |
-| [GPU MODE](https://github.com/gpu-mode)                                                            | GPU 프로그래밍 및 ML Systems 학습   |
+**[Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations](https://doi.org/10.1145/3315508.3329973)**
 
-### 논문
-
-**[Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations](https://doi.org/10.1145/3315508.3329973) (2019)**
+2019
 
 Triton의 설계 철학과 Tile 기반 컴파일러의 원리를 이해하기 위한 원본 논문.
 
-### 공식 문서 및 실습 자료
+### 공식 문서와 코드
 
 | 자료                                                                                                           | 학습 내용              |
 | ------------------------------------------------------------------------------------------------------------ | ------------------ |
-| [CUDA Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/)        | CUDA 실행 모델 전체      |
+| [CUDA Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/)        | GPU 실행 모델과 메모리 구조  |
+| [CUDA Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/) | CUDA 성능 최적화        |
 | [PTX ISA Documentation](https://docs.nvidia.com/cuda/parallel-thread-execution/)      | PTX 명령어 상세         |
 | [CUDA Binary Utilities](https://docs.nvidia.com/cuda/cuda-binary-utilities/)          | SASS 및 Disassembly |
 | [Triton Tutorials](https://triton-lang.org/main/getting-started/tutorials/index.html) | Triton 실전 구현       |
 | [Triton GitHub](https://github.com/triton-lang/triton)                                | 컴파일러 내부 소스 코드      |
 | [CUTLASS](https://github.com/NVIDIA/cutlass)                                          | 고성능 GEMM 구현        |
+
+### 더 읽을거리
+
+| 자료                                                                                    | 학습 내용              |
+| ------------------------------------------------------------------------------------- | ------------------ |
+| [GPU MODE](https://github.com/gpu-mode)                                               | GPU 프로그래밍 및 ML Systems 학습 |
 | [GPU MODE Lectures](https://github.com/gpu-mode/lectures)                             | GPU Programming 강의 |
 | [How to Optimize a CUDA Matmul Kernel](https://siboehm.com/articles/22/CUDA-MMM)      | CUDA GEMM 단계별 최적화  |
 | [LeetGPU](https://leetgpu.com/)                                                       | GPU Kernel 코딩 문제   |
