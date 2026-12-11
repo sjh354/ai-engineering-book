@@ -6,7 +6,7 @@ execute:
 # Chapter 2. Transformer 구조 {#sec-transformer}
 
 
-Chapter 1에서는 GPU가 물리적으로 어떻게 연산을 수행하는지, Chapter 2에서는 CUDA와 Triton을 통해 그 하드웨어를 어떻게 효율적으로 활용하는지 공부했다.
+[@sec-gpu-roofline]에서는 GPU가 물리적으로 어떻게 연산을 수행하는지, [@sec-cuda-triton]에서는 CUDA와 Triton을 통해 그 하드웨어를 어떻게 효율적으로 활용하는지 공부했다.
 
 이번 Chapter에서는 **실제로 LLM이 GPU에 어떤 연산을 요청하고, 왜 그러한 연산 구조를 가지며, 어디에서 성능 병목이 발생하는지** 공부한다.
 
@@ -24,7 +24,7 @@ Chapter 1에서는 GPU가 물리적으로 어떻게 연산을 수행하는지, C
 
 ## 1. LLM의 전체 아키텍처
 
-### 1.1 Decoder-only Transformer
+### 1.1 Decoder-only Transformer {#sec-tf-decoder-only-transformer}
 
 GPT, Llama, Qwen, DeepSeek 등의 생성형 LLM은 기본적으로 Decoder-only Transformer 계열의 구조를 사용한다.
 
@@ -152,7 +152,7 @@ PyTorch의 `nn.Linear`는 $XW^T$를 계산한다.
 - **Top-k**: 확률이 큰 $k$개 외의 Token 확률을 0으로 하고 다시 정규화한다.
 - **Top-p**: 확률이 큰 순서대로 누적합이 $p$를 넘을 때까지의 Token만 남기고 다시 정규화한다. 분포의 모양에 따라 남는 Token 수가 달라진다.
 
-Greedy 외의 방법은 정규화한 분포에서 `torch.multinomial`로 Token을 하나 뽑는다. 15.1절의 `generate`가 이 방식이다. Top-k와 Top-p는 Vocabulary 전체($V=128{,}256$ 등)에 대한 정렬이나 누적합이 필요하므로, Decode 한 Step에서 무시할 수 없는 시간이 들 수 있다. Chapter 4의 Speculative Sampling은 이 분포들을 비교해 Draft Token을 검증한다.
+Greedy 외의 방법은 정규화한 분포에서 `torch.multinomial`로 Token을 하나 뽑는다. [@sec-tf-llm-implementation]의 `generate`가 이 방식이다. Top-k와 Top-p는 Vocabulary 전체($V=128{,}256$ 등)에 대한 정렬이나 누적합이 필요하므로, Decode 한 Step에서 무시할 수 없는 시간이 들 수 있다. [@sec-serving-engine]의 Speculative Sampling은 이 분포들을 비교해 Draft Token을 검증한다.
 
 ```{ojs}
 viewof sp_temp = Inputs.range([0.1, 2], {value: 1, step: 0.05, label: "Temperature"})
@@ -195,7 +195,7 @@ viewof sp_topp = Inputs.range([0.1, 1], {value: 1, step: 0.05, label: "Top-p"})
 }
 ```
 
-Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter 수($2VD$)를 정하므로 13.1절의 Parameter 계산에 그대로 들어간다.
+Vocabulary 크기 $V$는 Embedding과 LM Head의 Parameter 수($2VD$)를 정하므로 [@sec-infer-parameter]의 Parameter 계산에 그대로 들어간다.
 
 ### 2.2 Token Embedding
 
@@ -266,7 +266,7 @@ $$ q_i k_j^T =x_iW_QW_K^Tx_j^T $$
 
 단순한 입력 Vector의 내적보다 훨씬 유연한 관련도 함수를 표현할 수 있는 것이다.
 
-### 3.3 Attention의 전체 수식
+### 3.3 Attention의 전체 수식 {#sec-tf-attention}
 
 $$ \boxed{ \operatorname{Attention}(Q,K,V) =\operatorname{softmax} \left(\frac{QK^T}{\sqrt{d_h}}\right)V } $$
 
@@ -343,7 +343,7 @@ $$ o=\sum_{j=1}^{4}a_jv_j $$
 
 Attention은 하나의 Token을 선택하는 연산이 아니라 여러 Token의 Value를 가중합하는 연산이라는 점이 중요하다.
 
-### 3.5 왜 $\sqrt{d_h}$로 나누는가?
+### 3.5 왜 $\sqrt{d_h}$로 나누는가? {#sec-tf-attention-scaling}
 
 Q와 K의 각 성분이 서로 독립적이고 평균 0, 분산 1이라고 단순화해서 가정하자.
 
@@ -429,7 +429,7 @@ Softmax, Scaling, Mask 등의 부수 연산은 위 FLOPs에서 제외했다.
 
 ## 4. Softmax와 Causal Mask
 
-### 4.1 Softmax의 수학적 원리
+### 4.1 Softmax의 수학적 원리 {#sec-tf-softmax}
 
 $$ p_i=\frac{e^{z_i}}{\sum_j e^{z_j}} $$
 
@@ -592,7 +592,7 @@ $$ H_q=32,\quad H_{kv}=1 $$
 
 Query마다 서로 다른 관련도를 계산할 수 있지만, 참고하는 Key와 Value의 표현은 공유하게 된다.
 
-### 5.4 Grouped-Query Attention (GQA)
+### 5.4 Grouped-Query Attention (GQA) {#sec-tf-grouped-query-attention-gqa}
 
 GQA는 MHA와 MQA의 중간 형태다.
 
@@ -652,7 +652,7 @@ viewof hs_mode = Inputs.radio(["MHA", "GQA", "MQA"], {value: "GQA"})
 | Output Shape | B,S,4096   | 동일        | 동일        |
 | KV Cache 비율  | 100%       | 25%       | 3.125%    |
 
-### 5.6 Parameter 수 비교
+### 5.6 Parameter 수 비교 {#sec-tf-parameter}
 
 Bias를 제외하고 $D=H_qd_h$라고 하면(그렇지 않은 모델의 일반형은 $P_{\text{attn}}=2DH_qd_h+2DH_{kv}d_h$이다)
 
@@ -821,7 +821,7 @@ flowchart LR
 
 MLA의 Joint KV Compression 개념도. 위치 정보를 위한 별도 RoPE Key는 다음 절에서 추가한다.
 
-### 7.3 그런데 복원하는 연산이 추가되지 않을까?
+### 7.3 그런데 복원하는 연산이 추가되지 않을까? {#sec-tf-mla-reconstruction-cost}
 
 만약 Decode할 때마다 과거 모든 Token의 Latent를 읽어서 전체 K, V를 복원한다면 메모리는 절약되지만 추가 GEMM 비용이 커질 수 있다.
 
@@ -873,7 +873,7 @@ flowchart LR
   B -.- N2["전체 K/V를 명시적으로 복원하지 않음"]
 ```
 
-### 7.4 RoPE가 문제를 만드는 이유
+### 7.4 RoPE가 문제를 만드는 이유 {#sec-tf-rope}
 
 일반적인 RoPE를 MLA의 Key에 그대로 적용하면
 
@@ -922,7 +922,7 @@ $$ \boxed{ \text{Cache}_t=[c_t^{KV};k_t^R] } $$
 
 가 된다.
 
-### 7.5 MLA의 KV Cache 크기
+### 7.5 MLA의 KV Cache 크기 {#sec-tf-mla-kv-cache}
 
 대표적인 DeepSeek-V3 계열의 MLA 차원을 예시로 사용하면
 
@@ -976,9 +976,9 @@ MLA의 장점은 단순히 KV Head를 공유하는 것이 아니라 여러 Head�
 
 대신 Latent Attention의 연산 차원이 커지므로 FLOPs와 Memory Bandwidth 사이에 새로운 Trade-off가 생긴다. 그 크기를 다음 절에서 계산한다.
 
-### 7.6 Absorption 이후 MLA Decode의 연산 형태
+### 7.6 Absorption 이후 MLA Decode의 연산 형태 {#sec-tf-absorption-mla-decode}
 
-7.3절의 Absorption을 Head 128개 모두에 적용해 보자. Head $i$의 Key 복원 행렬을 $W_i^{UK}\in\mathbb R^{128\times512}$라고 하면, Head $i$의 Content Query를 Latent 공간으로 옮긴 결과는
+[@sec-tf-mla-reconstruction-cost]의 Absorption을 Head 128개 모두에 적용해 보자. Head $i$의 Key 복원 행렬을 $W_i^{UK}\in\mathbb R^{128\times512}$라고 하면, Head $i$의 Content Query를 Latent 공간으로 옮긴 결과는
 
 $$ \tilde q_i^C=(W_i^{UK})^Tq_i^C\in\mathbb R^{512} $$
 
@@ -986,7 +986,7 @@ $$ \tilde q_i^C=(W_i^{UK})^Tq_i^C\in\mathbb R^{512} $$
 
 $$ s_{ij}=(\tilde q_i^C)^Tc_j^{KV}+(q_i^R)^Tk_j^R =[\tilde q_i^C;q_i^R]^T\,[c_j^{KV};k_j^R] $$
 
-가 된다. Query는 Head마다 $512+64=576$차원이고, Key는 모든 Head가 같은 Cache 한 줄 $[c_j^{KV};k_j^R]$이다. Value도 7.3절처럼 Latent 공간에서 $\sum_j a_{ij}c_j^{KV}$(512차원)를 먼저 구하고, Head별 $W_i^{UV}$로 128차원 출력을 복원한다.
+가 된다. Query는 Head마다 $512+64=576$차원이고, Key는 모든 Head가 같은 Cache 한 줄 $[c_j^{KV};k_j^R]$이다. Value도 [@sec-tf-mla-reconstruction-cost]처럼 Latent 공간에서 $\sum_j a_{ij}c_j^{KV}$(512차원)를 먼저 구하고, Head별 $W_i^{UV}$로 128차원 출력을 복원한다.
 
 따라서 Absorption을 적용한 MLA Decode는 **K가 576차원, V가 512차원인 KV Head 하나를 Query Head 128개가 공유하는 MQA**와 같은 형태다. [DeepSeek-V3.2 보고서](https://arxiv.org/abs/2512.02556)는 이 형태를 MLA의 MQA Mode라고 부른다.
 
@@ -1011,7 +1011,7 @@ Absorption은 Attention FLOPs를 3.4배 늘리는 대신, 과거 Token마다 K/V
 
 $$ AI_{\text{MLA decode}}\approx\frac{278{,}528}{576\times2}\approx242\text{ FLOP/Byte} $$
 
-14.6절에서 계산할 GQA(KV Head 8개)의 4 FLOP/Byte보다 약 60배 크다. RTX 3090 BF16의 Ridge Point 75.9 FLOP/Byte를 넘고, H100 SXM의 BF16 Dense(989 TFLOPS, 3.35 TB/s) Ridge Point 약 295 FLOP/Byte에 가깝다. 따라서 MLA의 Decode Attention은 Memory-bound 영역에서 Compute-bound 쪽으로 이동하며, Tensor Core를 효율적으로 쓰는 FlashMLA 같은 전용 Kernel이 필요하다.
+[@sec-infer-decode-attention-arithmetic-intensity]에서 계산할 GQA(KV Head 8개)의 4 FLOP/Byte보다 약 60배 크다. RTX 3090 BF16의 Ridge Point 75.9 FLOP/Byte를 넘고, H100 SXM의 BF16 Dense(989 TFLOPS, 3.35 TB/s) Ridge Point 약 295 FLOP/Byte에 가깝다. 따라서 MLA의 Decode Attention은 Memory-bound 영역에서 Compute-bound 쪽으로 이동하며, Tensor Core를 효율적으로 쓰는 FlashMLA 같은 전용 Kernel이 필요하다.
 
 Prefill에서는 판단이 달라진다. Prefill은 Query가 $S$개라 이미 Compute-bound이므로 FLOPs가 적은 쪽이 유리하다. K/V를 복원하는 비용은 Token마다 한 번이라 $S$에 비례하지만, Attention Score와 가중합은 Query-Key 쌍마다 발생해 $S^2$에 비례한다. 그래서 Context가 길면 Query-Key 쌍당 FLOPs가 3.4배 적은 MHA 형태가 유리하다. DeepSeek-V3.2 보고서와 [TensorRT-LLM의 DeepSeek-V3.2 최적화 문서](https://nvidia.github.io/TensorRT-LLM/blogs/tech_blog/blog15_Optimizing_DeepSeek_V32_on_NVIDIA_Blackwell_GPUs.html)에 따르면 DeepSeek-V3 계열의 MLA 구현은 Prefill에서 MHA Mode, Decode에서 MQA Mode를 쓴다.
 
@@ -1135,7 +1135,7 @@ Query Position과 Key Position을 같은 값만큼 증가시켜 보자.
 
 이것이 RoPE의 핵심 성질이다.
 
-### 6.4 상대 위치가 나타나는 수학적 이유
+### 6.4 상대 위치가 나타나는 수학적 이유 {#sec-tf-rope-relative-position}
 
 Rotation Matrix는 다음 성질을 만족한다.
 
@@ -1363,7 +1363,7 @@ viewof act_sel = Inputs.radio(["전체", "ReLU", "SiLU", "GELU"], {value: "전�
 }
 ```
 
-### 8.5 SwiGLU의 Parameter와 FLOPs
+### 8.5 SwiGLU의 Parameter와 FLOPs {#sec-tf-swiglu-parameter-flops}
 
 SwiGLU에는 3개의 Weight Matrix가 존재한다.
 
@@ -1434,7 +1434,7 @@ Normalization Parameter는 상대적으로 매우 작아 제외했다.
 
 LLM의 이름은 Transformer이고 핵심 기술은 Attention이지만, 일반적인 Dense LLM에서는 FFN이 Parameter의 대부분을 차지하는 경우가 많다.
 
-이후 Chapter 9에서 공부할 MoE는 바로 이 FFN 부분을 여러 Expert로 분리하는 대표적인 구조다.
+이후 [@sec-expert-parallelism]에서 공부할 MoE는 바로 이 FFN 부분을 여러 Expert로 분리하는 대표적인 구조다.
 
 ### 8.7 PyTorch 구현
 
@@ -1474,7 +1474,7 @@ hidden = F.silu(gate) * up
 
 이후 SiLU와 Elementwise Multiplication을 Fusion하면 중간 Activation의 메모리 이동을 줄일 수 있다.
 
-Chapter 2에서 배운 Kernel Fusion이 실제 LLM에서 적용되는 대표적인 사례다.
+[@sec-cuda-triton]에서 배운 Kernel Fusion이 실제 LLM에서 적용되는 대표적인 사례다.
 
 ## 9. RMSNorm과 Residual Connection
 
@@ -1490,7 +1490,7 @@ $$ \operatorname{LayerNorm}(x) =\gamma\odot \frac{x-\mu}{\sqrt{\sigma^2+\epsilon
 
 Feature의 평균을 제거하고 분산을 정규화하는 구조다.
 
-### 9.2 RMSNorm
+### 9.2 RMSNorm {#sec-tf-rmsnorm}
 
 RMSNorm은 평균을 제거하지 않고 Root Mean Square만 계산한다.
 
@@ -1543,7 +1543,7 @@ GEMM의 $O(BSD^2)$와 비교하면 매우 작다.
 
 따라서 대부분의 경우 Memory-bound Kernel이다.
 
-Chapter 2에서 구현했던 Fused RMSNorm Kernel이 여기에서 사용된다.
+[@sec-cuda-triton]에서 구현했던 Fused RMSNorm Kernel이 여기에서 사용된다.
 
 ```python
 class RMSNorm(nn.Module):
@@ -1568,7 +1568,7 @@ class RMSNorm(nn.Module):
 
 FP16이나 BF16 입력을 사용하더라도 Reduction은 FP32로 계산하는 것이 수치 안정성 측면에서 일반적으로 유리하다.
 
-### 9.4 Residual Connection
+### 9.4 Residual Connection {#sec-tf-residual-connection}
 
 Residual Connection은
 
@@ -1602,15 +1602,15 @@ $$ y=u+\operatorname{FFN}(\operatorname{Norm}_2(u)) $$
 
 이 두 줄이 현대적인 Dense Decoder Block의 핵심이다.
 
-현대 LLM이 Pre-Norm을 쓰는 이유는 9.4절의 Gradient 식과 연결된다. Pre-Norm에서는 Residual 경로 $x$에 Norm이 끼지 않으므로, 입력에서 출력까지 Identity 경로가 그대로 유지된다. Post-Norm은 Block마다 이 경로가 Norm을 통과해야 하므로, Layer가 깊어지면 학습이 불안정해지기 쉽고 Learning Rate Warmup에 민감하다.
+현대 LLM이 Pre-Norm을 쓰는 이유는 [@sec-tf-residual-connection]의 Gradient 식과 연결된다. Pre-Norm에서는 Residual 경로 $x$에 Norm이 끼지 않으므로, 입력에서 출력까지 Identity 경로가 그대로 유지된다. Post-Norm은 Block마다 이 경로가 Norm을 통과해야 하므로, Layer가 깊어지면 학습이 불안정해지기 쉽고 Learning Rate Warmup에 민감하다.
 
-반대로 Pre-Norm에서는 Block의 출력이 Norm을 거치지 않고 Residual Stream에 계속 더해지므로 Stream의 크기가 Layer를 지날수록 커진다. 이 상태로 LM Head에 들어가면 Logit의 크기가 불안정해지므로, 마지막 Block 뒤에 Final RMSNorm(1.1절 그림의 `Final RMSNorm`)을 한 번 더 둔다.
+반대로 Pre-Norm에서는 Block의 출력이 Norm을 거치지 않고 Residual Stream에 계속 더해지므로 Stream의 크기가 Layer를 지날수록 커진다. 이 상태로 LM Head에 들어가면 Logit의 크기가 불안정해지므로, 마지막 Block 뒤에 Final RMSNorm([@sec-tf-decoder-only-transformer] 그림의 `Final RMSNorm`)을 한 번 더 둔다.
 
-Gemma 2와 Gemma 3는 Attention과 FFN의 입력뿐 아니라 출력에도 Norm을 둔다(Sandwich Norm으로 부르기도 한다). Q와 K에 Norm을 적용하는 QK-Norm은 9.6절에서 다룬다.
+Gemma 2와 Gemma 3는 Attention과 FFN의 입력뿐 아니라 출력에도 Norm을 둔다(Sandwich Norm으로 부르기도 한다). Q와 K에 Norm을 적용하는 QK-Norm은 [@sec-tf-qk-norm]에서 다룬다.
 
-### 9.6 QK-Norm
+### 9.6 QK-Norm {#sec-tf-qk-norm}
 
-3.5절의 $\sqrt{d_h}$ Scaling은 $q$와 $k$의 성분 분산이 1이라고 가정한다. 학습이 진행되면서 $W_Q$, $W_K$의 크기가 커지면 이 가정이 깨지고, Attention Logit이 커져 Softmax가 한 Token에 거의 모든 확률을 주는 포화 상태가 된다. 대형 모델 학습의 Loss Spike 원인 중 하나로 알려진 현상이다.
+[@sec-tf-attention-scaling]의 $\sqrt{d_h}$ Scaling은 $q$와 $k$의 성분 분산이 1이라고 가정한다. 학습이 진행되면서 $W_Q$, $W_K$의 크기가 커지면 이 가정이 깨지고, Attention Logit이 커져 Softmax가 한 Token에 거의 모든 확률을 주는 포화 상태가 된다. 대형 모델 학습의 Loss Spike 원인 중 하나로 알려진 현상이다.
 
 QK-Norm은 RoPE를 적용하기 전에 Head별 Query와 Key에 RMSNorm을 한 번 더 적용한다.
 
@@ -1634,7 +1634,7 @@ GPU 관점에서 QK-Norm은 $d_h$ 단위의 작은 Reduction이 Head마다 하�
 
 실제 Pretrained Llama Checkpoint를 불러오는 구현은 아니고, 아키텍처와 실행 원리를 이해하기 위한 독립적인 학습용 모델이다.
 
-### 15.1 전체 구현
+### 15.1 전체 구현 {#sec-tf-llm-implementation}
 
 ```python
 import math
@@ -1892,7 +1892,7 @@ def test_kv_cache(model, ids):
 | Top-left (`is_causal=True`) | 0번만 | Cache를 사실상 무시하여 틀림 |
 | Bottom-right (올바른 Decode) | 0~4번 전부 | 정상 |
 
-Query는 Cache의 마지막 Position에 해당하므로 Bottom-right 정렬이어야 한다. PyTorch 2.11에서 `is_causal=True`의 결과가 `v[:, :, :1]`과 일치하는 것을 확인했다. Decode에서는 Mask 없이 호출하거나(Query 1개는 모든 Key를 볼 수 있다), `torch.nn.attention.bias.causal_lower_right`를 `attn_mask`로 쓴다. 15.1절 구현이 Mask를 Position 기준으로 직접 만드는 이유도 이것이다. Cache 위에 Token 여러 개를 한 번에 추가하는 경우(Chunked Prefill)에도 같은 이유로 Top-left 정렬은 맞지 않는다.
+Query는 Cache의 마지막 Position에 해당하므로 Bottom-right 정렬이어야 한다. PyTorch 2.11에서 `is_causal=True`의 결과가 `v[:, :, :1]`과 일치하는 것을 확인했다. Decode에서는 Mask 없이 호출하거나(Query 1개는 모든 Key를 볼 수 있다), `torch.nn.attention.bias.causal_lower_right`를 `attn_mask`로 쓴다. [@sec-tf-llm-implementation] 구현이 Mask를 Position 기준으로 직접 만드는 이유도 이것이다. Cache 위에 Token 여러 개를 한 번에 추가하는 경우(Chunked Prefill)에도 같은 이유로 Top-left 정렬은 맞지 않는다.
 
 ### 15.3 Training Loop
 
@@ -1992,7 +1992,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Query와 Key의 관련도를 계산한다.
 
-해설(3.3절): $QK^T$는 Token 간 관련도를 계산하는 첫 번째 GEMM이고, 그 결과를 Softmax한 가중치로 두 번째 GEMM에서 Value를 가중합한다.
+해설([@sec-tf-attention]): $QK^T$는 Token 간 관련도를 계산하는 첫 번째 GEMM이고, 그 결과를 Softmax한 가중치로 두 번째 GEMM에서 Value를 가중합한다.
 
 :::
 
@@ -2006,7 +2006,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 내적의 분산 증가와 Softmax 포화를 완화하기 위해
 
-해설(3.5절): 성분이 독립이고 분산이 1이면 $q\cdot k$의 분산은 $d_h$가 된다. $\sqrt{d_h}$로 나누면 분산이 1로 돌아와서 Softmax가 지나치게 뾰족해지는 것을 막을 수 있다.
+해설([@sec-tf-attention-scaling]): 성분이 독립이고 분산이 1이면 $q\cdot k$의 분산은 $d_h$가 된다. $\sqrt{d_h}$로 나누면 분산이 1로 돌아와서 Softmax가 지나치게 뾰족해지는 것을 막을 수 있다.
 
 :::
 
@@ -2020,7 +2020,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 4개
 
-해설(5.4절): $g=H_q/H_{kv}=32/8=4$이므로 Query Head 4개가 KV Head 하나를 공유한다.
+해설([@sec-tf-grouped-query-attention-gqa]): $g=H_q/H_{kv}=32/8=4$이므로 Query Head 4개가 KV Head 하나를 공유한다.
 
 :::
 
@@ -2034,7 +2034,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Query Head 수가 동일하다면 주요 FLOPs는 거의 동일하다.
 
-해설(5.6절): GQA는 KV Cache와 K/V Projection을 줄이지만, Query Head가 여전히 32개라서 $QK^T$와 $AV$ 연산량은 KV Head 감소 비율만큼 줄지 않는다.
+해설([@sec-tf-parameter]): GQA는 KV Cache와 K/V Projection을 줄이지만, Query Head가 여전히 32개라서 $QK^T$와 $AV$ 연산량은 KV Head 감소 비율만큼 줄지 않는다.
 
 :::
 
@@ -2048,7 +2048,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 동일하게 유지된다.
 
-해설(6.4절): 회전에 의한 효과는 $q_m^TR((n-m)\theta)k_n$처럼 상대 위치 차이 $n-m$에만 의존하므로, 두 Position을 똑같이 10 늘려도 내적은 변하지 않는다.
+해설([@sec-tf-rope-relative-position]): 회전에 의한 효과는 $q_m^TR((n-m)\theta)k_n$처럼 상대 위치 차이 $n-m$에만 의존하므로, 두 Position을 똑같이 10 늘려도 내적은 변하지 않는다.
 
 :::
 
@@ -2062,7 +2062,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 행렬 곱셈의 결합법칙
 
-해설(7.3절): $q^TW_{UK}c=(W_{UK}^Tq)^Tc$처럼 결합 순서를 바꿔서 Key 복원 행렬을 Query 쪽으로 옮길 수 있다.
+해설([@sec-tf-mla-reconstruction-cost]): $q^TW_{UK}c=(W_{UK}^Tq)^Tc$처럼 결합 순서를 바꿔서 Key 복원 행렬을 Query 쪽으로 옮길 수 있다.
 
 :::
 
@@ -2076,7 +2076,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 3DI
 
-해설(8.5절): SwiGLU에는 $W_g$, $W_u$($D\times I$)와 $W_d$($I\times D$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3DI$이다.
+해설([@sec-tf-swiglu-parameter-flops]): SwiGLU에는 $W_g$, $W_u$($D\times I$)와 $W_d$($I\times D$)의 세 Weight Matrix가 있으므로 $P_{\text{SwiGLU}}=3DI$이다.
 
 :::
 
@@ -2090,7 +2090,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: RMSNorm은 평균을 제거하지 않는다.
 
-해설(9.2절): RMSNorm은 LayerNorm의 Re-centering(평균 제거)을 생략하고 Root Mean Square로 Re-scaling만 한다.
+해설([@sec-tf-rmsnorm]): RMSNorm은 LayerNorm의 Re-centering(평균 제거)을 생략하고 Root Mean Square로 Re-scaling만 한다.
 
 :::
 
@@ -2098,7 +2098,7 @@ $$ y=\frac{x}{\sqrt{\operatorname{mean}(x^2)+\epsilon}} \odot\gamma $$
 
 이번 챕터의 실습에서는 작은 LLM Inference Runtime을 직접 만든다.
 
-Chapter 1과 Chapter 2에서 GPU Kernel을 구현했다면, 이번 Chapter부터는 그 Kernel들을 조합해 실제 모델을 실행하는 방향으로 발전시키는 것이다.
+[@sec-gpu-roofline]과 [@sec-cuda-triton]에서 GPU Kernel을 구현했다면, 이번 Chapter부터는 그 Kernel들을 조합해 실제 모델을 실행하는 방향으로 발전시키는 것이다.
 
 ```text
 mini-llm/
@@ -2165,7 +2165,7 @@ mini-llm/
 - [ ] Roofline 기반 성능 보고서 작성
 
 
-이 프로젝트를 이후 Chapter 4에서 PagedAttention, Continuous Batching, Scheduler, CUDA Graph 등을 추가하여 Mini-vLLM 형태로 발전시킬 수 있다.
+이 프로젝트를 이후 [@sec-serving-engine]에서 PagedAttention, Continuous Batching, Scheduler, CUDA Graph 등을 추가하여 Mini-vLLM 형태로 발전시킬 수 있다.
 
 이번 챕터의 코드들은 학습용으로 작성했으며 실제 NVIDIA GPU에서 실행 검증하지는 않았다. 또한 FLOPs와 Roofline 계산은 주요 연산과 이상적인 데이터 이동을 기준으로 단순화했기 때문에 실제 측정값과 구분해야 한다.
 
@@ -2175,7 +2175,7 @@ mini-llm/
 
 구현과 함께 공부하기 좋은 자료도 있다.
 
-이 중 Triton Fused Attention Tutorial에서는 Chapter 2에서 배운 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이번 챕터의 Attention과 어떻게 결합되는지 확인할 수 있다.
+이 중 Triton Fused Attention Tutorial에서는 [@sec-cuda-triton]에서 배운 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이번 챕터의 Attention과 어떻게 결합되는지 확인할 수 있다.
 
 | 연도 | 논문 | 핵심 내용 |
 | ---- | ---- | ---- |

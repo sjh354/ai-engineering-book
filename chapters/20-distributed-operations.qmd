@@ -147,7 +147,7 @@ viewof calc_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Effective B
 }
 ```
 
-All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 7.7절 표와 같다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
+All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 [@sec-comm-collective] 표와 같다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
 
 ### 14.2 nccl-tests
 
@@ -192,7 +192,7 @@ make -j
 
 Multi-node Benchmark에서는 MPI 지원 빌드 및 Cluster의 Launcher 설정이 추가로 필요하다.
 
-### 14.3 Algorithm Bandwidth vs Bus Bandwidth
+### 14.3 Algorithm Bandwidth vs Bus Bandwidth {#sec-ops-algorithm-bandwidth-bus-bandwidth}
 
 nccl-tests의 결과에는 `algbw`와 `busbw`가 존재한다.
 
@@ -336,7 +336,7 @@ Alpha-Beta 모델을 설명하기 위한 가상 결과다. 실제 GPU에서 측�
 
 큰 메시지에서는 Startup 비용이 상대적으로 작아지면서 대역폭이 포화된다.
 
-### 14.5 측정 결과로 Alpha와 Beta 추정하기
+### 14.5 측정 결과로 Alpha와 Beta 추정하기 {#sec-ops-alpha-beta}
 
 Ring All-Reduce의 시간 모델을 다시 보자.
 
@@ -394,7 +394,7 @@ NCCL은 메시지 크기에 따라 Algorithm과 Protocol을 변경할 수 있으
 
 동일한 실행 경로를 사용하는 구간을 선택하는 것이 중요하다.
 
-### 14.6 NCCL Debugging
+### 14.6 NCCL Debugging {#sec-ops-nccl-debugging}
 
 대표적인 환경변수는 다음과 같다.
 
@@ -421,9 +421,9 @@ torchrun \
   bench_allreduce.py
 ```
 
-Ring과 Tree를 비교하는 실험은 서버 2대 이상에서 해야 한다. NCCL의 Tree는 서버 안의 GPU를 Chain으로 잇고, 서버 사이에서만 8.3절의 Double Binary Tree를 쓴다. 서버 1대에서 `NCCL_ALGO=Tree`를 강제하면 사실상 Chain 하나로 통신하므로, 작은 메시지에서 Tree가 Ring보다 빠른 결과가 나오지 않는다.
+Ring과 Tree를 비교하는 실험은 서버 2대 이상에서 해야 한다. NCCL의 Tree는 서버 안의 GPU를 Chain으로 잇고, 서버 사이에서만 [@sec-comm-double-binary-tree]의 Double Binary Tree를 쓴다. 서버 1대에서 `NCCL_ALGO=Tree`를 강제하면 사실상 Chain 하나로 통신하므로, 작은 메시지에서 Tree가 Ring보다 빠른 결과가 나오지 않는다.
 
-11.5절과 같이 서버 2대에 GPU가 4개씩 있다면, 두 서버에서 각각 다음 명령을 실행한다. Node 1에서는 `--node-rank=1`로 바꾼다.
+[@sec-comm-multi-node]과 같이 서버 2대에 GPU가 4개씩 있다면, 두 서버에서 각각 다음 명령을 실행한다. Node 1에서는 `--node-rank=1`로 바꾼다.
 
 ```bash
 NCCL_ALGO=Ring \
@@ -512,7 +512,7 @@ nsys profile \
 
 ## Part 15. 분산 Roofline Model
 
-Chapter 1에서 배운 Roofline Model을 분산 시스템으로 확장해 보자.
+[@sec-gpu-roofline]에서 배운 Roofline Model을 분산 시스템으로 확장해 보자.
 
 GPU 하나의 연산 시간은:
 
@@ -615,7 +615,7 @@ viewof tp_alpha = Inputs.range([0.5, 20], {value: 1.5, step: 0.5, label: "Ring S
 
 Layer당 두 번의 Ring All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정한다. KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다.
 
-Startup Latency 기본값 1.5μs는 TP=4에서 Collective 하나가 13.3절과 같은 약 10μs가 되도록 잡은 값이다. Ring All-Reduce는 $2(N-1)$단계로 이루어지므로 TP=4에서는 $2\times3\times1.5=9$μs에 전송 시간이 더해진다. TP Size를 키우면 단계 수가 늘어나 Collective 하나의 지연 시간도 함께 커진다.
+Startup Latency 기본값 1.5μs는 TP=4에서 Collective 하나가 [@sec-comm-tensor-parallel-decode-latency]과 같은 약 10μs가 되도록 잡은 값이다. Ring All-Reduce는 $2(N-1)$단계로 이루어지므로 TP=4에서는 $2\times3\times1.5=9$μs에 전송 시간이 더해진다. TP Size를 키우면 단계 수가 늘어나 Collective 하나의 지연 시간도 함께 커진다.
 
 이 시뮬레이터에서 TP Size를 증가시켜 보면 어느 순간부터 GPU를 추가해도 성능이 감소할 수 있다는 것을 확인할 수 있다.
 
@@ -623,7 +623,7 @@ Startup Latency 기본값 1.5μs는 TP=4에서 Collective 하나가 13.3절과 �
 
 ## Part 10. Performance Analysis
 
-### 32. Strong Scaling과 Weak Scaling
+### 32. Strong Scaling과 Weak Scaling {#sec-ops-strong-scaling-weak-scaling}
 
 GPU를 추가했을 때 성능을 평가하는 두 가지 방식이다.
 
@@ -674,11 +674,11 @@ GPU당 연산량이 유지되므로 이상적으로 전체 Throughput이 GPU 수
 
 실측 결과가 아닌 Scaling 특성을 설명하기 위한 가상 데이터.
 
-Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다. 그 지점은 7.1절의 조건으로 계산할 수 있다. Global Batch를 $B_{\text{tok}}$ Token으로 고정하면 GPU당 Token 수는 $B_{\text{tok}}/N$이므로, $N>B_{\text{tok}}W/(uF)$가 되는 순간부터 통신이 Backward 밖으로 드러난다.
+Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다. 그 지점은 [@sec-mdp-gpu-token]의 조건으로 계산할 수 있다. Global Batch를 $B_{\text{tok}}$ Token으로 고정하면 GPU당 Token 수는 $B_{\text{tok}}/N$이므로, $N>B_{\text{tok}}W/(uF)$가 되는 순간부터 통신이 Backward 밖으로 드러난다.
 
 Weak Scaling에서는 Global Batch Size가 증가하기 때문에 모델의 수렴 특성까지 함께 평가해야 한다. 그 한계를 다음 절에서 정량적으로 다룬다.
 
-### 33. Model FLOPs Utilization (MFU)
+### 33. Model FLOPs Utilization (MFU) {#sec-ops-model-flops-utilization-mfu}
 
 대규모 LLM 학습에서 자주 사용하는 성능 지표다.
 
@@ -789,9 +789,9 @@ Pipeline Efficiency가 90%여도 MFU는 40%일 수 있다.
 
 Pipeline Bubble이 없더라도 Kernel 자체의 성능, TP Collective, FSDP All-Gather, HBM Bandwidth, Stage Imbalance 등이 병목으로 작용할 수 있기 때문이다.
 
-Chapter 1의 Roofline Model이 개별 연산의 성능을 분석하는 도구라면 MFU는 전체 분산 학습 시스템의 성능을 평가하는 도구다.
+[@sec-gpu-roofline]의 Roofline Model이 개별 연산의 성능을 분석하는 도구라면 MFU는 전체 분산 학습 시스템의 성능을 평가하는 도구다.
 
-## 20. Nsight Systems Profiling
+## 20. Nsight Systems Profiling {#sec-ops-nsight-systems-profiling}
 
 Pipeline Parallelism에서는 개별 Kernel뿐 아니라 GPU 전체의 실행 타임라인을 분석해야 한다.
 
@@ -906,7 +906,7 @@ GPU를 두 배 늘리면서 Global batch도 두 배 증가시키는 경우다.
 
 이상적이라면 Step time은 동일하고 Throughput은 두 배가 된다.
 
-그러나 Weak scaling은 Global batch가 Critical Batch Size에 닿으면 멈춘다. 그 뒤로 Global batch를 더 키우면 초당 처리 Token 수는 늘어도 목표 Loss까지 필요한 총 Token 수가 함께 늘어서 학습 완료 시간이 GPU 수만큼 줄지 않는다. 1.2절의 하한 $B_{\text{global}}S\ge NB_\mu S/(TC)$ 때문에, Global batch를 고정한 채 GPU를 더 늘리려면 $T$나 $C$를 키워야 한다. 이 시점부터는 GPU당 연산량이 줄어드는 Strong scaling이 되고, Layer마다 일어나는 TP·CP 통신이 연산에 비해 커진다. 도입부의 질문처럼 GPU를 두 배 늘렸는데 학습 속도가 1.3배만 빨라지는 원인 중 하나가 이 전환이다.
+그러나 Weak scaling은 Global batch가 Critical Batch Size에 닿으면 멈춘다. 그 뒤로 Global batch를 더 키우면 초당 처리 Token 수는 늘어도 목표 Loss까지 필요한 총 Token 수가 함께 늘어서 학습 완료 시간이 GPU 수만큼 줄지 않는다. [@sec-mdp-four-problems]의 하한 $B_{\text{global}}S\ge NB_\mu S/(TC)$ 때문에, Global batch를 고정한 채 GPU를 더 늘리려면 $T$나 $C$를 키워야 한다. 이 시점부터는 GPU당 연산량이 줄어드는 Strong scaling이 되고, Layer마다 일어나는 TP·CP 통신이 연산에 비해 커진다. 도입부의 질문처럼 GPU를 두 배 늘렸는데 학습 속도가 1.3배만 빨라지는 원인 중 하나가 이 전환이다.
 
 #### Strong Scaling
 

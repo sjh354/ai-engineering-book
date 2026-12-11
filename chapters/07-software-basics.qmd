@@ -20,7 +20,7 @@ LLM Agent 시스템에서 발생하는 실패는 다음과 같이 나눌 수 있
 
 단순한 Retry는 네트워크 오류에는 유효하지만 잘못된 계획에는 효과가 없을 수 있다.
 
-### 14.3 Idempotency
+### 14.3 Idempotency {#sec-sw-idempotency}
 
 Agent가 동일한 Tool을 여러 번 호출해도 의도하지 않은 부작용이 중복 발생하지 않도록 해야 한다.
 
@@ -55,7 +55,7 @@ def idempotency_key(
     ).hexdigest()
 ```
 
-이 Key의 생성 시점에 주의해야 한다. `arguments`는 LLM이 생성한 값이라서, 재시도할 때 LLM이 인자를 조금 다르게 생성하면 Key가 달라져 중복 실행을 막지 못한다. Key는 행동 의도를 처음 기록할 때 한 번 만들어 저장하고, 재시도에서는 저장된 Key를 재사용해야 한다. 순서는 의도 Event(`tool_name`, `arguments`, Key)를 8.4절의 Event Store에 먼저 기록하고, 그 뒤에 Tool을 실행하며, 결과를 같은 Key로 기록하는 것이다. 상태 변경과 실행 요청을 같은 저장소에 먼저 쓰고 나중에 처리하는 Outbox 패턴과 같은 흐름이다.
+이 Key의 생성 시점에 주의해야 한다. `arguments`는 LLM이 생성한 값이라서, 재시도할 때 LLM이 인자를 조금 다르게 생성하면 Key가 달라져 중복 실행을 막지 못한다. Key는 행동 의도를 처음 기록할 때 한 번 만들어 저장하고, 재시도에서는 저장된 Key를 재사용해야 한다. 순서는 의도 Event(`tool_name`, `arguments`, Key)를 [@sec-agent-event-sourcing]의 Event Store에 먼저 기록하고, 그 뒤에 Tool을 실행하며, 결과를 같은 Key로 기록하는 것이다. 상태 변경과 실행 요청을 같은 저장소에 먼저 쓰고 나중에 처리하는 Outbox 패턴과 같은 흐름이다.
 
 실제 시스템에서는 이 Key를 Database의 Unique Constraint 및 외부 API의 Idempotency 기능과 연결해야 한다.
 

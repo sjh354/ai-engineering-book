@@ -50,7 +50,7 @@ flowchart TB
 
 MoE에서는 Token마다 선택되는 Expert가 다르다. 위 그림은 Expert 4개 중 2개를 선택하는 Top-2 Routing이다.
 
-Chapter 3에서 공부한 일반적인 Transformer Block은 다음과 같이 구성된다.
+[@sec-transformer]에서 공부한 일반적인 Transformer Block은 다음과 같이 구성된다.
 
 $$ h=x+\operatorname{Attention}(\operatorname{Norm}(x)) $$
 
@@ -66,7 +66,7 @@ Attention, RoPE, RMSNorm, Residual Connection 등은 그대로 유지할 수 있
 
 Expert는 일반적으로 독립적인 FFN이다. 각각의 Expert는 서로 다른 Weight를 가진다.
 
-Chapter 3에서 공부한 SwiGLU를 사용한다면 Expert $e$는 다음과 같다.
+[@sec-transformer]에서 공부한 SwiGLU를 사용한다면 Expert $e$는 다음과 같다.
 
 $$ E_e(x)= \left[ \operatorname{SiLU}(xW_{g,e}) \odot(xW_{u,e}) \right]W_{d,e} $$
 
@@ -190,7 +190,7 @@ Expert 출력이 Loss를 감소시키는 방향으로 기여하면 Router의 해
 
 단, Top-1을 선택한 뒤 선택된 가중치를 무조건 1로 정규화하면 Task Loss에서 Router로 이어지는 이 Gradient 경로가 사라진다. 따라서 Top-1 Routing에서는 비정규화된 Gate Weight나 별도의 학습 방법이 중요하다.
 
-선택되지 않은 Expert는 해당 Token에서 Gradient를 받지 못한다. Shazeer et al.(2017)의 Noisy Top-K Gating은 Top-K를 고르기 전에 Router Logit에 학습 가능한 크기의 Gaussian Noise를 더해 선택 결과를 흔든다. 그러면 Logit이 비슷한 Expert가 가끔 선택되어 학습 신호를 받을 기회가 생긴다. 최근 대규모 모델은 이 방식 대신 6절의 Load Balancing 기법을 쓴다.
+선택되지 않은 Expert는 해당 Token에서 Gradient를 받지 못한다. Shazeer et al.(2017)의 Noisy Top-K Gating은 Top-K를 고르기 전에 Router Logit에 학습 가능한 크기의 Gaussian Noise를 더해 선택 결과를 흔든다. 그러면 Logit이 비슷한 Expert가 가끔 선택되어 학습 신호를 받을 기회가 생긴다. 최근 대규모 모델은 이 방식 대신 [@sec-ep-load-balancing-loss]의 Load Balancing 기법을 쓴다.
 
 이러한 Router 학습의 불연속성과 Expert 선택의 불균형 때문에 MoE에는 별도의 Load Balancing 기법이 필요하다.
 
@@ -200,7 +200,7 @@ MoE가 대규모 언어 모델에서 중요한 가장 근본적인 이유다.
 
 Dense Model에서는 일반적으로 Parameter 수가 증가하면 Token당 연산량도 함께 증가한다. MoE에서는 전체 Parameter 중 일부만 활성화하므로 이 관계를 완화할 수 있다.
 
-### 3.1 Parameter 수 계산
+### 3.1 Parameter 수 계산 {#sec-ep-parameter}
 
 SwiGLU Expert 하나의 Parameter 수는 Bias를 제외하면
 
@@ -224,7 +224,7 @@ $$ \boxed{r_{\text{active}}=\frac KE} $$
 
 가 된다.
 
-### 3.2 FLOPs 계산
+### 3.2 FLOPs 계산 {#sec-ep-flops}
 
 Linear Layer의 Multiply-Accumulate를 2 FLOPs로 계산하면 Expert 하나의 Forward FLOPs는 Token당
 
@@ -278,7 +278,7 @@ Mixtral 8x7B로 확인해 보자. Hidden 4096, Intermediate 14336, 32 Layer, Que
 | 전체 | Attention + Embedding + 8 × FFN + Router | 46.70B |
 | 활성 | Attention + Embedding + 2 × FFN + Router | 12.88B |
 
-7B급 Dense 모델의 FFN을 8개로 늘렸지만 Attention이 복제되지 않아 전체는 $8\times7.24B=57.9B$가 아니라 46.7B가 된다. 활성 12.9B는 Token당 FLOPs가 13B급 Dense 모델과 비슷하다는 뜻이다. Expert를 잘게 나누는 정도(Granularity)를 변수로 넣은 MoE Scaling Law(Krajewski et al., 2024, Scaling Laws for Fine-Grained Mixture of Experts)는 13절의 Fine-grained Expert와 이어진다.
+7B급 Dense 모델의 FFN을 8개로 늘렸지만 Attention이 복제되지 않아 전체는 $8\times7.24B=57.9B$가 아니라 46.7B가 된다. 활성 12.9B는 Token당 FLOPs가 13B급 Dense 모델과 비슷하다는 뜻이다. Expert를 잘게 나누는 정도(Granularity)를 변수로 넣은 MoE Scaling Law(Krajewski et al., 2024, Scaling Laws for Fine-Grained Mixture of Experts)는 [@sec-ep-shared-expert-deepseekmoe]의 Fine-grained Expert와 이어진다.
 
 ### 3.4 MoE Parameter 및 FLOPs 계산기
 
@@ -324,7 +324,7 @@ Expert 8개를 가지고 있지만 실제로 Expert 0과 Expert 1만 계속 사�
 
 이러한 현상을 Routing Collapse 또는 Expert Collapse라고 부른다.
 
-### 5.1 Expert Capacity
+### 5.1 Expert Capacity {#sec-ep-expert-capacity}
 
 균등한 Routing을 가정하면 Expert당 평균 Assignment 수는
 
@@ -347,7 +347,7 @@ $$ \boxed{ C=\left\lceil c\frac{NK}{E}\right\rceil } $$
 
 Expert 0에 Token 400개가 배정되면 80개가 Capacity를 초과한다.
 
-Capacity는 Routing Collapse를 막는 장치가 아니라 Buffer 크기를 고정하기 위한 시스템 제약에서 나왔다. GShard와 Switch Transformer가 쓴 TPU/XLA는 Tensor Shape이 컴파일 시점에 정해져야 하므로, Expert마다 받을 Token 수의 상한을 미리 정해 All-to-All Buffer와 Expert GEMM의 입력 크기를 고정한다. Expert당 Token 수가 매번 달라지는 가변 Shape은 이 제약 아래에서 다룰 수 없다. 현재 GPU 학습·Serving 엔진은 Grouped GEMM(8절)과 가변 크기 All-to-All로 가변 Shape을 처리하는 Dropless 방식을 주로 쓰고, 고정 Buffer가 필요한 곳은 CUDA Graph를 쓰는 Decode 경로다(22.7절).
+Capacity는 Routing Collapse를 막는 장치가 아니라 Buffer 크기를 고정하기 위한 시스템 제약에서 나왔다. GShard와 Switch Transformer가 쓴 TPU/XLA는 Tensor Shape이 컴파일 시점에 정해져야 하므로, Expert마다 받을 Token 수의 상한을 미리 정해 All-to-All Buffer와 Expert GEMM의 입력 크기를 고정한다. Expert당 Token 수가 매번 달라지는 가변 Shape은 이 제약 아래에서 다룰 수 없다. 현재 GPU 학습·Serving 엔진은 Grouped GEMM([@sec-ep-grouped-gemm])과 가변 크기 All-to-All로 가변 Shape을 처리하는 Dropless 방식을 주로 쓰고, 고정 Buffer가 필요한 곳은 CUDA Graph를 쓰는 Decode 경로다([@sec-cluster-prefill-decode-dispatch]).
 
 ### 5.2 Load Balancing 시뮬레이터
 
@@ -414,7 +414,7 @@ Drop된 항은 0이 되고 $h_i$가 Residual Connection으로 다음 Layer에 �
 
 Dropless라고 해서 Load Balancing이 필요 없어지는 것은 아니다. 특정 GPU에 연산이 몰리면 전체 분산 시스템이 해당 GPU를 기다려야 하기 때문이다.
 
-## 6. Load Balancing Loss의 수학적 원리
+## 6. Load Balancing Loss의 수학적 원리 {#sec-ep-load-balancing-loss}
 
 대표적인 방식은 Switch Transformer 계열의 Auxiliary Loss다.
 
@@ -442,7 +442,7 @@ $$ \mathcal L= \mathcal L_{\text{LM}} +\lambda\mathcal L_{\text{balance}} $$
 
 여기서는 $f_e$를 전체 Assignment 수로 정규화했다. 구현에 따라 Token 수로 나누어 Loss의 크기가 Top-K 배만큼 달라질 수 있다.
 
-### 6.1 균등한 Routing
+### 6.1 균등한 Routing {#sec-ep-routing}
 
 모든 Expert가 동일한 Load와 평균 확률을 가진다면
 
@@ -454,7 +454,7 @@ $$ \mathcal L_{\text{balance}} =E\times E\times\frac1{E^2}=1 $$
 
 이다.
 
-### 6.2 Routing Collapse
+### 6.2 Routing Collapse {#sec-ep-routing-collapse}
 
 Top-1 Routing에서 모든 Token이 Expert 0을 선택하고 Router 확률도 Expert 0에 집중되면
 
@@ -522,9 +522,9 @@ Auxiliary Loss가 지나치게 작으면 Routing Collapse가 발생할 수 있�
 
 이것이 DeepSeek-V3에서 Auxiliary-Loss-Free Load Balancing을 도입한 배경이다.
 
-### 6.5 Balance를 어느 범위에서 맞추는가
+### 6.5 Balance를 어느 범위에서 맞추는가 {#sec-ep-balance}
 
-6절의 $f_e$와 $P_e$는 "전체 Token"에 대해 정의했지만, 구현에서는 이 평균을 어느 범위에서 계산하느냐를 정해야 한다.
+[@sec-ep-load-balancing-loss]의 $f_e$와 $P_e$는 "전체 Token"에 대해 정의했지만, 구현에서는 이 평균을 어느 범위에서 계산하느냐를 정해야 한다.
 
 | 범위 | 계산 방법 | 특징 |
 | --- | --- | --- |
@@ -532,7 +532,7 @@ Auxiliary Loss가 지나치게 작으면 Routing Collapse가 발생할 수 있�
 | Microbatch | GPU 한 장의 Microbatch Token으로 계산 | 통신 없이 계산 가능하지만 Microbatch가 작아 Sequence 단위와 비슷하게 제한적 |
 | Global Batch | DP Rank 전체의 $f_e$를 합쳐 계산 | 통신이 필요하지만 문장 단위 불균형을 허용해 Expert 특화에 유리 |
 
-범위가 좁을수록 Expert가 모든 입력에 고르게 쓰이도록 강제되고, 넓을수록 특정 도메인의 문장이 특정 Expert로 몰리는 것을 허용한다. Qwen3는 Global-batch 단위의 Load Balancing Loss를 쓴다고 알려져 있고, Qwen 팀의 연구는 이 방식이 Microbatch 단위보다 Expert 특화와 성능에 유리하다고 보고했다. DeepSeek-V3가 Bias 기반 균형을 쓰면서도 작은 Sequence-wise Loss를 따로 두는 이유는, Batch 전체로는 균형이 맞아도 한 Sequence 안에서 Expert 하나에 몰리면 그 Sequence를 처리하는 GPU가 병목이 되기 때문이다(14.1절).
+범위가 좁을수록 Expert가 모든 입력에 고르게 쓰이도록 강제되고, 넓을수록 특정 도메인의 문장이 특정 Expert로 몰리는 것을 허용한다. Qwen3는 Global-batch 단위의 Load Balancing Loss를 쓴다고 알려져 있고, Qwen 팀의 연구는 이 방식이 Microbatch 단위보다 Expert 특화와 성능에 유리하다고 보고했다. DeepSeek-V3가 Bias 기반 균형을 쓰면서도 작은 Sequence-wise Loss를 따로 두는 이유는, Batch 전체로는 균형이 맞아도 한 Sequence 안에서 Expert 하나에 몰리면 그 Sequence를 처리하는 GPU가 병목이 되기 때문이다([@sec-ep-feedback-control]).
 
 ### 6.6 Expert Choice Routing
 
@@ -547,15 +547,15 @@ Token Choice는 Token이 Expert를 고르지만 Expert Choice(Zhou et al., 2022)
 
 Load Balancing을 구조적으로 해결하지만, Expert가 Token을 고르려면 같은 Batch 안의 다른 Token 점수를 모두 봐야 한다. 언어 모델의 Decode에서는 아직 생성되지 않은 미래 Token의 점수를 볼 수 없으므로 학습 때의 Routing을 그대로 재현할 수 없다. 학습과 추론에서 Routing 방식이 달라지고 Token에 따라 Expert 수가 달라지는 이 문제 때문에, 현재 주류 LLM은 Token Choice에 Load Balancing 기법을 더하는 방식을 쓴다.
 
-### 6.7 Router z-loss와 수치 안정성
+### 6.7 Router z-loss와 수치 안정성 {#sec-ep-router-z-loss}
 
 Router Logit $z_{i,e}$가 커지면 BF16 Softmax에서 정밀도가 무너져 Loss Spike가 생긴다. ST-MoE(Zoph et al., 2022)는 Router의 Logit 크기를 억제하는 항을 추가했다.
 
 $$ \mathcal L_z=\frac1N\sum_{i=1}^N\left(\log\sum_{e=1}^{E}e^{z_{i,e}}\right)^2 $$
 
-$\log\sum_e e^{z_{i,e}}$는 Softmax의 정규화 상수이고, 이 값을 0 근처로 눌러 Logit이 커지지 않게 한다. ST-MoE는 계수를 $10^{-3}$으로 쓰고 이 항을 Load Balancing Loss와 함께 더한다. 7절 코드가 Router 출력에 `.float()`를 호출해 FP32로 Softmax를 계산하는 이유도 같다. Router는 연산량이 작아 FP32로 올려도 비용이 거의 늘지 않으면서, Logit의 작은 차이가 Top-K 선택을 바꾸는 민감한 부분이다. Megatron-Core 등 학습 프레임워크는 Router z-loss와 FP32 Router 연산을 옵션으로 제공한다.
+$\log\sum_e e^{z_{i,e}}$는 Softmax의 정규화 상수이고, 이 값을 0 근처로 눌러 Logit이 커지지 않게 한다. ST-MoE는 계수를 $10^{-3}$으로 쓰고 이 항을 Load Balancing Loss와 함께 더한다. [@sec-ep-pytorch-single-gpu-moe] 코드가 Router 출력에 `.float()`를 호출해 FP32로 Softmax를 계산하는 이유도 같다. Router는 연산량이 작아 FP32로 올려도 비용이 거의 늘지 않으면서, Logit의 작은 차이가 Top-K 선택을 바꾸는 민감한 부분이다. Megatron-Core 등 학습 프레임워크는 Router z-loss와 FP32 Router 연산을 옵션으로 제공한다.
 
-## 7. 실제 PyTorch 구현 — Single GPU MoE
+## 7. 실제 PyTorch 구현 — Single GPU MoE {#sec-ep-pytorch-single-gpu-moe}
 
 지금까지 배운 Router, Top-K, Dispatch, Expert FFN, Combine을 직접 구현해 보자.
 
@@ -649,7 +649,7 @@ class MoE(nn.Module):
         return output.reshape(shape), aux_loss, counts
 ```
 
-Router 출력에 `.float()`를 호출하는 이유는 6.7절에서 설명한 수치 안정성이다. 모델 본체가 BF16이어도 Softmax와 Top-K 선택은 FP32로 계산한다.
+Router 출력에 `.float()`를 호출하는 이유는 [@sec-ep-router-z-loss]에서 설명한 수치 안정성이다. 모델 본체가 BF16이어도 Softmax와 Top-K 선택은 FP32로 계산한다.
 
 ### 7.1 실행 및 학습
 
@@ -714,9 +714,9 @@ Expert가 256개라면 Python Loop와 작은 GEMM이 엄청나게 많아질 수 
 
 실제 MoE 엔진에서는 이 문제를 Grouped GEMM으로 해결한다.
 
-## 8. Grouped GEMM
+## 8. Grouped GEMM {#sec-ep-grouped-gemm}
 
-Chapter 2에서 GEMM의 Shape과 Tiling이 GPU 성능에 얼마나 중요한지 공부했다.
+[@sec-cuda-triton]에서 GEMM의 Shape과 Tiling이 GPU 성능에 얼마나 중요한지 공부했다.
 
 MoE에서는 Expert마다 GEMM의 $M$ Dimension이 다르다.
 
@@ -791,7 +791,7 @@ w_ptr = weight_base + expert_id * H * I
 
 실제 구현에서는 Prefix Sum, Persistent CTA Scheduling, Tensor Core MMA, TMA, Warp Specialization 등을 사용할 수 있다.
 
-### 8.3 Tile Utilization 계산기
+### 8.3 Tile Utilization 계산기 {#sec-ep-tile-utilization}
 
 ```{ojs}
 viewof tu_tile = Inputs.radio([16, 32, 64, 128], {value: 64, label: "GEMM M Tile Size"})
@@ -836,16 +836,16 @@ Grouped GEMM을 사용하더라도 Tile 내부의 낭비는 여전히 존재할 
 
 작은 Expert GEMM에 큰 Tile을 적용하면 연산 효율이 떨어질 수 있고, 너무 작은 Tile을 적용하면 Weight Reuse가 감소할 수 있다.
 
-결국 Chapter 2에서 공부한 Auto-tuning 문제가 다시 등장한다.
+결국 [@sec-cuda-triton]에서 공부한 Auto-tuning 문제가 다시 등장한다.
 
-## 13. Shared Expert와 DeepSeekMoE
+## 13. Shared Expert와 DeepSeekMoE {#sec-ep-shared-expert-deepseekmoe}
 
 DeepSeekMoE의 대표적인 아키텍처 설계는 두 가지다.
 
 - Fine-grained Expert Segmentation
 - Shared Expert Isolation
 
-### 13.1 Fine-grained Expert Segmentation
+### 13.1 Fine-grained Expert Segmentation {#sec-ep-fine-grained-expert-segmentation}
 
 기존 MoE가 비교적 큰 Expert 8개 중 2개를 선택한다고 하자.
 
@@ -899,7 +899,7 @@ $$ \binom{32}{8}=10,518,300 $$
 
 물론 조합 수가 증가한다고 해서 모든 조합이 실제로 유용하거나 학습된다는 뜻은 아니다.
 
-### 13.2 Fine-grained Expert의 시스템 비용
+### 13.2 Fine-grained Expert의 시스템 비용 {#sec-ep-fine-grained-expert}
 
 Fine-grained Expert는 모델 표현력 측면에서 유리할 수 있지만, 시스템 측면에서는 문제가 생긴다.
 
@@ -919,7 +919,7 @@ $$ V_{\text{dispatch}}\propto K $$
 
 이므로 Top-K가 증가하면 통신 비용이 커질 수 있다.
 
-11.3절의 연산 대 통신 비율로 보면 이 비용이 더 분명해진다. 비율은 $I$에 비례하므로, $m$배 세분화하면 연산량은 그대로인데 비율은 $1/m$이 된다. 같은 네트워크에서 Expert를 4배 세분화하면 연산으로 가릴 수 있는 통신 시간이 4분의 1로 줄어든다.
+[@sec-ep-expert]의 연산 대 통신 비율로 보면 이 비용이 더 분명해진다. 비율은 $I$에 비례하므로, $m$배 세분화하면 연산량은 그대로인데 비율은 $1/m$이 된다. 같은 네트워크에서 Expert를 4배 세분화하면 연산으로 가릴 수 있는 통신 시간이 4분의 1로 줄어든다.
 
 DeepSeekMoE를 효율적으로 실행하려면 모델 아키텍처뿐 아니라 Token Dispatcher와 Grouped GEMM 최적화가 중요하다.
 
@@ -937,7 +937,7 @@ $$ \boxed{ y_i= \sum_{s=1}^{K_s}E_s(x_i) + \sum_{e\in\mathcal S_i}g_{i,e}E_e(x_i
 
 Shared Expert가 공통적인 특징을 담당하고 Routed Expert가 더 전문화된 특징을 담당하도록 유도하는 구조다.
 
-## 14. DeepSeek-V3의 Auxiliary-Loss-Free Load Balancing
+## 14. DeepSeek-V3의 Auxiliary-Loss-Free Load Balancing {#sec-ep-deepseek-v3-auxiliary-loss}
 
 DeepSeek-V3는 Expert 선택을 위한 점수와 Expert 출력에 곱하는 가중치를 구분한다.
 
@@ -965,7 +965,7 @@ $$ b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e) $$
 
 이는 Gradient Descent로 학습하는 일반적인 Router Parameter와 달리 Load에 기반한 Feedback Control이다.
 
-### 14.1 Feedback Control 시뮬레이터
+### 14.1 Feedback Control 시뮬레이터 {#sec-ep-feedback-control}
 
 #### Routing Bias 업데이트
 
@@ -1018,7 +1018,7 @@ Feedback Control을 보여주기 위해 Expert Load를 Softmax 기반 연속 함
 
 다만 DeepSeek-V3는 완전히 모든 Auxiliary Loss를 제거한 것은 아니다. Sequence 내부의 극단적인 불균형을 방지하기 위한 작은 보완적 Sequence-wise Auxiliary Loss도 사용한다.
 
-### 14.2 PyTorch 구현
+### 14.2 PyTorch 구현 {#sec-ep-pytorch}
 
 ```python
 class BiasBalancedRouter(nn.Module):
@@ -1067,13 +1067,13 @@ class BiasBalancedRouter(nn.Module):
 
 실제 학습에서는 Gradient Accumulation에 포함된 전체 Microbatch의 Expert Load를 집계한 뒤 Optimizer Step 단위로 Bias를 업데이트하는 방식이 적절하다.
 
-`routing_bias`는 Parameter가 아니라 Buffer이므로 DDP나 12.3절의 Gradient All-Reduce로 동기화되지 않는다. 각 Rank가 자기 Token의 `counts`만으로 Bias를 갱신하면 Rank마다 Bias가 달라지고, 같은 Token이 Rank에 따라 다른 Expert로 Routing된다. 그래서 `update_bias`는 `counts`를 All-Reduce해 전체 Rank의 Expert Load를 합산한 뒤 Bias를 갱신한다. 모든 Rank가 같은 값으로 같은 갱신을 하므로 Bias가 계속 일치한다.
+`routing_bias`는 Parameter가 아니라 Buffer이므로 DDP나 [@sec-ep-distributed-run]의 Gradient All-Reduce로 동기화되지 않는다. 각 Rank가 자기 Token의 `counts`만으로 Bias를 갱신하면 Rank마다 Bias가 달라지고, 같은 Token이 Rank에 따라 다른 Expert로 Routing된다. 그래서 `update_bias`는 `counts`를 All-Reduce해 전체 Rank의 Expert Load를 합산한 뒤 Bias를 갱신한다. 모든 Rank가 같은 값으로 같은 갱신을 하므로 Bias가 계속 일치한다.
 
 위 코드는 핵심 알고리즘만 구현한 것으로 Group-limited Routing과 보완적 Auxiliary Loss 등은 생략했다.
 
 ## 15. DeepSeek-V3 아키텍처 분석
 
-DeepSeek-V3를 Chapter 3에서 공부한 MLA와 이번 MoE 지식을 연결해 분석해 보자.
+DeepSeek-V3를 [@sec-transformer]에서 공부한 MLA와 이번 MoE 지식을 연결해 분석해 보자.
 
 | 항목                            | 구성    |
 | ----------------------------- | ----- |
@@ -1119,7 +1119,7 @@ $$ 58\times396.36M \approx22.99B $$
 
 개의 Expert Parameter가 활성화된다.
 
-Expert 바깥 Parameter는 공개 Config(`hidden_size` 7168, `num_attention_heads` 128, `q_lora_rank` 1536, `kv_lora_rank` 512, `qk_nope_head_dim` 128, `qk_rope_head_dim` 64, `v_head_dim` 128, `intermediate_size` 18432, `vocab_size` 129280)로 계산할 수 있다. MLA는 Chapter 3의 구조대로 $W^{DQ}, W^{UQ}, W^{DKV}, W^{KR}, W^{UKV}, W^{O}$ 여섯 Projection으로 이루어진다.
+Expert 바깥 Parameter는 공개 Config(`hidden_size` 7168, `num_attention_heads` 128, `q_lora_rank` 1536, `kv_lora_rank` 512, `qk_nope_head_dim` 128, `qk_rope_head_dim` 64, `v_head_dim` 128, `intermediate_size` 18432, `vocab_size` 129280)로 계산할 수 있다. MLA는 [@sec-transformer]의 구조대로 $W^{DQ}, W^{UQ}, W^{DKV}, W^{KR}, W^{UKV}, W^{O}$ 여섯 Projection으로 이루어진다.
 
 $$ P_{\text{MLA}} = 7168\cdot1536 + 1536\cdot128\cdot192 + 7168\cdot(512+64) + 512\cdot128\cdot(128+128) + 128\cdot128\cdot7168 \approx 187.1M $$
 
@@ -1132,7 +1132,7 @@ $$ P_{\text{MLA}} = 7168\cdot1536 + 1536\cdot128\cdot192 + 7168\cdot(512+64) + 5
 | Router (58 Layer) | $58\times256\times7168$ | 0.11B | 0.11B |
 | 합계 | | 671.03B | 37.55B |
 
-RMSNorm Weight와 MTP Module은 제외했다. 합계가 기술 보고서의 671B, 37B와 맞으므로 활성 Parameter의 약 39%(14.6B)가 Expert 바깥에서 나온다는 것을 알 수 있다. 이 부분은 Token마다 항상 사용되므로 EP로 나누지 않고 TP나 DP로 처리한다(20.2절).
+RMSNorm Weight와 MTP Module은 제외했다. 합계가 기술 보고서의 671B, 37B와 맞으므로 활성 Parameter의 약 39%(14.6B)가 Expert 바깥에서 나온다는 것을 알 수 있다. 이 부분은 Token마다 항상 사용되므로 EP로 나누지 않고 TP나 DP로 처리한다([@sec-ep-parameter-group]).
 
 **DeepSeek-V3 · 전체 모델**
 
@@ -1190,7 +1190,7 @@ DeepSeek-V3와 다른 선택을 한 공개 모델과 비교하면 Expert 수, To
 | Kimi K2 | 1T / 32B | 384 | 8 | 1 | 2,048 | Sigmoid, Bias 기반 |
 | gpt-oss-120b | 117B / 5.1B | 128 | 4 | 없음 | 2,880 | Top-K 뒤 Softmax |
 
-Kimi K2는 DeepSeek-V3와 같은 구조를 쓰되 Routed Expert를 384개로 늘리고 Attention Head를 64개로 줄였으며, 노드 단위 Group 제한은 쓰지 않는다(`n_group`이 1이다). Qwen3는 Shared Expert를 두지 않고 Global-batch 단위의 Load Balancing Loss를 쓴다(6.5절). gpt-oss는 Expert Weight를 MXFP4로 저장해 120B 모델을 80GB GPU 한 장에 올린다. 이 표의 모델 중 Expert 하나의 크기와 개수는 Expert Parallelism의 통신 비율(11.3절)과 Grouped GEMM 효율(8.3절)을 직접 바꾼다.
+Kimi K2는 DeepSeek-V3와 같은 구조를 쓰되 Routed Expert를 384개로 늘리고 Attention Head를 64개로 줄였으며, 노드 단위 Group 제한은 쓰지 않는다(`n_group`이 1이다). Qwen3는 Shared Expert를 두지 않고 Global-batch 단위의 Load Balancing Loss를 쓴다([@sec-ep-balance]). gpt-oss는 Expert Weight를 MXFP4로 저장해 120B 모델을 80GB GPU 한 장에 올린다. 이 표의 모델 중 Expert 하나의 크기와 개수는 Expert Parallelism의 통신 비율([@sec-ep-expert])과 Grouped GEMM 효율([@sec-ep-tile-utilization])을 직접 바꾼다.
 
 Dense 모델에서 시작해 FFN을 Expert로 복제한 뒤 이어서 학습하는 Sparse Upcycling(Komatsuzaki et al., 2022)도 MoE를 얻는 방법으로 쓰인다. 처음부터 학습하는 것보다 적은 비용으로 MoE 초기 Checkpoint를 만들 수 있지만, 복제된 Expert를 서로 다르게 특화시키는 과정이 필요하다.
 
@@ -1368,7 +1368,7 @@ EP는 서로 다른 Weight Matrix를 각 GPU에 배치하고 입력 Token을 이
 
 ## 10. All-to-All Communication
 
-Chapter 5에서 공부한 All-to-All Collective가 MoE에서 핵심적으로 사용된다.
+[@sec-distributed-basics]에서 공부한 All-to-All Collective가 MoE에서 핵심적으로 사용된다.
 
 ### 10.1 Dispatch Matrix
 
@@ -1419,7 +1419,7 @@ $$ 4+1+2+1=8 $$
 
 PyTorch에서는 `all_to_all_single()`의 `input_split_sizes`, `output_split_sizes`로 이를 구현할 수 있다.
 
-### 10.2 전체 Forward 실행 순서
+### 10.2 전체 Forward 실행 순서 {#sec-ep-forward}
 
 ```{mermaid}
 flowchart TB
@@ -1434,7 +1434,7 @@ Backward에서는 이 통신 경로가 역순으로 실행된다.
 
 따라서 일반적인 EP 학습에서 MoE Layer 하나는 Forward에 두 번, Backward에 두 번, 총 네 번의 Token All-to-All을 필요로 한다.
 
-## 11. Expert Parallelism의 통신량 계산
+## 11. Expert Parallelism의 통신량 계산 {#sec-ep-expert-parallelism}
 
 EP Group 전체의 Token 수를 $N$, Top-K를 $K$, Hidden Dimension을 $H$, Dtype 크기를 $b$라고 하자.
 
@@ -1504,15 +1504,15 @@ viewof epc_eff = Inputs.range([10, 100], {value: 100, step: 1, label: "Expert GE
 
 GPU당 송신 Payload 기준. 균등 Routing, 동일한 전송 Dtype, Latency 및 Overlap 제외. 실제 All-to-All 성능은 Topology와 혼잡도에 따라 달라진다. Expert 연산 시간은 GPU 하나가 받는 평균 Assignment($nK$개)의 SwiGLU Forward FLOPs를 Peak × 효율로 나눈 값이다.
 
-Bandwidth 기본값 50 GB/s는 GPU마다 400 Gb/s InfiniBand NIC 하나를 붙인 노드 간 통신에 해당한다. 노드 내부 통신을 보려면 H800 NVLink 160 GB/s(DeepSeek-V3 기술 보고서의 값)나 H100 NVLink 450 GB/s(양방향 900 GB/s의 한 방향)를 넣는다. 연산 / 통신 비율은 11.3절에서 유도한다.
+Bandwidth 기본값 50 GB/s는 GPU마다 400 Gb/s InfiniBand NIC 하나를 붙인 노드 간 통신에 해당한다. 노드 내부 통신을 보려면 H800 NVLink 160 GB/s(DeepSeek-V3 기술 보고서의 값)나 H100 NVLink 450 GB/s(양방향 900 GB/s의 한 방향)를 넣는다. 연산 / 통신 비율은 [@sec-ep-expert]에서 유도한다.
 
-### 11.2 Alpha-Beta Model
+### 11.2 Alpha-Beta Model {#sec-ep-alpha-beta-model}
 
 GPU당 원격 전송량이 $Q$라면 단순 Pairwise All-to-All 모델에서는
 
 $$ T_{\text{A2A}}\approx (q-1)\alpha+\frac Q{BW_{\text{eff}}} $$
 
-로 근사할 수 있다. All-to-All을 포함한 Collective별 Alpha-Beta 비용은 Chapter 5의 Alpha-Beta 통신 비용 모델에서 유도한다.
+로 근사할 수 있다. All-to-All을 포함한 Collective별 Alpha-Beta 비용은 [@sec-distributed-basics]의 Alpha-Beta 통신 비용 모델에서 유도한다.
 
 EP Degree를 증가시키면 Weight Memory는 감소한다.
 
@@ -1520,9 +1520,9 @@ EP Degree를 증가시키면 Weight Memory는 감소한다.
 
 특히 Decode에서는 전송할 Token 수가 적어 Bandwidth보다 Latency가 더 중요한 병목이 될 수 있다.
 
-### 11.3 Expert 연산 대 통신 비율
+### 11.3 Expert 연산 대 통신 비율 {#sec-ep-expert}
 
-11절의 통신량은 MiB 단위의 절대량이라서, 그것만으로는 통신이 연산에 비해 큰지 작은지 판단할 수 없다. 3.2절의 연산량과 같은 GPU 기준으로 놓고 나누어 보자.
+[@sec-ep-expert-parallelism]의 통신량은 MiB 단위의 절대량이라서, 그것만으로는 통신이 연산에 비해 큰지 작은지 판단할 수 없다. [@sec-ep-flops]의 연산량과 같은 GPU 기준으로 놓고 나누어 보자.
 
 GPU 하나가 Local Token $n$개를 가지고 있다고 하자. 균등 Routing이면 이 GPU는 평균 $nK$개의 Assignment를 받아 Expert 연산을 수행하고, 자기 Assignment 중 $(1-1/q)$ 비율을 Dispatch와 Combine에서 한 번씩 원격으로 주고받는다. Expert GEMM이 실제로 내는 성능을 $uP_{\text{peak}}$($u$는 Peak 대비 효율), GPU당 한 방향 Effective Bandwidth를 $BW$라고 하면 Forward 기준으로
 
@@ -1550,17 +1550,17 @@ DeepSeek-V3의 $I=2048$을 넣어 보자. BF16 전송($b=2$), H100·H800의 BF16
 
 노드 간 통신에서 Forward 비율이 0.16이라는 것은 Expert GEMM이 Peak 성능으로 돌아가도 통신 시간이 연산 시간의 약 6배라는 뜻이다. 같은 InfiniBand에서 Mixtral 8x7B($I=14336$, $q=8$)는 비율이 1.24로 연산이 통신보다 길다. Expert Intermediate가 7배 크기 때문이다.
 
-13.1절의 Fine-grained Segmentation은 $I$를 $1/m$로 줄이고 $K$를 $m$배로 늘린다. 연산량은 그대로이지만 통신량은 $K$에 비례해 $m$배가 되므로, 비율은 정확히 $1/m$로 떨어진다. Fine-grained Expert가 모델 품질에서 얻는 이점의 시스템 비용이 바로 이 비율 감소다.
+[@sec-ep-fine-grained-expert-segmentation]의 Fine-grained Segmentation은 $I$를 $1/m$로 줄이고 $K$를 $m$배로 늘린다. 연산량은 그대로이지만 통신량은 $K$에 비례해 $m$배가 되므로, 비율은 정확히 $1/m$로 떨어진다. Fine-grained Expert가 모델 품질에서 얻는 이점의 시스템 비용이 바로 이 비율 감소다.
 
 DeepSeek-V3가 쓴 통신 기법은 각각 이 식의 한 항을 바꾼다.
 
 - FP8 Dispatch: Dispatch의 $b$를 2에서 1로 줄인다. Combine은 BF16을 유지하므로 두 방향의 평균 $b$는 1.5다.
-- Node-limited Routing과 Dedup(18절): Token 하나가 노드 간 네트워크를 건너는 횟수를 $K=8$에서 최대 4로 줄여, 노드 간 Payload를 절반 이하로 줄인다.
-- Communication-Computation Overlap(19절)과 DualPipe(Chapter 10): 남은 통신 시간을 다른 Microbatch의 연산 뒤로 숨긴다.
+- Node-limited Routing과 Dedup([@sec-ep-gpu-topology-node-limited]): Token 하나가 노드 간 네트워크를 건너는 횟수를 $K=8$에서 최대 4로 줄여, 노드 간 Payload를 절반 이하로 줄인다.
+- Communication-Computation Overlap([@sec-mdp-overlap-ep])과 DualPipe([@sec-pipeline-parallelism]): 남은 통신 시간을 다른 Microbatch의 연산 뒤로 숨긴다.
 
 DeepSeek-V3 기술 보고서는 노드 간 Expert Parallelism 때문에 연산 대 통신 비율이 약 1:1이 된다고 밝히고, 이 문제를 풀려고 DualPipe를 설계했다. 위 식에 학습 기준, 평균 $b=1.5$, 노드 간 Payload 절반, $u=0.6$을 넣으면 약 1.05가 나와 보고서의 값과 비슷한 크기다. 여기서 $u=0.6$과 "노드 간 Payload 절반"은 계산을 위한 가정이다.
 
-이 식은 Bandwidth 항만 비교한다. Decode처럼 메시지가 작으면 11.2절의 Latency 항이 더해져 통신 쪽이 더 불리해진다.
+이 식은 Bandwidth 항만 비교한다. Decode처럼 메시지가 작으면 [@sec-ep-alpha-beta-model]의 Latency 항이 더해져 통신 쪽이 더 불리해진다.
 
 ## 12. 실제 PyTorch 구현 — Distributed Expert Parallelism
 
@@ -1711,7 +1711,7 @@ class ExpertParallelMoE(nn.Module):
         return output
 ```
 
-### 12.3 분산 학습 실행
+### 12.3 분산 학습 실행 {#sec-ep-distributed-run}
 
 ```python
 # train_ep.py
@@ -1784,7 +1784,7 @@ torchrun \
   train_ep.py
 ```
 
-### 12.4 가장 중요한 Gradient 동기화 원칙
+### 12.4 가장 중요한 Gradient 동기화 원칙 {#sec-ep-gradient}
 
 ```python
 dist.all_reduce(model.router.weight.grad)
@@ -1808,9 +1808,9 @@ $$ g_{\text{expert}} = \sum_{r} \frac{\partial L_r}{\partial W_{\text{expert}}} 
 
 위 코드는 원리 학습용으로, Load Balancing Loss, Grouped GEMM, 통신 중첩, Expert Replica 및 장애 복구 등은 구현하지 않았다.
 
-## 16. MoE의 Roofline 분석
+## 16. MoE의 Roofline 분석 {#sec-ep-moe-roofline}
 
-Chapter 1의 Roofline Model을 다시 적용해 보자.
+[@sec-gpu-roofline]의 Roofline Model을 다시 적용해 보자.
 
 $$ P_{\text{attainable}} \leq \min(P_{\text{peak}},BW\times AI) $$
 
@@ -1848,7 +1848,7 @@ $$ \boxed{ AI_e\approx\frac{2NK}{Eb} } $$
 
 이다.
 
-### 16.1 Expert GEMM Roofline 시뮬레이터
+### 16.1 Expert GEMM Roofline 시뮬레이터 {#sec-ep-expert-gemm-roofline}
 
 ```{ojs}
 //| output: false
@@ -1907,7 +1907,7 @@ GPU Peak 성능과 대역폭은 대표적인 근사값이다. Activation Traffic
 
 이것이 Sparse Model의 FLOPs 절감이 실제 Latency 절감으로 그대로 이어지지 않는 중요한 이유다.
 
-## 17. Load Imbalance와 Straggler 문제
+## 17. Load Imbalance와 Straggler 문제 {#sec-ep-load-imbalance-straggler}
 
 EP Group에서 GPU별 Expert Assignment 수를 $n_r$라고 하자.
 
@@ -1966,9 +1966,9 @@ Expert 0과 Expert 1이 모두 인기 있는 Expert라고 하자.
 
 서로 다른 GPU에 배치하면 전체 Expert별 Load를 변경하지 않고도 GPU Load를 개선할 수 있다.
 
-따라서 Serving에서는 Expert 자체의 Routing을 변경하는 것뿐 아니라 Expert Placement를 최적화하는 것도 중요하다. 22.6절의 EPLB가 이 아이디어를 Hot Expert 복제와 함께 구현한 예다.
+따라서 Serving에서는 Expert 자체의 Routing을 변경하는 것뿐 아니라 Expert Placement를 최적화하는 것도 중요하다. [@sec-cluster-eplb-hot-expert]의 EPLB가 이 아이디어를 Hot Expert 복제와 함께 구현한 예다.
 
-## 18. GPU Topology와 Node-limited Routing
+## 18. GPU Topology와 Node-limited Routing {#sec-ep-gpu-topology-node-limited}
 
 Expert Parallelism은 GPU 간 통신에 매우 민감하다.
 
@@ -2042,7 +2042,7 @@ DeepSeek-V3는 Token이 접근하는 노드 수를 제한하는 Routing 전략�
 
 $$ s_m=\sum_{e\in\text{Top-}(K/T)\text{ of node }m} s_{i,e} $$
 
-점수가 높은 $T$개 노드만 남기고, 남은 노드의 Expert 안에서 전체 Top-K를 다시 뽑는다. DeepSeek-V3는 $E=256$, 학습 시 $M=8$, $K=8$, $T=4$이므로 노드당 상위 2개 Affinity를 더해 노드 4개를 고른다. 공개 추론 Config의 `n_group=8`, `topk_group=4`가 같은 메커니즘이고, 14.2절에서 생략한 Group-limited Routing이 바로 이 방식이다. `noaux_tc` Routing에서는 Bias를 더한 점수로 노드를 고른다.
+점수가 높은 $T$개 노드만 남기고, 남은 노드의 Expert 안에서 전체 Top-K를 다시 뽑는다. DeepSeek-V3는 $E=256$, 학습 시 $M=8$, $K=8$, $T=4$이므로 노드당 상위 2개 Affinity를 더해 노드 4개를 고른다. 공개 추론 Config의 `n_group=8`, `topk_group=4`가 같은 메커니즘이고, [@sec-ep-pytorch]에서 생략한 Group-limited Routing이 바로 이 방식이다. `noaux_tc` Routing에서는 Bias를 더한 점수로 노드를 고른다.
 
 ```python
 import torch
@@ -2059,7 +2059,7 @@ def group_limited_topk(scores, n_group, topk_group, k):
 
 균등 분포 난수 Affinity 1,000 Token(`scores = torch.rand(1000, 256)`)으로 실행하면 Token이 접근한 노드 수가 최대 4개, 평균 3.95개다. 같은 점수로 제한 없이 Top-8을 뽑으면 평균 5.3개 노드에 접근한다. 노드 제한은 Router가 고른 Expert 일부를 같은 노드의 차선 Expert로 바꾸므로 Routing 품질을 일부 양보한다.
 
-### 18.2 Hierarchical Dispatch
+### 18.2 Hierarchical Dispatch {#sec-ep-hierarchical-dispatch}
 
 효율적인 Dispatcher는 같은 노드의 여러 Expert가 동일한 Token을 필요로 할 때 Token을 노드 간 네트워크로 여러 번 전송하지 않고, 한 번 전송한 뒤 노드 내부에서 분배할 수 있다.
 
@@ -2079,7 +2079,7 @@ Megatron-Core도 NCCL 기반 All-to-All과 함께 DeepEP 등 특화된 Dispatche
 
 #### NVLink 도메인 크기와 EP 설계
 
-이 절의 구조는 노드 하나가 NVLink 도메인 하나라는 가정에 기대고 있다. GB200·GB300 NVL72에서는 GPU 72개가 하나의 NVLink 도메인이므로 EP64나 EP72의 All-to-All이 전부 NVLink 위에서 일어난다(Chapter 7). 11.3절의 비율에 넣어 보자. DeepSeek-V3의 $I=2048$, BF16 전송($b=2$), $q=64$를 같게 두고, Blackwell GPU 1개의 BF16 Dense Peak 2.5 PFLOPS(GB200 NVL72의 GPU당 값으로 가정), $u=1$, NVLink 5의 GPU당 한 방향 900 GB/s를 쓴다.
+이 절의 구조는 노드 하나가 NVLink 도메인 하나라는 가정에 기대고 있다. GB200·GB300 NVL72에서는 GPU 72개가 하나의 NVLink 도메인이므로 EP64나 EP72의 All-to-All이 전부 NVLink 위에서 일어난다([@sec-tensor-parallelism]). [@sec-ep-expert]의 비율에 넣어 보자. DeepSeek-V3의 $I=2048$, BF16 전송($b=2$), $q=64$를 같게 두고, Blackwell GPU 1개의 BF16 Dense Peak 2.5 PFLOPS(GB200 NVL72의 GPU당 값으로 가정), $u=1$, NVLink 5의 GPU당 한 방향 900 GB/s를 쓴다.
 
 | GPU당 Bandwidth | Forward 비율 | 학습 비율 |
 | --- | --- | --- |
@@ -2145,7 +2145,7 @@ EDP는 Expert Data Parallelism으로, 동일한 Expert가 복제되는 축이다
 
 가로 방향은 Expert Parallel Group, 세로 방향은 동일 Expert를 복제한 Expert Data Parallel Group이다.
 
-### 20.2 Parameter별 통신 Group
+### 20.2 Parameter별 통신 Group {#sec-ep-parameter-group}
 
 | Parameter       | 분할 및 동기화 방식                 |
 | --------------- | --------------------------- |
@@ -2172,7 +2172,7 @@ $$ W_{u,e}^{(r)} \in\mathbb R^{H\times I/t_e} $$
 
 $$ W_{d,e}^{(r)} \in\mathbb R^{I/t_e\times H} $$
 
-Chapter 7에서 공부한 Column Parallel Linear와 Row Parallel Linear가 그대로 적용된다.
+[@sec-tensor-parallelism]에서 공부한 Column Parallel Linear와 Row Parallel Linear가 그대로 적용된다.
 
 다만 Fine-grained Expert에서는 Expert 하나가 이미 작기 때문에 Expert TP를 추가하면 GEMM이 지나치게 작아질 수 있다.
 
@@ -2212,7 +2212,7 @@ $$ \boxed{ M_{\text{persistent}} \approx s\left( \frac{P_d}{ptd} + \frac{P_e}{pq
 
 여기서 $s$는 Parameter당 Weight, Gradient, Optimizer State를 포함한 Byte 수다.
 
-Chapter 6에서 사용한 BF16 Mixed Precision Adam 구성을 가정하면 $s=16$ Bytes로 근사할 수 있다.
+[@sec-training-basics]에서 사용한 BF16 Mixed Precision Adam 구성을 가정하면 $s=16$ Bytes로 근사할 수 있다.
 
 ### 메모리 계산기
 
@@ -2269,7 +2269,7 @@ Expert Weight를 FSDP로 분할하면 Expert를 계산하기 전에 Parameter Al
 
 따라서 Expert Weight의 묶음 단위, Prefetch, Reshard 정책, Token Dispatcher의 실행 순서를 함께 최적화해야 한다.
 
-## 23. 성능 분석 — 실제 병목 찾기
+## 23. 성능 분석 — 실제 병목 찾기 {#sec-ep-bottleneck-analysis}
 
 MoE의 성능을 분석할 때는 전체 Tokens/s만 확인해서는 부족하다.
 
@@ -2468,7 +2468,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: B. 6.25%
 
-해설(3.1절): Routed Expert의 활성화 비율은 $r_{\text{active}}=K/E$이므로 $4/64=6.25\%$다.
+해설([@sec-ep-parameter]): Routed Expert의 활성화 비율은 $r_{\text{active}}=K/E$이므로 $4/64=6.25\%$다.
 
 :::
 
@@ -2482,7 +2482,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: B. 320
 
-해설(5.1절): 평균 Expert Load는 $NK/E=1024\times2/8=256$이고, Capacity는 $\lceil1.25\times256\rceil=320$이다.
+해설([@sec-ep-expert-capacity]): 평균 Expert Load는 $NK/E=1024\times2/8=256$이고, Capacity는 $\lceil1.25\times256\rceil=320$이다.
 
 :::
 
@@ -2496,7 +2496,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: C. 8
 
-해설(6.1~6.2절): $f_0=P_0=1$이고 나머지 Expert는 0이므로 $\mathcal L_{\text{balance}}=E\times1\times1=8$이다. 완전히 균등한 Routing에서는 1이다.
+해설([@sec-ep-routing]~[@sec-ep-routing-collapse]): $f_0=P_0=1$이고 나머지 Expert는 0이므로 $\mathcal L_{\text{balance}}=E\times1\times1=8$이다. 완전히 균등한 Routing에서는 1이다.
 
 :::
 
@@ -2510,7 +2510,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: C. 4회
 
-해설(10.2절): Forward에 Dispatch와 Return 2회가 필요하고, Backward에서 같은 통신 경로가 역순으로 2회 실행된다.
+해설([@sec-ep-forward]): Forward에 Dispatch와 Return 2회가 필요하고, Backward에서 같은 통신 경로가 역순으로 2회 실행된다.
 
 :::
 
@@ -2524,7 +2524,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: B. Router는 모든 GPU에 복제된 같은 Parameter이고, 서로 다른 GPU의 Expert는 서로 다른 Parameter이기 때문에
 
-해설(12.4절): 복제된 Parameter만 Gradient를 동기화한다. Expert Gradient는 Backward의 All-to-All로 모든 Rank의 Loss 기여를 이미 합산해 받으므로, All-Reduce 대신 Rank 수로 나누어 Router Gradient와 스케일을 맞춘다. D는 All-to-All이 합산만 하고 평균을 내지 않으므로 틀리다.
+해설([@sec-ep-gradient]): 복제된 Parameter만 Gradient를 동기화한다. Expert Gradient는 Backward의 All-to-All로 모든 Rank의 Loss 기여를 이미 합산해 받으므로, All-Reduce 대신 Rank 수로 나누어 Router Gradient와 스케일을 맞춘다. D는 All-to-All이 합산만 하고 평균을 내지 않으므로 틀리다.
 
 :::
 
@@ -2538,7 +2538,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: C. 1/4이 된다
 
-해설(11.3절, 13.2절): 비율은 $\frac{3I\cdot BW}{b\,uP_{\text{peak}}(1-1/q)}$로 $I$에 비례하고 Top-K와 무관하다. 연산량은 그대로이지만 통신량이 $K$에 비례해 4배가 되므로 비율은 1/4이 된다.
+해설([@sec-ep-expert], [@sec-ep-fine-grained-expert]): 비율은 $\frac{3I\cdot BW}{b\,uP_{\text{peak}}(1-1/q)}$로 $I$에 비례하고 Top-K와 무관하다. 연산량은 그대로이지만 통신량이 $K$에 비례해 4배가 되므로 비율은 1/4이 된다.
 
 :::
 
@@ -2552,7 +2552,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: B. 1개, Memory-bound
 
-해설(16절, 22.2절): $\bar n=32\times8/256=1$이다. BF16에서 $AI_e\approx n_e=1$ FLOP/Byte로 GEMV에 가깝고, Weight Memory Bandwidth가 병목이 된다.
+해설([@sec-ep-moe-roofline], [@sec-cluster-moe-decode]): $\bar n=32\times8/256=1$이다. BF16에서 $AI_e\approx n_e=1$ FLOP/Byte로 GEMV에 가깝고, Weight Memory Bandwidth가 병목이 된다.
 
 :::
 
@@ -2566,7 +2566,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: B. 감소하고, Combine Weight에는 들어가지 않는다
 
-해설(14절): $b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e)$에서 $n_e>\bar n$이면 Bias가 줄어든다. Bias는 Top-K 선택 점수에만 더하고, Combine Weight는 Bias가 없는 원래 Affinity로 계산한다.
+해설([@sec-ep-deepseek-v3-auxiliary-loss]): $b_e\leftarrow b_e+\gamma\operatorname{sign}(\bar n-n_e)$에서 $n_e>\bar n$이면 Bias가 줄어든다. Bias는 Top-K 선택 점수에만 더하고, Combine Weight는 Bias가 없는 원래 Affinity로 계산한다.
 
 :::
 
@@ -2580,7 +2580,7 @@ MoE는 Parameter Capacity와 Token당 연산량을 분리해서, Parameter Capac
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: C. Hot Expert를 여러 GPU에 복제하고, GPU별 Load 합이 고르게 되도록 배치한다
 
-해설(17절, 22.6절): Expert별 Load는 그대로 두고 Redundant Expert로 Hot Expert의 Token을 여러 GPU에 나누며, 복제본을 포함한 배치로 GPU Balance를 맞춘다.
+해설([@sec-ep-load-imbalance-straggler], [@sec-cluster-eplb-hot-expert]): Expert별 Load는 그대로 두고 Redundant Expert로 Hot Expert의 Token을 여러 GPU에 나누며, 복제본을 포함한 배치로 GPU Balance를 맞춘다.
 
 :::
 

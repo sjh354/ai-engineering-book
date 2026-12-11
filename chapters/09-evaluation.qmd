@@ -79,7 +79,7 @@ def paired_bootstrap(a, b, n_boot=10_000, seed=0):
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 동일한 Token·비용 Budget의 Single-Agent와 비교한다.
 
-해설(15.3절): Multi-Agent가 더 많은 Token과 추론 시간을 써서 좋아진 것인지 구분하려면 확장된 Token Budget의 Single-Agent(실험 B)와 비교해야 한다.
+해설([@sec-mas-ablation-study]): Multi-Agent가 더 많은 Token과 추론 시간을 써서 좋아진 것인지 구분하려면 확장된 Token Budget의 Single-Agent(실험 B)와 비교해야 한다.
 
 :::
 

@@ -25,7 +25,7 @@ Knowledge Distillation은 다음과 같은 문제를 해결하는 데 사용된�
 
 이 질문들을 하나로 연결하는 것이 Knowledge Distillation이다.
 
-## Part 1. Knowledge Distillation의 본질
+## Part 1. Knowledge Distillation의 본질 {#sec-kd-knowledge-distillation}
 
 ### 1.1 Teacher–Student 구조
 
@@ -51,7 +51,7 @@ Student가 단순히 정답을 맞히는 것을 넘어 Teacher가 입력을 처�
 
 동일한 크기의 모델, 동일한 모델의 과거 Checkpoint, 서로 다른 Architecture 사이에서도 가능하다.
 
-### 1.2 Dark Knowledge
+### 1.2 Dark Knowledge {#sec-kd-dark-knowledge}
 
 고양이 이미지를 분류하는 모델을 생각해 보자.
 
@@ -101,7 +101,7 @@ Hard label은 고양이가 정답이라는 사실만 알려준다.
 
 물론 Teacher의 확률 분포가 항상 실제 의미적 유사성을 정확히 나타내는 것은 아니다. Teacher가 가진 편향이나 오류도 함께 전달될 수 있다.
 
-### 1.3 LLM에서의 Dark Knowledge
+### 1.3 LLM에서의 Dark Knowledge {#sec-kd-llm-dark-knowledge}
 
 다음 문장을 생각해 보자.
 
@@ -316,7 +316,7 @@ Teacher가 Frozen 상태라면 $H(p)$는 상수다.
 
 $$ \nabla_\theta D_{KL}(p\|q_\theta) =\nabla_\theta H(p,q_\theta) $$
 
-즉, Teacher가 고정되어 있을 때 Soft-label Cross Entropy를 최소화하는 것과 Forward KL(Part 4에서 정의)을 최소화하는 것은 Gradient 관점에서 동일하다.
+즉, Teacher가 고정되어 있을 때 Soft-label Cross Entropy를 최소화하는 것과 Forward KL([@sec-kd-forward-kl-reverse-kl]에서 정의)을 최소화하는 것은 Gradient 관점에서 동일하다.
 
 ### 3.4 KL Divergence 계산기
 
@@ -384,11 +384,11 @@ $$ D_{KL}(p\|q)\neq D_{KL}(q\|p) $$
 
 이 비대칭성이 LLM Distillation에서 매우 중요하다.
 
-## Part 4. Forward KL vs Reverse KL
+## Part 4. Forward KL vs Reverse KL {#sec-kd-forward-kl-reverse-kl}
 
-### 4.1 두 목적 함수의 차이
+### 4.1 두 목적 함수의 차이 {#sec-kd-kl-objectives}
 
-Teacher distribution을 $p$, Student distribution을 $q_\theta$라고 정의하자. 여기서 $y$는 분포에서 뽑은 샘플(Token 또는 Sequence)이다. Part 1, 7, 8에서 입력 Prompt를 가리키는 $x$와 구분하기 위해 $y$를 쓴다.
+Teacher distribution을 $p$, Student distribution을 $q_\theta$라고 정의하자. 여기서 $y$는 분포에서 뽑은 샘플(Token 또는 Sequence)이다. [@sec-kd-knowledge-distillation], 7, 8에서 입력 Prompt를 가리키는 $x$와 구분하기 위해 $y$를 쓴다.
 
 Forward KL:
 
@@ -402,7 +402,7 @@ Forward KL은 Teacher가 높은 확률을 부여하는 영역을 Student가 놓�
 
 Reverse KL은 Student가 Teacher의 확률이 낮은 영역에 확률을 부여하는 것에 민감하다.
 
-### 4.2 Mode Covering과 Mode Seeking
+### 4.2 Mode Covering과 Mode Seeking {#sec-kd-mode-covering-mode-seeking}
 
 Teacher가 두 개의 Mode를 가진 분포이고 Student가 하나의 Gaussian만 표현할 수 있다고 가정하자.
 
@@ -560,7 +560,7 @@ Forward KL은 Teacher의 여러 전략을 포괄하도록 압력을 가한다. R
 | Token 수준 Reverse KL, On-policy Prefix | Student가 생성한 Prefix를 고정하고 각 위치의 다음 Token 분포끼리 비교 | GKD, Thinking Machines의 On-Policy Distillation |
 | Token 수준 Reverse KL, Teacher forcing Prefix | Dataset 또는 Teacher가 생성한 Prefix를 고정하고 각 위치의 다음 Token 분포끼리 비교 | 고정 Dataset 위의 Logit KD |
 
-Token 수준 Reverse KL이 Sequence 수준에서도 같은 Mode seeking 효과를 낸다고 단정할 수는 없다. 12.2절 `reverse_kl`과 12.6절 코드는 위치마다 다음 Token 분포 하나만 비교하고, 한 위치의 어휘 분포에서 Mode seeking이 나타나는 것과 여러 풀이 전략 중 하나를 선택하는 것은 다른 층위의 현상이다. 8.6절에서 보듯이 Sequence 수준 Reverse KL의 Gradient 중 미래 Token에 대한 항은 Token 수준 방법이 버리며, Sequence 수준의 효과는 Student가 직접 생성한 Prefix 위에서 학습하는 On-policy 샘플링과 결합될 때 주로 나타난다(Part 8). Teacher forcing 데이터 위에서는 Token 수준의 Forward KL과 Reverse KL 차이가 예상보다 작다는 보고도 있으므로(Wu et al. 2024, "Rethinking Kullback-Leibler Divergence in Knowledge Distillation for Large Language Models"), 이 절의 직관은 Sequence 수준 분포를 가정한 개념도로 받아들이는 것이 안전하다. 해당 논문의 세부 결론은 이 책에서 원문으로 다시 확인하지 못했다.
+Token 수준 Reverse KL이 Sequence 수준에서도 같은 Mode seeking 효과를 낸다고 단정할 수는 없다. [@sec-kd-reverse-kl-jsd] `reverse_kl`과 [@sec-kd-on-policy-implementation] 코드는 위치마다 다음 Token 분포 하나만 비교하고, 한 위치의 어휘 분포에서 Mode seeking이 나타나는 것과 여러 풀이 전략 중 하나를 선택하는 것은 다른 층위의 현상이다. [@sec-kd-sequence-level-gradient-token]에서 보듯이 Sequence 수준 Reverse KL의 Gradient 중 미래 Token에 대한 항은 Token 수준 방법이 버리며, Sequence 수준의 효과는 Student가 직접 생성한 Prefix 위에서 학습하는 On-policy 샘플링과 결합될 때 주로 나타난다([@sec-kd-on-policy]). Teacher forcing 데이터 위에서는 Token 수준의 Forward KL과 Reverse KL 차이가 예상보다 작다는 보고도 있으므로(Wu et al. 2024, "Rethinking Kullback-Leibler Divergence in Knowledge Distillation for Large Language Models"), 이 절의 직관은 Sequence 수준 분포를 가정한 개념도로 받아들이는 것이 안전하다. 해당 논문의 세부 결론은 이 책에서 원문으로 다시 확인하지 못했다.
 
 ### 4.4 Jensen–Shannon Divergence
 
@@ -684,7 +684,7 @@ Temperature=1 기준. Gradient descent는 Gradient의 반대 방향으로 파라
 
 Student가 Teacher보다 높은 확률을 부여하는 Token은 확률을 낮추도록 학습하고, 낮은 확률을 부여하는 Token은 확률을 높이도록 학습한다.
 
-### 5.4 왜 Temperature의 제곱을 곱하는가?
+### 5.4 왜 Temperature의 제곱을 곱하는가? {#sec-kd-temperature}
 
 높은 Temperature에서 지수 함수를 Taylor expansion하면:
 
@@ -767,7 +767,7 @@ Teacher Logit은 $(8,5,3,0,-2)$, Student Logit은 $(4,4,2,1,0)$이다. $\tau=1$�
 
 $$ D_{KL}(p\|q)=-\sum_i p_i\log\left(1+\frac{\epsilon_i}{p_i}\right) \approx-\sum_i p_i\left(\frac{\epsilon_i}{p_i}-\frac{\epsilon_i^2}{2p_i^2}\right) =\frac12\sum_i\frac{(p_i-q_i)^2}{p_i} $$
 
-여기에 5.4절의 $p_i\approx1/V$와 $q_i-p_i\approx\frac{(z_i-\bar z)-(u_i-\bar u)}{V\tau}$를 대입하면 $\frac{V}{2}\sum_i(q_i-p_i)^2$이 되고, $\tau^2$를 곱하면 다음 식이 된다.
+여기에 [@sec-kd-temperature]의 $p_i\approx1/V$와 $q_i-p_i\approx\frac{(z_i-\bar z)-(u_i-\bar u)}{V\tau}$를 대입하면 $\frac{V}{2}\sum_i(q_i-p_i)^2$이 되고, $\tau^2$를 곱하면 다음 식이 된다.
 
 $$ \tau^2D_{KL}(p\|q) \approx \frac1{2V} \sum_i \left[ (z_i-\bar z)-(u_i-\bar u) \right]^2 $$
 
@@ -802,7 +802,7 @@ Reverse KL에서는 Student가 이미 거의 탐색하지 않는 Token에 대한
 
 ## Part 12. 실제 PyTorch Knowledge Distillation 구현
 
-### 12.1 가장 기본적인 Logit Distillation
+### 12.1 가장 기본적인 Logit Distillation {#sec-kd-logit-distillation}
 
 다음 코드는 분류 모델과 LLM 모두에 활용할 수 있는 기본 Loss 구현이다.
 
@@ -844,7 +844,7 @@ $$ D_{KL}(p\|q) $$
 
 첫 번째 인자가 Student의 Log probability이고 두 번째 인자가 Teacher의 Probability라는 점이 직관적인 수학 표기 순서와 다르다.
 
-### 12.2 Reverse KL과 JSD 구현
+### 12.2 Reverse KL과 JSD 구현 {#sec-kd-reverse-kl-jsd}
 
 ```python
 import math
@@ -999,7 +999,7 @@ def train_step(
 
 이 코드는 원리 이해를 위한 구현이다. Boolean indexing과 FP32 변환 때문에 대형 Vocabulary에서는 상당한 추가 메모리를 사용할 수 있다.
 
-### 12.5 실제 모델 로딩
+### 12.5 실제 모델 로딩 {#sec-kd-model-loading}
 
 동일한 모델 Family에서 서로 다른 크기의 모델을 사용하면 Tokenizer 및 Vocabulary 정렬 문제를 줄일 수 있다.
 
@@ -1053,7 +1053,7 @@ optimizer = torch.optim.AdamW(
 
 위 코드는 간단한 BF16 학습 예시다. Optimizer state의 FP32 유지가 필요한 실험에서는 FP32 master parameter를 사용하는 mixed-precision 구성이나 FSDP 등의 별도 설정을 적용해야 한다.
 
-### 12.6 On-policy Distillation 구현
+### 12.6 On-policy Distillation 구현 {#sec-kd-on-policy-implementation}
 
 기본적인 GKD 형태의 On-policy 학습은 다음과 같이 구현할 수 있다.
 
@@ -1109,7 +1109,7 @@ def on_policy_step(
 
 이 구현은 Student가 생성한 Sequence에서 Token-level Reverse KL을 계산한다.
 
-Sampling 과정을 미분하지 않기 때문에 Part 8에서 유도한 정확한 Sequence-level Reverse KL Policy Gradient와는 다르다. 8.6절의 분해에서 첫 번째 항(Token-level 항)만 계산하고 미래 Token의 Reward-to-go 항은 버린다. 또한 `.mean()`은 위치별 KL을 Token 수로 나누므로 8.6절의 합 $\sum_t$와는 상수배만큼 차이가 난다.
+Sampling 과정을 미분하지 않기 때문에 [@sec-kd-on-policy]에서 유도한 정확한 Sequence-level Reverse KL Policy Gradient와는 다르다. [@sec-kd-sequence-level-gradient-token]의 분해에서 첫 번째 항(Token-level 항)만 계산하고 미래 Token의 Reward-to-go 항은 버린다. 또한 `.mean()`은 위치별 KL을 Token 수로 나누므로 [@sec-kd-sequence-level-gradient-token]의 합 $\sum_t$와는 상수배만큼 차이가 난다.
 
 위치별 Reverse KL을 추정하는 방법은 두 가지다. 위 코드는 각 위치에서 Vocabulary 전체에 대한 합 $\sum_v q_\theta(v|s_t)\log\frac{q_\theta(v|s_t)}{p_T(v|s_t)}$를 계산한다. 다른 방법은 Student가 실제로 Sampling한 Token $y_t$ 하나의 Log ratio $\log q_\theta(y_t|s_t)-\log p_T(y_t|s_t)=-r_t$만 쓰는 것이다. $y_t\sim q_\theta(\cdot|s_t)$이므로 $\mathbb E[-r_t]$가 곧 전체 Vocabulary KL이고, 전자는 후자의 위치별 기댓값을 정확히 계산한 것이다. 후자는 $-r_t$를 Reward로 두고 REINFORCE 형태로 학습한다.
 
@@ -1120,7 +1120,7 @@ Sampling 과정을 미분하지 않기 때문에 Part 8에서 유도한 정확�
 | 분산 | 위치 안에서는 Sampling 분산 없음 | 위치마다 Token 1개로 추정하므로 큼 |
 | 10,000 tok/s 전송량 | BF16, $V=128{,}256$에서 약 20.52 Gbps | FP32 값 1개에서 약 0.32 Mbps |
 
-전송량은 14.6절의 식 $BW=R_{\text{tokens}}Vb$에서 $V$ 자리에 1을 넣은 값이며 프로토콜 오버헤드는 제외했다. 샘플 Token 방식은 Teacher Pool이 Logit 대신 Token당 숫자 하나만 돌려주면 되므로 14.6절의 Pool 간 대역폭 문제가 사실상 사라진다. 대신 같은 학습 신호를 얻으려면 더 많은 Rollout이 필요하다. Thinking Machines의 On-Policy Distillation 글(8.6절)은 이 샘플 Token 방식을 썼다.
+전송량은 [@sec-kd-pool]의 식 $BW=R_{\text{tokens}}Vb$에서 $V$ 자리에 1을 넣은 값이며 프로토콜 오버헤드는 제외했다. 샘플 Token 방식은 Teacher Pool이 Logit 대신 Token당 숫자 하나만 돌려주면 되므로 [@sec-kd-pool]의 Pool 간 대역폭 문제가 사실상 사라진다. 대신 같은 학습 신호를 얻으려면 더 많은 Rollout이 필요하다. Thinking Machines의 On-Policy Distillation 글([@sec-kd-sequence-level-gradient-token])은 이 샘플 Token 방식을 썼다.
 
 Production에서는 Batch rollout, EOS 및 Padding masking, Rollout engine의 Weight synchronization 등을 추가해야 한다.
 
@@ -1268,7 +1268,7 @@ $$ \mathcal L_{\text{attn}} =\frac1{BHS^2}\|A_T-A_S\|_F^2 $$
 
 Head 수가 다르면 Head grouping, averaging, projection 등의 정렬 방법이 필요하다.
 
-또한 Chapter 3에서 공부한 FlashAttention과 연결되는 중요한 문제가 있다.
+또한 [@sec-extended-architectures]에서 공부한 FlashAttention과 연결되는 중요한 문제가 있다.
 
 FlashAttention은 전체 $S\times S$ Attention matrix를 HBM에 저장하지 않음으로써 효율성을 얻는다.
 
@@ -1295,7 +1295,7 @@ Batch=1, BF16, 단일 모델 기준. Teacher와 Student 양쪽의 Attention matr
 
 ## Part 7. Sequence-level Distillation
 
-### 7.1 Token-level KD와의 차이
+### 7.1 Token-level KD와의 차이 {#sec-kd-token-level-kd}
 
 지금까지는 Teacher의 확률 분포에 직접 접근할 수 있다고 가정했다.
 
@@ -1363,7 +1363,7 @@ Teacher가 고정되어 있으므로 첫 번째 항은 상수다.
 | Teacher GPU 운영  | 필요할 수 있음           | API 사용 가능                       | API 사용 가능    |
 | 데이터 저장          | Logits 또는 Features | Text와 위치별 상위 k개 Token·logprob   | Text         |
 
-Gray-box는 14.3절 Top-K Logit Cache와 같은 형태의 Sparse target을 API가 대신 만들어 주는 경우다. 꼬리 확률 처리와 편향 문제도 14.3절과 같다.
+Gray-box는 [@sec-kd-top-k-logit-distillation] Top-K Logit Cache와 같은 형태의 Sparse target을 API가 대신 만들어 주는 경우다. 꼬리 확률 처리와 편향 문제도 [@sec-kd-top-k-logit-distillation]과 같다.
 
 Teacher의 응답을 Text로 저장한 후 Student의 Tokenizer로 다시 Tokenization하면 되므로 Black-box 방식의 Sequence-level KD는 Teacher와 Student의 Tokenizer가 달라도 사용할 수 있다.
 
@@ -1392,9 +1392,9 @@ Student:  [unbel] [ievably]             (2 Token)
 | Hidden 공간 투영 | Teacher와 Student의 Hidden state를 서로의 공간으로 투영해 같은 Output head로 확률을 계산한 뒤 비교한다. | Dual-Space Knowledge Distillation(DSKD), 2024 |
 | Token 정렬 | 편집 거리로 두 Tokenization의 Token을 짝지은 뒤 짝지어진 위치에서 분포를 맞춘다. | Wan et al. 2024의 Knowledge Fusion(MinED) |
 
-세 방법 모두 같은 Tokenizer를 쓰는 Logit KD보다 구현이 복잡하고, 정렬 과정에서 정보가 손실된다. Tokenizer가 같거나 Vocabulary 일부만 다를 때는 12.5절처럼 공통 Token 범위로 Logit을 잘라 쓰는 편이 단순하다. Cross-tokenizer 방법은 Model Family가 다르고 Logit 신호가 꼭 필요한 경우에 고려한다.
+세 방법 모두 같은 Tokenizer를 쓰는 Logit KD보다 구현이 복잡하고, 정렬 과정에서 정보가 손실된다. Tokenizer가 같거나 Vocabulary 일부만 다를 때는 [@sec-kd-model-loading]처럼 공통 Token 범위로 Logit을 잘라 쓰는 편이 단순하다. Cross-tokenizer 방법은 Model Family가 다르고 Logit 신호가 꼭 필요한 경우에 고려한다.
 
-## Part 8. On-policy Distillation
+## Part 8. On-policy Distillation {#sec-kd-on-policy}
 
 이 부분부터는 Distillation이 Reinforcement Learning과 직접적으로 연결된다.
 
@@ -1428,7 +1428,7 @@ flowchart LR
 
 이러한 학습과 추론 사이의 Prefix distribution mismatch를 Exposure Bias라고 한다.
 
-### 8.2 Off-policy와 On-policy
+### 8.2 Off-policy와 On-policy {#sec-kd-off-vs-on-policy}
 
 Off-policy Distillation에서는 Teacher나 기존 Dataset이 생성한 Sequence를 사용한다.
 
@@ -1453,7 +1453,7 @@ flowchart TB
 
 핵심은 Teacher가 잘하는 상황만 학습하는 것이 아니라 Student가 실제로 어려움을 겪는 상황에서도 학습한다는 것이다.
 
-### 8.3 Generalized Knowledge Distillation
+### 8.3 Generalized Knowledge Distillation {#sec-kd-generalized-knowledge-distillation}
 
 GKD는 고정 Dataset과 Student-generated Dataset을 혼합한다.
 
@@ -1493,7 +1493,7 @@ viewof gkd_rho = Inputs.range([0, 100], {value: 50, step: 1, label: "Student rol
 
 기존 학습 데이터의 안정성과 Student rollout의 적응성을 함께 활용한다.
 
-### 8.4 중요한 수학적 차이: On-policy KD와 Policy Gradient
+### 8.4 중요한 수학적 차이: On-policy KD와 Policy Gradient {#sec-kd-policy-kd-policy-gradient}
 
 여기서 매우 중요한 구분이 있다.
 
@@ -1526,13 +1526,13 @@ $$ \boxed{ \nabla_\theta J = \mathbb E_{y\sim q_\theta} \left[ \log\frac{q_\thet
 
 이것은 REINFORCE 형태의 Policy Gradient다.
 
-### 8.5 Reinforcement Learning으로 해석하기
+### 8.5 Reinforcement Learning으로 해석하기 {#sec-kd-reinforcement-learning}
 
 Teacher 기반 Token reward를 다음과 같이 정의할 수 있다.
 
 $$ r_t= \log p_T(y_t|s_t) -\log q_\theta(y_t|s_t) $$
 
-일반적인 RL의 Reward는 환경이 주는 값이라 Policy 파라미터와 무관하다. 반면 $r_t$에는 $\log q_\theta$가 들어 있으므로 Reward 자체가 학습 대상 파라미터 $\theta$에 의존한다. 8.4절 Gradient에 처음 나타난 $+1$ 항이 바로 이 의존성을 미분한 결과이고, Score function 항등식 때문에 기댓값에서 사라진다.
+일반적인 RL의 Reward는 환경이 주는 값이라 Policy 파라미터와 무관하다. 반면 $r_t$에는 $\log q_\theta$가 들어 있으므로 Reward 자체가 학습 대상 파라미터 $\theta$에 의존한다. [@sec-kd-policy-kd-policy-gradient] Gradient에 처음 나타난 $+1$ 항이 바로 이 의존성을 미분한 결과이고, Score function 항등식 때문에 기댓값에서 사라진다.
 
 전체 Reward:
 
@@ -1578,15 +1578,15 @@ Teacher의 Token-level feedback은 마지막 정답에만 Reward를 부여하는
 
 그러나 Teacher가 항상 정확한 Reward를 제공하는 것은 아니며, Teacher와 Student의 능력 및 생성 스타일 차이가 크면 학습이 불안정해질 수 있다.
 
-### 8.6 Sequence-level Gradient의 Token 분해
+### 8.6 Sequence-level Gradient의 Token 분해 {#sec-kd-sequence-level-gradient-token}
 
-8.4절의 Gradient를 Token 단위로 풀어 쓰면 Token-level On-policy KD가 무엇을 버리는지 정확히 보인다.
+[@sec-kd-policy-kd-policy-gradient]의 Gradient를 Token 단위로 풀어 쓰면 Token-level On-policy KD가 무엇을 버리는지 정확히 보인다.
 
-8.5절의 정의를 쓰면 $\log\frac{q_\theta(y|x)}{p_T(y|x)}=-\sum_t r_t$이고, $\nabla_\theta\log q_\theta(y|x)=\sum_t\nabla_\theta\log q_\theta(y_t|s_t)$이다. 이를 8.4절 결과에 대입하면:
+[@sec-kd-reinforcement-learning]의 정의를 쓰면 $\log\frac{q_\theta(y|x)}{p_T(y|x)}=-\sum_t r_t$이고, $\nabla_\theta\log q_\theta(y|x)=\sum_t\nabla_\theta\log q_\theta(y_t|s_t)$이다. 이를 [@sec-kd-policy-kd-policy-gradient] 결과에 대입하면:
 
 $$ \nabla_\theta J =-\mathbb E_{y\sim q_\theta} \left[ \sum_t\nabla_\theta\log q_\theta(y_t|s_t) \sum_{t'}r_{t'} \right] $$
 
-$t'<t$인 항은 기댓값이 0이다. $r_{t'}$는 $y_{\le t'}$에만 의존하고 이 Token들은 모두 Prefix $s_t$ 안에 있으므로, $s_t$를 고정하고 $y_t$에 대한 기댓값을 먼저 취하면 8.4절의 Score function 항등식에 의해 $\mathbb E_{y_t\sim q_\theta(\cdot|s_t)}[\nabla_\theta\log q_\theta(y_t|s_t)]=0$이 곱해진다. 따라서 위치 $t$의 Gradient에는 그 위치 이후의 Reward 합만 남는다.
+$t'<t$인 항은 기댓값이 0이다. $r_{t'}$는 $y_{\le t'}$에만 의존하고 이 Token들은 모두 Prefix $s_t$ 안에 있으므로, $s_t$를 고정하고 $y_t$에 대한 기댓값을 먼저 취하면 [@sec-kd-policy-kd-policy-gradient]의 Score function 항등식에 의해 $\mathbb E_{y_t\sim q_\theta(\cdot|s_t)}[\nabla_\theta\log q_\theta(y_t|s_t)]=0$이 곱해진다. 따라서 위치 $t$의 Gradient에는 그 위치 이후의 Reward 합만 남는다.
 
 $$ \nabla_\theta J =-\mathbb E_{y\sim q_\theta} \left[ \sum_t\nabla_\theta\log q_\theta(y_t|s_t)\,G_t \right], \qquad G_t=\sum_{t'\ge t}r_{t'} $$
 
@@ -1604,7 +1604,7 @@ $$ \nabla_\theta D_{KL}(q_\theta(\cdot|s_t)\|p_T(\cdot|s_t)) =\sum_v\nabla_\thet
 
 $$ \boxed{ \nabla_\theta J =\underbrace{\mathbb E_{y\sim q_\theta}\left[\sum_t\nabla_\theta D_{KL}\big(q_\theta(\cdot|s_t)\|p_T(\cdot|s_t)\big)\Big|_{s_t\text{ 고정}}\right]}_{\text{Token-level On-policy KD}} \;\underbrace{-\;\mathbb E_{y\sim q_\theta}\left[\sum_t\nabla_\theta\log q_\theta(y_t|s_t)\,G_{t+1}\right]}_{\text{미래 Token의 Reward-to-go 항}} } $$
 
-GKD의 Online 항(8.3절)과 12.6절 코드는 Student가 생성한 Prefix를 상수로 두고 첫 번째 항만 계산한다. 두 번째 항은 "지금 이 Token을 고르면 이후 Token들에서 Teacher와 얼마나 멀어지는가"를 반영하는데, Token-level 방법은 이 항을 버린다. RL 용어로는 Discount factor $\gamma=0$으로 두고 바로 다음 Token만 최적화하는 것과 같다.
+GKD의 Online 항([@sec-kd-generalized-knowledge-distillation])과 [@sec-kd-on-policy-implementation] 코드는 Student가 생성한 Prefix를 상수로 두고 첫 번째 항만 계산한다. 두 번째 항은 "지금 이 Token을 고르면 이후 Token들에서 Teacher와 얼마나 멀어지는가"를 반영하는데, Token-level 방법은 이 항을 버린다. RL 용어로는 Discount factor $\gamma=0$으로 두고 바로 다음 Token만 최적화하는 것과 같다.
 
 **작은 예시.** 두 Token으로 이루어진 Sequence를 생각한다. 첫 Token은 A 또는 B이고 Teacher는 둘에 각각 0.5를 준다. A 다음에는 Teacher의 두 번째 Token 분포가 $(0.9, 0.1)$이고 B 다음에는 $(0.5, 0.5)$이다. Student는 첫 Token 확률 $q(A)$만 조절할 수 있고, 두 번째 Token에서는 항상 $(0.5, 0.5)$만 낼 수 있다고 가정한다.
 
@@ -1626,10 +1626,10 @@ Sequence-level 목적 함수는 Student가 뒤에서 따라갈 수 없는 Prefix
 
 [Qwen3 Technical Report](https://arxiv.org/abs/2505.09388)(2025)는 작은 모델을 큰 모델에서 Distillation으로 만드는 단계를 Strong-to-Weak Distillation이라고 부르고, 두 단계로 구성했다.
 
-1. Off-policy 단계: Teacher가 생성한 Thinking·Non-thinking 응답으로 Student의 기본 능력과 두 모드 전환을 학습한다(7.1절의 Sequence-level KD).
-2. On-policy 단계: Student가 직접 응답을 생성하고, 같은 Prefix에서 Teacher Logit과의 KL을 최소화한다(8.2절, 8.3절).
+1. Off-policy 단계: Teacher가 생성한 Thinking·Non-thinking 응답으로 Student의 기본 능력과 두 모드 전환을 학습한다([@sec-kd-token-level-kd]의 Sequence-level KD).
+2. On-policy 단계: Student가 직접 응답을 생성하고, 같은 Prefix에서 Teacher Logit과의 KL을 최소화한다([@sec-kd-off-vs-on-policy], [@sec-kd-generalized-knowledge-distillation]).
 
-같은 크기의 Student를 직접 강화학습한 경우와 비교했을 때, Distillation이 더 높은 성능을 약 10분의 1의 GPU 시간으로 달성했다고 보고했다(구체적인 GPU 시간 수치는 이 책에서 원문으로 다시 확인하지 않았다). Thinking Machines의 글은 Token별 Reverse KL을 Dense reward로 쓰는 단순한 구현으로 RL 대비 연산 효율을 보였다. 두 사례 모두 Part 8을 연구 주제가 아니라 실제 모델 학습 레시피로 쓴다는 점을 보여 준다. 18.2절에 관련 논문 목록을 정리했다.
+같은 크기의 Student를 직접 강화학습한 경우와 비교했을 때, Distillation이 더 높은 성능을 약 10분의 1의 GPU 시간으로 달성했다고 보고했다(구체적인 GPU 시간 수치는 이 책에서 원문으로 다시 확인하지 않았다). Thinking Machines의 글은 Token별 Reverse KL을 Dense reward로 쓰는 단순한 구현으로 RL 대비 연산 효율을 보였다. 두 사례 모두 [@sec-kd-on-policy]을 연구 주제가 아니라 실제 모델 학습 레시피로 쓴다는 점을 보여 준다. [@sec-kd-references]에 관련 논문 목록을 정리했다.
 
 ## Part 9. Reasoning Distillation
 
@@ -1712,7 +1712,7 @@ Reasoning Distillation에서 Verifier의 품질이 매우 중요한 이유다.
 
 수학에서는 정답을 비교하고, 코딩에서는 Unit test를 실행할 수 있다. 반면 주관적인 글쓰기나 복잡한 사실 판단은 정확한 자동 검증이 어렵다.
 
-### 9.5 DeepSeek-R1의 Distillation 사례
+### 9.5 DeepSeek-R1의 Distillation 사례 {#sec-kd-deepseek-r1-distillation}
 
 [DeepSeek-R1](https://arxiv.org/abs/2501.12948)은 강한 Reasoning 모델이 생성한 학습 데이터를 기존의 더 작은 Dense 모델에 학습시키는 방식을 공개했다.
 
@@ -1726,7 +1726,7 @@ $$ \text{Distillation}\neq\text{Weight Pruning} $$
 
 Architecture 자체가 서로 달라도 Sequence-level Distillation은 가능하다.
 
-다만 둘은 다른 기법일 뿐 함께 쓰지 못하는 것은 아니다. 큰 모델을 Pruning해 Student의 초기 Weight를 만들고 Distillation으로 성능을 회복하는 조합도 흔하며, Part 16에서 Llama 3.2와 Minitron 사례로 다룬다.
+다만 둘은 다른 기법일 뿐 함께 쓰지 못하는 것은 아니다. 큰 모델을 Pruning해 Student의 초기 Weight를 만들고 Distillation으로 성능을 회복하는 조합도 흔하며, [@sec-train-distillation]에서 Llama 3.2와 Minitron 사례로 다룬다.
 
 ## Part 10. Self-Distillation
 
@@ -1861,7 +1861,7 @@ $$ \boxed{ \mathcal L= \mathcal L_{\text{new task}} +\lambda D_{KL}(p_{\text{old
 
 ### 16.3 Pretraining 규모의 Logit Distillation
 
-2024년 이후 공개된 작은 LLM 중 상당수는 Logit Distillation을 Fine-tuning이 아니라 Pretraining 전체에 쓴다. One-hot Next-token 대신 Teacher의 분포(1.3절의 Dark Knowledge)를 Token마다 받으면 같은 Token 수에서 더 많은 정보를 얻는다는 것이 공통된 동기다.
+2024년 이후 공개된 작은 LLM 중 상당수는 Logit Distillation을 Fine-tuning이 아니라 Pretraining 전체에 쓴다. One-hot Next-token 대신 Teacher의 분포([@sec-kd-llm-dark-knowledge]의 Dark Knowledge)를 Token마다 받으면 같은 Token 수에서 더 많은 정보를 얻는다는 것이 공통된 동기다.
 
 | 모델 | Student 초기화 | Teacher 신호 | 학습 Token |
 | --- | --- | --- | --- |
@@ -1872,18 +1872,18 @@ $$ \boxed{ \mathcal L= \mathcal L_{\text{new task}} +\lambda D_{KL}(p_{\text{old
 
 수치는 각 기술 보고서와 공식 모델 카드에 공개된 값이다. Gemma 2 보고서는 Teacher를 "더 큰 언어 모델"이라고만 쓰고 이름을 밝히지 않았으며, 27B는 Distillation 없이 13T Token으로 처음부터 학습했다. 같은 보고서는 2B·9B를 Compute-optimal Token 수의 50배가 넘는 양으로 학습했고, Distillation을 학습 시간 단축보다 "사용 가능한 Token 수를 넘어서 학습하는 효과를 흉내 내기" 위해 썼다고 설명한다.
 
-Gemma 3의 방식은 14.3절의 Top-K 저장과 비교할 만하다. 상위 K개를 고정으로 자르지 않고 Teacher 확률에 비례해 256개를 Sampling하므로 Tail의 Token도 확률에 비례해 학습 신호에 들어온다. 저장·전송량은 Top-K와 같은 수준으로 유지된다. Sampling되지 않은 Token은 Target 확률을 0으로 두고 나머지를 재정규화한다.
+Gemma 3의 방식은 [@sec-kd-top-k-logit-distillation]의 Top-K 저장과 비교할 만하다. 상위 K개를 고정으로 자르지 않고 Teacher 확률에 비례해 256개를 Sampling하므로 Tail의 Token도 확률에 비례해 학습 신호에 들어온다. 저장·전송량은 Top-K와 같은 수준으로 유지된다. Sampling되지 않은 Token은 Target 확률을 0으로 두고 나머지를 재정규화한다.
 
-Post-training 단계에서도 같은 흐름이 있다. [Qwen3](https://arxiv.org/abs/2505.09388)는 0.6B\~14B Dense 모델과 30B-A3B MoE 모델을 Strong-to-Weak Distillation으로 학습했다. 먼저 Teacher 응답으로 Off-policy Distillation을 하고, 이어서 Student가 생성한 응답에 대해 Qwen3-32B 또는 Qwen3-235B-A22B의 Logit과 KL을 줄이는 On-policy Distillation(Part 8)을 한다. 보고서에 따르면 같은 Off-policy Checkpoint에서 출발한 Qwen3-8B에서 On-policy Distillation은 1,800 GPU-hour를 써서 AIME'24 Pass@1 74.4를 얻었고, RL은 17,920 GPU-hour를 써서 67.6을 얻었다. 약 1/10의 비용으로 더 높은 점수를 낸 것이다.
+Post-training 단계에서도 같은 흐름이 있다. [Qwen3](https://arxiv.org/abs/2505.09388)는 0.6B\~14B Dense 모델과 30B-A3B MoE 모델을 Strong-to-Weak Distillation으로 학습했다. 먼저 Teacher 응답으로 Off-policy Distillation을 하고, 이어서 Student가 생성한 응답에 대해 Qwen3-32B 또는 Qwen3-235B-A22B의 Logit과 KL을 줄이는 On-policy Distillation([@sec-kd-on-policy])을 한다. 보고서에 따르면 같은 Off-policy Checkpoint에서 출발한 Qwen3-8B에서 On-policy Distillation은 1,800 GPU-hour를 써서 AIME'24 Pass@1 74.4를 얻었고, RL은 17,920 GPU-hour를 써서 67.6을 얻었다. 약 1/10의 비용으로 더 높은 점수를 낸 것이다.
 
-### 16.4 Teacher는 클수록 좋은가: Capacity Gap과 Distillation Scaling Law
+### 16.4 Teacher는 클수록 좋은가: Capacity Gap과 Distillation Scaling Law {#sec-kd-teacher-capacity-gap-distillation}
 
 직관적으로는 Teacher가 강할수록 Student도 좋아질 것 같다. 그러나 여러 연구가 반대 현상을 보고했다.
 
 - [Cho & Hariharan (2019)](https://arxiv.org/abs/1910.01348)은 더 크고 정확한 Teacher가 반드시 더 좋은 Teacher는 아니라는 결과를 보였다. 작은 Student가 큰 Teacher의 분포를 따라갈 용량이 부족하기 때문이며, Teacher 학습을 일찍 멈춘(Early-stopped) Checkpoint를 쓰면 이 문제가 줄었다.
 - [Mirzadeh et al. (2020)](https://arxiv.org/abs/1902.03393)은 같은 Student를 더 큰 Teacher로 Distill하면 성능이 오히려 떨어지는 경우를 보이고, Teacher와 Student 사이에 중간 크기의 Teacher Assistant를 두어 두 단계로 Distill하는 TAKD를 제안했다.
 
-이 현상을 Capacity gap이라고 부른다. 4.2절의 그림처럼 Student의 표현 능력이 Teacher 분포를 담기에 부족하면 KL을 최소화한 해도 Teacher와 멀리 떨어진 타협점에 머문다. 이 경우 Student가 따라갈 수 있는 더 약한 Teacher의 분포가 오히려 더 좋은 학습 신호가 될 수 있다.
+이 현상을 Capacity gap이라고 부른다. [@sec-kd-mode-covering-mode-seeking]의 그림처럼 Student의 표현 능력이 Teacher 분포를 담기에 부족하면 KL을 최소화한 해도 Teacher와 멀리 떨어진 타협점에 머문다. 이 경우 Student가 따라갈 수 있는 더 약한 Teacher의 분포가 오히려 더 좋은 학습 신호가 될 수 있다.
 
 Apple의 [Distillation Scaling Laws](https://arxiv.org/abs/2502.08606)(Busbridge et al., 2025)는 이 관계를 LLM Pretraining 규모에서 Scaling law로 정리했다.
 
@@ -1892,7 +1892,7 @@ Apple의 [Distillation Scaling Laws](https://arxiv.org/abs/2502.08606)(Busbridge
 - Distillation이 Supervised 학습보다 나은 것은 Student의 연산량이나 Token 수가 Student 크기에 따라 정해지는 임계값보다 작을 때다. 충분한 데이터와 연산이 있으면 Distillation이 Supervised 학습보다 낮은 Cross-entropy에 도달하지 못한다.
 - 그 영역에서도 Teacher가 이미 있거나 Teacher를 여러 Student에 재사용할 때 Distillation이 유리하다. Student 하나를 위해 Teacher까지 새로 학습해야 한다면 대체로 Supervised 학습이 낫다.
 
-13.1절의 연산량 식을 함께 쓰면 Teacher 선택 기준을 세울 수 있다. Teacher Forward 비용 $2P_TN$은 Teacher를 이미 가지고 있어도 Student 학습 Token마다 든다(14.1절의 Offline cache를 쓰면 저장 비용으로 바뀐다). 따라서 Teacher는 "가장 큰 모델"이 아니라 Student가 따라갈 수 있는 범위 안에서 Cross-entropy가 충분히 낮은 모델을 고르고, 크기 차이가 크면 중간 크기 모델이나 Pruning으로 만든 초기 Weight(16.2절)를 함께 검토한다.
+[@sec-kd-teacher-student]의 연산량 식을 함께 쓰면 Teacher 선택 기준을 세울 수 있다. Teacher Forward 비용 $2P_TN$은 Teacher를 이미 가지고 있어도 Student 학습 Token마다 든다([@sec-kd-teacher-reuse]의 Offline cache를 쓰면 저장 비용으로 바뀐다). 따라서 Teacher는 "가장 큰 모델"이 아니라 Student가 따라갈 수 있는 범위 안에서 Cross-entropy가 충분히 낮은 모델을 고르고, 크기 차이가 크면 중간 크기 모델이나 Pruning으로 만든 초기 Weight([@sec-infer-pruning-distillation])를 함께 검토한다.
 
 ## Part 11. Diffusion Step Distillation
 
@@ -1900,7 +1900,7 @@ FLUX.2 Klein 4B처럼 4-step 정도로 이미지를 생성하는 모델을 이�
 
 LLM의 Knowledge Distillation이 주로 모델 크기나 Token당 연산량을 줄이는 데 사용된다면, Diffusion에서는 **동일한 모델 크기를 유지하면서 반복 실행 횟수를 줄이는 것**도 중요한 목표다.
 
-### 11.3 Progressive Distillation
+### 11.3 Progressive Distillation {#sec-kd-progressive-distillation}
 
 Salimans와 Ho의 [Progressive Distillation](https://arxiv.org/abs/2202.00512)은 Teacher의 두 번의 deterministic sampling step을 Student의 한 번의 step으로 근사하는 방식을 제안했다.
 
@@ -2016,7 +2016,7 @@ $$ \mathcal L_{\text{consistency}} =d\left( f_\theta(x_t,t), f_{\bar\theta}(\hat
 
 여기서 $\hat x_s$는 Teacher solver 등으로 계산한 인접 Trajectory point이며, $\bar\theta$는 Target network를 나타낸다.
 
-### 11.6 Distribution Matching과 Adversarial Distillation
+### 11.6 Distribution Matching과 Adversarial Distillation {#sec-kd-distribution-matching-adversarial-distillation}
 
 다른 접근 방식은 Teacher와 Student가 동일한 Trajectory를 따르는지보다 최종 생성 이미지의 분포가 일치하는지를 중점적으로 학습한다.
 
@@ -2028,13 +2028,13 @@ $$ p_{\text{student}}(x) \approx p_{\text{teacher}}(x) $$
 
 $$ D_{KL}(p_{\text{fake}}\|p_{\text{real}}) =\mathbb E_{z} \left[ \log p_{\text{fake}}(G_\theta(z))-\log p_{\text{real}}(G_\theta(z)) \right] $$
 
-Student 분포가 앞에 오므로 Part 4의 Reverse KL이다. $\theta$로 미분하면 $p_{\text{fake}}$ 자체가 $\theta$에 의존하는 항은 8.4절과 같은 Score function 항등식으로 기댓값이 0이 되고, $x=G_\theta(z)$를 통한 항만 남는다.
+Student 분포가 앞에 오므로 [@sec-kd-forward-kl-reverse-kl]의 Reverse KL이다. $\theta$로 미분하면 $p_{\text{fake}}$ 자체가 $\theta$에 의존하는 항은 [@sec-kd-policy-kd-policy-gradient]과 같은 Score function 항등식으로 기댓값이 0이 되고, $x=G_\theta(z)$를 통한 항만 남는다.
 
 $$ \nabla_\theta D_{KL} =\mathbb E_z \left[ \big(s_{\text{fake}}(x)-s_{\text{real}}(x)\big) \frac{\partial G_\theta(z)}{\partial\theta} \right], \qquad s(x)=\nabla_x\log p(x) $$
 
 $s(x)$는 Score, 즉 Log density의 $x$에 대한 Gradient다. Gradient descent는 생성 이미지 $x$를 $s_{\text{real}}-s_{\text{fake}}$ 방향, 즉 Teacher 분포의 밀도는 높아지고 현재 Student 분포의 밀도는 낮아지는 방향으로 움직인다.
 
-Score는 Noise가 없는 이미지 분포에서는 직접 구하기 어렵다. DMD는 11.2절처럼 $x_t=\alpha_tx+\sigma_t\epsilon$으로 Noise를 더한 뒤 여러 $t$에서 Score를 계산하고, Denoiser가 예측한 깨끗한 이미지 $\mu(x_t,t)$로부터 Score를 얻는다.
+Score는 Noise가 없는 이미지 분포에서는 직접 구하기 어렵다. DMD는 [@sec-arch-diffusion]처럼 $x_t=\alpha_tx+\sigma_t\epsilon$으로 Noise를 더한 뒤 여러 $t$에서 Score를 계산하고, Denoiser가 예측한 깨끗한 이미지 $\mu(x_t,t)$로부터 Score를 얻는다.
 
 $$ s(x_t,t)=-\frac{x_t-\alpha_t\mu(x_t,t)}{\sigma_t^2} $$
 
@@ -2047,7 +2047,7 @@ $$ \boxed{ \nabla_\theta D_{KL} \approx\mathbb E_{z,t,x_t} \left[ w_t\alpha_t \b
 
 $w_t$는 Noise level마다 Gradient 크기를 맞추는 가중치다. 두 Score 모델로는 Backpropagation하지 않고 차이 값을 상수로 취급해 $\partial G/\partial\theta$에만 곱한다.
 
-Reverse KL만 쓰면 4.2절의 Mode seeking 때문에 Generator가 일부 Mode로 몰릴 수 있다. DMD는 이를 막으려고 Regression loss를 더한다. Teacher의 ODE Solver로 Noise $z$와 이미지 $y$의 쌍을 미리 만들어 두고, $G_\theta(z)$가 $y$와 가깝도록 LPIPS로 학습한다(기본 가중치 0.25). 논문은 ImageNet 64×64에서 한 번의 Forward로 FID 2.62를 보고했고, 이는 512번의 Forward를 쓰는 EDM Teacher의 2.32에 근접한 값이다.
+Reverse KL만 쓰면 [@sec-kd-mode-covering-mode-seeking]의 Mode seeking 때문에 Generator가 일부 Mode로 몰릴 수 있다. DMD는 이를 막으려고 Regression loss를 더한다. Teacher의 ODE Solver로 Noise $z$와 이미지 $y$의 쌍을 미리 만들어 두고, $G_\theta(z)$가 $y$와 가깝도록 LPIPS로 학습한다(기본 가중치 0.25). 논문은 ImageNet 64×64에서 한 번의 Forward로 FID 2.62를 보고했고, 이는 512번의 Forward를 쓰는 EDM Teacher의 2.32에 근접한 값이다.
 
 [DMD2](https://arxiv.org/abs/2405.14867)는 다음을 바꿨다.
 
@@ -2073,19 +2073,19 @@ Reverse KL만 쓰면 4.2절의 Mode seeking 때문에 Generator가 일부 Mode�
 
 DMD 계열과 Adversarial 계열 모두 Student가 Teacher의 Trajectory를 한 점씩 따라가게 하지 않고 최종 생성 분포를 맞춘다. DMD는 두 Score의 차이로 Reverse KL Gradient를 직접 계산하고, Adversarial 방법은 Discriminator로 분포 차이를 간접적으로 추정한다. DMD2는 두 방식을 함께 쓴다.
 
-11.3\~11.7절의 방법을 학습 대상으로 비교하면 다음과 같다.
+[@sec-kd-progressive-distillation]\~[@sec-kd-classifier-free-guidance-distillation]의 방법을 학습 대상으로 비교하면 다음과 같다.
 
 | 방법                       | 주요 학습 대상           | 대표 사례 |
 | ------------------------ | ------------------ | ------ |
 | Progressive Distillation | 여러 Solver step의 결과 | Progressive Distillation |
-| Consistency Distillation | Trajectory 사이의 일관성 | Consistency Models, LCM(18.3절) |
+| Consistency Distillation | Trajectory 사이의 일관성 | Consistency Models, LCM([@sec-kd-references]) |
 | Distribution Matching    | 최종 생성 분포 (Reverse KL) | DMD, DMD2 |
 | Guidance Distillation    | Guided prediction  | Guided Diffusion Distillation |
 | Adversarial Distillation | Discriminator가 판정하는 생성 분포 | SDXL Turbo(ADD), SD3-Turbo·FLUX.1 \[schnell\] (LADD) |
 
 이 방법들은 서로 배타적이지 않으며 실제 학습 레시피에서는 여러 목적 함수를 결합할 수 있다.
 
-### 11.7 Classifier-Free Guidance Distillation
+### 11.7 Classifier-Free Guidance Distillation {#sec-kd-classifier-free-guidance-distillation}
 
 일반적인 CFG는 Conditional prediction과 Unconditional prediction을 결합한다.
 
@@ -2101,7 +2101,7 @@ $$ \mathcal L_{\text{guidance}} =\|v_S(x_t,t,c,w)-v_{\text{CFG}}\|^2 $$
 
 단, 실제 속도 향상은 CFG batching, 모델 구조, Kernel efficiency 등에 따라 달라진다.
 
-### 11.8 실제 추론 속도 개선 계산
+### 11.8 실제 추론 속도 개선 계산 {#sec-kd-diffusion-speedup}
 
 #### Diffusion Step Distillation 속도 계산기
 
@@ -2146,7 +2146,7 @@ viewof diff_fixed = Inputs.range([0, 5000], {value: 600, step: 50, label: "Text 
 
 Teacher와 Student의 모델 1회 실행 비용이 같다는 가정이다.
 
-Chapter 5에서 공부한 Amdahl's Law와 동일한 원리가 적용된다.
+[@sec-distributed-basics]에서 공부한 Amdahl's Law와 동일한 원리가 적용된다.
 
 28-step을 4-step으로 줄였다고 전체 추론이 반드시 7배 빨라지는 것은 아니다.
 
@@ -2158,7 +2158,7 @@ Chapter 5에서 공부한 Amdahl's Law와 동일한 원리가 적용된다.
 
 Distillation은 Student의 배포 비용을 줄이기 위한 방법이지만, 학습 자체는 일반적인 SFT보다 더 비쌀 수 있다.
 
-### 13.1 Teacher와 Student의 연산량
+### 13.1 Teacher와 Student의 연산량 {#sec-kd-teacher-student}
 
 Dense 모델의 Token당 FLOPs 근사식:
 
@@ -2331,7 +2331,7 @@ viewof logit_v = Inputs.range([32000, 262144], {value: 128256, step: 1, label: "
 
 각 항목은 개별 Tensor 구성의 크기다. 실제 Peak memory에서는 여러 Tensor가 동시에 존재할 수 있다.
 
-여기서 Chapter 2의 Kernel Fusion과 Tiling이 다시 등장한다.
+여기서 [@sec-cuda-triton]의 Kernel Fusion과 Tiling이 다시 등장한다.
 
 ### 13.4 Chunked 및 Fused KL
 
@@ -2361,7 +2361,7 @@ $$ [B,S,V]\rightarrow[C,V] $$
 
 ### 13.5 Tensor Parallel Vocabulary Distillation
 
-Chapter 7에서 공부한 Vocabulary Parallelism을 활용할 수도 있다.
+[@sec-distributed-operations]에서 공부한 Vocabulary Parallelism을 활용할 수도 있다.
 
 TP=4라면:
 
@@ -2405,7 +2405,7 @@ Teacher와 Student의 Vocabulary shard 배치가 일치한다는 가정이 필�
 
 ## Part 14. Offline Logit Cache와 분산 Distillation 시스템
 
-### 14.1 Teacher를 매번 실행해야 하는가?
+### 14.1 Teacher를 매번 실행해야 하는가? {#sec-kd-teacher-reuse}
 
 Offline Dataset에 대해 Teacher가 고정되어 있다면 Logit을 미리 계산해 저장할 수 있다.
 
@@ -2442,7 +2442,7 @@ $$ 10^8\times128256\times2 \approx25.65\text{ TB} $$
 
 상당히 큰 데이터셋이 된다.
 
-### 14.3 Top-K Logit Distillation
+### 14.3 Top-K Logit Distillation {#sec-kd-top-k-logit-distillation}
 
 Teacher의 모든 Vocabulary Logit을 저장하는 대신 상위 K개의 Token ID와 Logit만 저장할 수 있다.
 
@@ -2547,11 +2547,11 @@ flowchart TB
 
 Student의 최신 Weight를 Rollout pool에 동기화한다. GPU 수는 역할 분리 원리를 설명하기 위한 예시다.
 
-이 구조에서는 Chapter 4의 Serving 최적화와 Chapter 10의 분산 학습 최적화가 동시에 필요하다.
+이 구조에서는 [@sec-serving-engine]의 Serving 최적화와 [@sec-multidimensional-parallelism]의 분산 학습 최적화가 동시에 필요하다.
 
 Rollout pool은 Autoregressive Decode를 효율적으로 수행해야 하고, Teacher pool은 완성된 Sequence를 한 번의 Batched Forward로 Scoring할 수 있으며, Student training pool은 Backward와 Optimizer step을 효율적으로 수행해야 한다.
 
-### 14.6 Pool 간 네트워크 병목
+### 14.6 Pool 간 네트워크 병목 {#sec-kd-pool}
 
 Teacher가 전체 Vocabulary Logit을 다른 서버로 전송한다고 가정하자.
 
@@ -2619,7 +2619,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 정답 이외 클래스의 확률에 담긴 정보
 
-해설(1.2절): Soft label에서 정답이 아닌 클래스의 확률에도 클래스 사이의 관계 같은 정보가 담겨 있고, 이를 Dark Knowledge라고 부른다.
+해설([@sec-kd-dark-knowledge]): Soft label에서 정답이 아닌 클래스의 확률에도 클래스 사이의 관계 같은 정보가 담겨 있고, 이를 Dark Knowledge라고 부른다.
 
 :::
 
@@ -2633,7 +2633,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 약 1/16로 작아진다
 
-해설(5.4절): 높은 Temperature에서 $\partial\mathcal L/\partial z_i\approx[(z_i-\bar z)-(u_i-\bar u)]/(V\tau^2)$이므로 Gradient가 $1/\tau^2=1/16$배로 줄어든다. Loss에 $\tau^2$를 곱해 이 감소를 보정한다.
+해설([@sec-kd-temperature]): 높은 Temperature에서 $\partial\mathcal L/\partial z_i\approx[(z_i-\bar z)-(u_i-\bar u)]/(V\tau^2)$이므로 Gradient가 $1/\tau^2=1/16$배로 줄어든다. Loss에 $\tau^2$를 곱해 이 감소를 보정한다.
 
 :::
 
@@ -2647,7 +2647,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: $D_{KL}(p\|q)$, Forward KL
 
-해설(12.1절): `F.kl_div`는 인자 순서와 달리 두 번째 인자(Target) 분포를 기준으로 한 $D_{KL}(p\|q)$를 계산한다. Reverse KL이 필요하면 12.2절처럼 직접 구현한다.
+해설([@sec-kd-logit-distillation]): `F.kl_div`는 인자 순서와 달리 두 번째 인자(Target) 분포를 기준으로 한 $D_{KL}(p\|q)$를 계산한다. Reverse KL이 필요하면 [@sec-kd-reverse-kl-jsd]처럼 직접 구현한다.
 
 :::
 
@@ -2661,11 +2661,11 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Reverse KL $D_{KL}(q_\theta\|p)$
 
-해설(4.1절): Reverse KL은 Student가 Teacher의 확률이 낮은 영역에 확률을 부여하는 것에 민감하다. 해당 항은 Reverse KL에서 $0.30\log(0.30/0.01)\approx1.02$, Forward KL에서 $0.01\log(0.01/0.30)\approx-0.034$다.
+해설([@sec-kd-kl-objectives]): Reverse KL은 Student가 Teacher의 확률이 낮은 영역에 확률을 부여하는 것에 민감하다. 해당 항은 Reverse KL에서 $0.30\log(0.30/0.01)\approx1.02$, Forward KL에서 $0.01\log(0.01/0.30)\approx-0.034$다.
 
 :::
 
-**Q5. 12.6절의 On-policy KD 코드는 Sequence-level Reverse KL의 정확한 Gradient와 무엇이 다른가?**
+**Q5. [@sec-kd-on-policy-implementation]의 On-policy KD 코드는 Sequence-level Reverse KL의 정확한 Gradient와 무엇이 다른가?**
 
 - Teacher Logit을 쓰지 않는다
 - Forward KL을 최소화한다
@@ -2675,7 +2675,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 위치 $t$ 이후 Token들의 Reward-to-go 항 $G_{t+1}$을 버리고 현재 위치의 KL만 미분한다
 
-해설(8.6절): Sequence-level Gradient를 Token 단위로 분해하면 Prefix를 고정한 Token-level KL Gradient와 미래 Token의 Reward-to-go 항의 합이 된다. Token-level On-policy KD는 첫 번째 항만 계산하므로 Discount factor $\gamma=0$인 경우에 해당한다.
+해설([@sec-kd-sequence-level-gradient-token]): Sequence-level Gradient를 Token 단위로 분해하면 Prefix를 고정한 Token-level KL Gradient와 미래 Token의 Reward-to-go 항의 합이 된다. Token-level On-policy KD는 첫 번째 항만 계산하므로 Discount factor $\gamma=0$인 경우에 해당한다.
 
 :::
 
@@ -2689,7 +2689,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Teacher가 Token당 Log probability 하나만 보내면 되어 Pool 간 전송량이 크게 줄어든다
 
-해설(12.6절): 10,000 tok/s 기준으로 BF16 전체 Logit($V=128{,}256$)은 약 20.52 Gbps, FP32 값 하나는 약 0.32 Mbps다. 대신 위치마다 Token 하나로 추정하므로 분산은 전체 Vocabulary 방식보다 크다.
+해설([@sec-kd-on-policy-implementation]): 10,000 tok/s 기준으로 BF16 전체 Logit($V=128{,}256$)은 약 20.52 Gbps, FP32 값 하나는 약 0.32 Mbps다. 대신 위치마다 Token 하나로 추정하므로 분산은 전체 Vocabulary 방식보다 크다.
 
 :::
 
@@ -2703,7 +2703,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 약 4.33배
 
-해설(13.1절): $F_{\text{KD}}/F_{\text{SFT}}\approx1+P_T/(3P_S)=1+10/3\approx4.33$이다. Teacher는 Forward만 하지만 Student보다 10배 크기 때문이다.
+해설([@sec-kd-teacher-student]): $F_{\text{KD}}/F_{\text{SFT}}\approx1+P_T/(3P_S)=1+10/3\approx4.33$이다. Teacher는 Forward만 하지만 Student보다 10배 크기 때문이다.
 
 :::
 
@@ -2717,7 +2717,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Text encoder, VAE 등 NFE와 무관한 고정 비용이 남기 때문
 
-해설(11.8절): Amdahl's Law와 같은 원리다. 모델 1회 150 ms, 고정 비용 600 ms라면 Teacher 4.8 s, Student 1.2 s로 전체 Speedup은 4.0배다.
+해설([@sec-kd-diffusion-speedup]): Amdahl's Law와 같은 원리다. 모델 1회 150 ms, 고정 비용 600 ms라면 Teacher 4.8 s, Student 1.2 s로 전체 Speedup은 4.0배다.
 
 :::
 
@@ -2731,7 +2731,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Teacher Score와, Generator 출력으로 계속 학습하는 Fake score 모델의 Score 차이
 
-해설(11.6절): DMD는 $D_{KL}(p_{\text{fake}}\|p_{\text{real}})$, 즉 Reverse KL을 최소화하고, 그 Gradient는 $\mathbb E[w_t\alpha_t(s_{\text{fake}}-s_{\text{real}})\,\partial G_\theta/\partial\theta]$로 계산된다.
+해설([@sec-kd-distribution-matching-adversarial-distillation]): DMD는 $D_{KL}(p_{\text{fake}}\|p_{\text{real}})$, 즉 Reverse KL을 최소화하고, 그 Gradient는 $\mathbb E[w_t\alpha_t(s_{\text{fake}}-s_{\text{real}})\,\partial G_\theta/\partial\theta]$로 계산된다.
 
 :::
 
@@ -2745,7 +2745,7 @@ Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 �
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Teacher가 일정 수준 이상 강해지면 Student 성능이 오히려 나빠질 수 있다
 
-해설(16.4절): Teacher Cross-entropy의 영향은 Broken power law를 따르며, 어느 지점부터 더 강한 Teacher가 더 나쁜 Student를 만든다. Student 하나를 위해 Teacher까지 학습해야 하면 대체로 Supervised 학습이 낫다.
+해설([@sec-kd-teacher-capacity-gap-distillation]): Teacher Cross-entropy의 영향은 Broken power law를 따르며, 어느 지점부터 더 강한 Teacher가 더 나쁜 Student를 만든다. Student 하나를 위해 Teacher까지 학습해야 하면 대체로 Supervised 학습이 낫다.
 
 :::
 
@@ -2880,7 +2880,7 @@ On-policy KD는 Rollout 비용이 추가되므로 단순히 Optimizer step 수�
 
 이번 장의 코드는 알고리즘을 설명하기 위한 예제이고, 메모리, FLOPs, Speedup 계산은 명시된 가정에 기반한 근사치다. Diffusion Step Distillation 부분은 특정 모델의 학습 레시피가 아니라 일반적인 Diffusion 및 Flow Step Distillation 원리를 설명한 것이다.
 
-## 참고 자료
+## 참고 자료 {#sec-kd-references}
 
 Knowledge Distillation은 연구 분야가 상당히 넓다. 논문을 발표 순서대로 전부 읽기보다는 핵심 알고리즘의 발전 순서에 맞춰 읽는 것이 좋다.
 

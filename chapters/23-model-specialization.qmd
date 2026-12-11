@@ -193,9 +193,9 @@ html`<div style="display:flex; justify-content:space-between; max-width:560px; f
 
 이번 챕터에서 배우는 대부분의 방법은 이 균형을 제어하는 방법이다.
 
-## Part 2. Gradient Interference
+## Part 2. Gradient Interference {#sec-spec-gradient-interference}
 
-### 2.1 새로운 학습이 기존 능력을 손상시키는 수학적 이유
+### 2.1 새로운 학습이 기존 능력을 손상시키는 수학적 이유 {#sec-spec-interference-math}
 
 작업 A와 B의 Gradient를 각각 정의하자.
 
@@ -318,9 +318,9 @@ LLM에서는 다음을 정해서 측정한다.
 
 - **Layer 단위로 나눈다.** 전체를 하나의 벡터로 합친 Cosine은 Gradient 크기가 큰 소수의 Layer가 결정한다. 위 함수처럼 파라미터 Tensor별로 구하고 Layer 번호와 모듈 종류(Attention, MLP)를 축으로 Heatmap을 그린다.
 - **LoRA 파라미터만 대상으로 하면 메모리가 작다.** 위 함수는 학습 대상 파라미터의 Gradient를 2벌 보관하므로 Full Fine-tuning에서는 파라미터 수의 2배에 해당하는 FP32 메모리가 든다.
-- **Adam을 쓸 때는 원시 Gradient와 실제 업데이트 방향이 다르다.** Adam은 좌표별로 정규화하므로 11.4절 끝에서 설명한 대로 원시 Gradient의 Cosine이 음수여도 실제 업데이트가 A의 손실을 올리는지는 별도로 확인해야 한다. 업데이트 방향을 보려면 Optimizer가 계산한 변화량 $\Delta\theta$를 Gradient 대신 사용한다.
+- **Adam을 쓸 때는 원시 Gradient와 실제 업데이트 방향이 다르다.** Adam은 좌표별로 정규화하므로 [@sec-spec-gradient-surgery-distributed] 끝에서 설명한 대로 원시 Gradient의 Cosine이 음수여도 실제 업데이트가 A의 손실을 올리는지는 별도로 확인해야 한다. 업데이트 방향을 보려면 Optimizer가 계산한 변화량 $\Delta\theta$를 Gradient 대신 사용한다.
 
-### 2.3 기존 작업의 Gradient가 0이면 안전할까?
+### 2.3 기존 작업의 Gradient가 0이면 안전할까? {#sec-spec-gradient}
 
 여기서 중요한 의문이 생긴다.
 
@@ -363,9 +363,9 @@ $$ \Delta\mathcal L_A \approx \frac{\eta^2}{2}g_B^\top H_Ag_B $$
 
 같은 크기의 파라미터 변화라도 기존 Loss의 곡률에 따라 손실 증가량이 다르다.
 
-### 2.4 Learning Rate와 학습 길이가 이동 거리를 정한다
+### 2.4 Learning Rate와 학습 길이가 이동 거리를 정한다 {#sec-spec-learning-rate}
 
-2.3절의 2차항은 Step 하나만 보면 $\eta^2$에 비례하므로 매우 작다. 망각이 실제로 커지는 이유는 Fine-tuning 전체에 걸쳐 이동이 누적되기 때문이다. 학습을 시작한 지점을 $\theta_A^*$, $T$ Step 뒤의 지점을 $\theta_T$라고 하고 전체 이동을 하나의 벡터로 보자. SGD라면 다음과 같다.
+[@sec-spec-gradient]의 2차항은 Step 하나만 보면 $\eta^2$에 비례하므로 매우 작다. 망각이 실제로 커지는 이유는 Fine-tuning 전체에 걸쳐 이동이 누적되기 때문이다. 학습을 시작한 지점을 $\theta_A^*$, $T$ Step 뒤의 지점을 $\theta_T$라고 하고 전체 이동을 하나의 벡터로 보자. SGD라면 다음과 같다.
 
 $$ \delta=\theta_T-\theta_A^*=-\eta\sum_{t=0}^{T-1}g_B^{(t)} $$
 
@@ -373,7 +373,7 @@ $g_A(\theta_A^*)\approx0$이므로 Taylor Expansion을 이 누적 이동에 적�
 
 $$ \boxed{ \Delta\mathcal L_A\approx\frac12\delta^\top H_A\delta } $$
 
-2.3절 그림의 x축 δ도 이 누적 이동량으로 읽어야 한다.
+[@sec-spec-gradient] 그림의 x축 δ도 이 누적 이동량으로 읽어야 한다.
 
 학습 초반처럼 $g_B^{(t)}$의 방향이 크게 바뀌지 않는 구간에서는 $\|\delta\|\approx\eta T\|\bar g_B\|$이고, 손실 증가는 $(\eta T)^2$에 비례해서 커진다. 이 구간에서 Learning Rate나 Step 수를 2배로 늘리면 2차 근사 기준으로 기존 손실 증가량은 4배가 된다. 작업 B의 손실이 수렴해서 $g_B$가 작아지면 이동은 둔해지지만, 그때까지 쌓인 $\delta$는 되돌아오지 않는다. Adam은 좌표마다 한 Step에 대략 $\eta$ 크기만큼 움직이므로 이동 거리가 Gradient 크기보다 $\eta$와 Step 수에 더 직접적으로 묶인다.
 
@@ -382,15 +382,15 @@ $$ \boxed{ \Delta\mathcal L_A\approx\frac12\delta^\top H_A\delta } $$
 따라서 EWC나 Replay를 붙이기 전에 다음 두 가지를 먼저 조정한다.
 
 - **Learning Rate와 학습 길이**: 전문 성능을 함께 보면서 후보 값을 비교한다. 2차 근사에서는 같은 전문 성능을 더 짧은 이동으로 얻는 설정이 망각도 적다.
-- **Early Stopping**: 전문 Validation과 함께 일반 능력 Validation을 일정 Step마다 측정하고 Checkpoint를 남긴다. 마지막 Checkpoint가 아니라 Part 16의 보존 제약을 만족하는 Checkpoint 중 전문 성능이 가장 높은 것을 고른다.
+- **Early Stopping**: 전문 Validation과 함께 일반 능력 Validation을 일정 Step마다 측정하고 Checkpoint를 남긴다. 마지막 Checkpoint가 아니라 [@sec-spec-pareto-frontier]의 보존 제약을 만족하는 Checkpoint 중 전문 성능이 가장 높은 것을 고른다.
 
-이동 거리를 학습이 끝난 뒤에 줄이는 방법도 있다. 8.4절의 Weight Interpolation이다.
+이동 거리를 학습이 끝난 뒤에 줄이는 방법도 있다. [@sec-spec-weight-interpolation-wise-ft]의 Weight Interpolation이다.
 
-망각은 곡률 $H_A$와 이동 $\delta$ 두 요소로 결정된다. 이동을 줄이는 도구가 Learning Rate, 학습 길이, LoRA(Part 7), Weight Interpolation이고, 곡률이 높은 방향의 이동만 골라서 막는 도구가 다음에 공부할 Fisher Information Matrix와 EWC다.
+망각은 곡률 $H_A$와 이동 $\delta$ 두 요소로 결정된다. 이동을 줄이는 도구가 Learning Rate, 학습 길이, LoRA([@sec-train-lora-qlora]), Weight Interpolation이고, 곡률이 높은 방향의 이동만 골라서 막는 도구가 다음에 공부할 Fisher Information Matrix와 EWC다.
 
-## Part 3. Fisher Information Matrix
+## Part 3. Fisher Information Matrix {#sec-spec-fisher-information-matrix}
 
-### 3.1 파라미터마다 중요도가 다르다
+### 3.1 파라미터마다 중요도가 다르다 {#sec-spec-parameter-importance}
 
 Transformer의 모든 파라미터가 기존 능력에 동일한 영향을 미치는 것은 아니다.
 
@@ -422,9 +422,9 @@ $$ \boxed{ F(\theta)= \mathbb E_{x,y\sim p_\theta} [s_\theta(x,y)s_\theta(x,y)^\
 | Fisher Matrix $F$       | [P, P] |
 | Diagonal Fisher             | [P]    |
 
-### 3.2 Fisher Matrix와 KL Divergence의 관계
+### 3.2 Fisher Matrix와 KL Divergence의 관계 {#sec-spec-fisher-matrix-kl-divergence}
 
-Chapter 11에서 배운 KL Divergence를 다시 가져오자.
+[@sec-knowledge-distillation]에서 배운 KL Divergence를 다시 가져오자.
 
 기존 모델과 파라미터가 조금 변경된 모델 사이의 KL Divergence는 다음과 같다.
 
@@ -434,7 +434,7 @@ $$ D_{KL}(p_\theta\|p_{\theta+\delta}) = \mathbb E_{p_\theta} \left[ \log p_\the
 
 $$ \log p_{\theta+\delta} \approx \log p_\theta+ s_\theta^\top\delta+ \frac12\delta^\top H_{\log p}\delta $$
 
-여기서 $H_{\log p}=\nabla_\theta^2\log p_\theta(y|x)$는 로그 확률의 Hessian이다. 2장의 $H_A$는 Loss, 곧 음의 로그 확률의 Hessian이므로 $H_{\log p}$와 부호가 반대다. 이 식을 KL 정의에 대입하면 $\log p_\theta$가 서로 상쇄되어 다음이 남는다.
+여기서 $H_{\log p}=\nabla_\theta^2\log p_\theta(y|x)$는 로그 확률의 Hessian이다. [@sec-spec-gradient-interference]의 $H_A$는 Loss, 곧 음의 로그 확률의 Hessian이므로 $H_{\log p}$와 부호가 반대다. 이 식을 KL 정의에 대입하면 $\log p_\theta$가 서로 상쇄되어 다음이 남는다.
 
 $$ D_{KL}(p_\theta\|p_{\theta+\delta}) \approx -\mathbb E_{p_\theta}[s_\theta]^\top\delta-\frac12\delta^\top\,\mathbb E_{p_\theta}[H_{\log p}]\,\delta $$
 
@@ -500,7 +500,7 @@ $$ d_F^2=\delta^\top F\delta $$
 
 오른쪽에서는 수직 방향으로 조금만 이동해도 출력 분포가 크게 변한다. 수평 방향은 상대적으로 안전하다.
 
-### 3.3 왜 Diagonal Fisher를 사용하는가?
+### 3.3 왜 Diagonal Fisher를 사용하는가? {#sec-spec-diagonal-fisher}
 
 7B 모델에 대해 Full Fisher Matrix를 저장한다고 가정하자.
 
@@ -524,9 +524,9 @@ $$ F_i= \mathbb E \left[ \left( \frac{\partial\log p_\theta(y|x)} {\partial\thet
 
 더 정교한 방법으로는 Block-Diagonal Approximation, K-FAC, Low-rank Approximation 등이 존재한다.
 
-### 3.4 Loss의 Hessian과 Fisher는 언제 같아지는가
+### 3.4 Loss의 Hessian과 Fisher는 언제 같아지는가 {#sec-spec-loss-hessian-fisher}
 
-Part 2에서 보호해야 할 대상은 작업 A Loss의 Hessian $H_A$였다. Part 3에서는 출력 분포의 민감도인 Fisher $F$를 정의했다. EWC가 $H_A$ 대신 $F$를 쓸 수 있는 조건을 유도한다.
+[@sec-spec-gradient-interference]에서 보호해야 할 대상은 작업 A Loss의 Hessian $H_A$였다. [@sec-spec-fisher-information-matrix]에서는 출력 분포의 민감도인 Fisher $F$를 정의했다. EWC가 $H_A$ 대신 $F$를 쓸 수 있는 조건을 유도한다.
 
 작업 A의 Loss는 데이터에 대한 Negative Log-likelihood 평균이다.
 
@@ -536,7 +536,7 @@ $$ \mathcal L_A(\theta)=\mathbb E_{(x,y)\sim\mathcal D_A}\left[-\log p_\theta(y|
 
 $$ H_A=\mathbb E_{(x,y)\sim\mathcal D_A}\left[-\nabla_\theta^2\log p_\theta(y|x)\right] $$
 
-3.2절의 항등식 $F=-\mathbb E_{p_\theta}[\nabla_\theta^2\log p_\theta]$와 비교하면 차이는 하나다. $H_A$는 정답 $y$를 **데이터**에서 가져오고, $F$는 $y$를 **모델의 분포**에서 샘플링한다.
+[@sec-spec-fisher-matrix-kl-divergence]의 항등식 $F=-\mathbb E_{p_\theta}[\nabla_\theta^2\log p_\theta]$와 비교하면 차이는 하나다. $H_A$는 정답 $y$를 **데이터**에서 가져오고, $F$는 $y$를 **모델의 분포**에서 샘플링한다.
 
 이 차이가 어디에 남는지 Logit 단위로 나눠서 보자. 입력 $x$에 대한 Logit을 $z=f_\theta(x)\in\mathbb R^C$, Jacobian을 $J=\partial z/\partial\theta\in\mathbb R^{C\times P}$, Softmax 확률을 $p$, 정답의 One-hot 벡터를 $e_y$라고 하자. Cross Entropy $\ell=-\log p_y$에 Chain Rule을 적용하면,
 
@@ -568,7 +568,7 @@ $$ H_A-F=\mathbb E_{(x,y)\sim\mathcal D_A}\left[\sum_c(p_c-[e_y]_c)\,\nabla_\the
 
 첫째 조건이 "작업 A를 충분히 학습한 최적점 $\theta_A^*$에서 $H_A\approx F$"라는 말의 정확한 의미다. 최적점이라는 것만으로는 부족하고, 모델이 작업 A의 데이터 분포를 잘 표현해야 한다(Well-specified). 반대로 학습 도중이나 작업 A의 분포를 잘 맞추지 못한 지점에서는 둘째 항이 남는다. 이때 $H_A$는 음의 고윳값을 가질 수 있지만 $F$는 Outer Product의 기댓값이므로 항상 Positive Semi-definite다.
 
-4.5절 구현이 쓰는 **Empirical Fisher**는 또 다른 행렬이다.
+[@sec-spec-ewc-pytorch] 구현이 쓰는 **Empirical Fisher**는 또 다른 행렬이다.
 
 $$ F_{\text{emp}}=\mathbb E_{(x,y)\sim\mathcal D_A}\left[s_\theta(x,y)s_\theta(x,y)^\top\right] =\mathbb E_{(x,y)\sim\mathcal D_A}\left[J^\top(p-e_y)(p-e_y)^\top J\right] $$
 
@@ -578,7 +578,7 @@ EWC가 실제로 쓰는 값은 다음 근사의 연쇄다.
 
 $$ \Delta\mathcal L_A \approx\frac12\delta^\top H_A\delta \;\overset{(1)}{\approx}\;\frac12\delta^\top F\delta \;\overset{(2)}{\approx}\;\frac12\sum_iF_i\delta_i^2 $$
 
-(1)은 위 표의 조건, (2)는 3.3절의 대각 근사다. 실습 구현은 여기에 $F\approx F_{\text{emp}}$를 하나 더 얹는다. 이 연쇄에 따르면 4.1절 EWC Loss에서 $\lambda=1$은 $\mathcal L_B(\theta)+\Delta\mathcal L_A(\theta)$, 곧 두 작업의 평균 Loss를 같은 가중치로 더한 Joint Training 목표의 2차 근사다. $\lambda>1$은 작업 A를 더 무겁게 보호한다는 뜻이다. 이 해석은 $\mathcal L_A$와 $\mathcal L_B$, $F$가 모두 Sample 평균 기준일 때 성립하므로, Loss를 Token 합으로 정규화하거나 Fisher를 Sample 합으로 누적하면 같은 의미를 갖는 $\lambda$의 크기도 달라진다.
+(1)은 위 표의 조건, (2)는 [@sec-spec-diagonal-fisher]의 대각 근사다. 실습 구현은 여기에 $F\approx F_{\text{emp}}$를 하나 더 얹는다. 이 연쇄에 따르면 [@sec-spec-loss-function] EWC Loss에서 $\lambda=1$은 $\mathcal L_B(\theta)+\Delta\mathcal L_A(\theta)$, 곧 두 작업의 평균 Loss를 같은 가중치로 더한 Joint Training 목표의 2차 근사다. $\lambda>1$은 작업 A를 더 무겁게 보호한다는 뜻이다. 이 해석은 $\mathcal L_A$와 $\mathcal L_B$, $F$가 모두 Sample 평균 기준일 때 성립하므로, Loss를 Token 합으로 정규화하거나 Fisher를 Sample 합으로 누적하면 같은 의미를 갖는 $\lambda$의 크기도 달라진다.
 
 Hessian 대신 Fisher를 쓰는 실용적 이유도 있다. Fisher는 항상 PSD라서 Penalty가 음수가 되지 않고, 대각 성분은 Backward 한 번으로 얻은 Score의 제곱만으로 계산된다. Hessian 대각은 Hessian-Vector Product를 여러 번 반복해야 추정할 수 있다.
 
@@ -586,7 +586,7 @@ Hessian 대신 Fisher를 쓰는 실용적 이유도 있다. Fisher는 항상 PSD
 
 EWC는 2017년 DeepMind의 *Overcoming catastrophic forgetting in neural networks* 논문에서 제안된 대표적인 지속학습 알고리즘이다.
 
-### 4.1 Loss Function
+### 4.1 Loss Function {#sec-spec-loss-function}
 
 기존 작업 A를 학습한 파라미터를 $\theta_A^*$라고 하자.
 
@@ -673,7 +673,7 @@ $$ -\log p(\theta|\mathcal D_A,\mathcal D_B) = -\log p(\mathcal D_B|\theta) -\lo
 
 $$ p(\theta|\mathcal D_A) \approx \mathcal N(\theta_A^*,F^{-1}) $$
 
-이는 Fisher를 precision matrix의 근사로 사용하는 Laplace Approximation이다. Laplace Approximation의 Precision은 원래 $-\log p(\theta|\mathcal D_A)$를 $\theta_A^*$에서 미분한 Hessian이고, 3.4절의 조건에서 이 Hessian을 Fisher로 바꾼다. 실제 posterior에는 prior와 데이터 크기의 영향도 포함된다.
+이는 Fisher를 precision matrix의 근사로 사용하는 Laplace Approximation이다. Laplace Approximation의 Precision은 원래 $-\log p(\theta|\mathcal D_A)$를 $\theta_A^*$에서 미분한 Hessian이고, [@sec-spec-loss-hessian-fisher]의 조건에서 이 Hessian을 Fisher로 바꾼다. 실제 posterior에는 prior와 데이터 크기의 영향도 포함된다.
 
 Negative Log를 계산하면 EWC의 형태가 나온다.
 
@@ -681,7 +681,7 @@ $$ -\log p(\theta|\mathcal D_A) \approx \frac12 (\theta-\theta_A^*)^\top F(\thet
 
 즉, EWC는 단순한 경험적 Penalty를 넘어 이전 작업의 Posterior 정보를 압축해서 다음 학습의 Prior로 전달하려는 방법이다.
 
-### 4.5 PyTorch 구현
+### 4.5 PyTorch 구현 {#sec-spec-ewc-pytorch}
 
 다음은 이해를 위한 Empirical Diagonal Fisher 기반 구현이다.
 
@@ -755,7 +755,7 @@ for batch in new_dataloader:
 
 $$ (\mathbb E[g])^2\neq\mathbb E[g^2] $$
 
-위 구현은 관측된 label과 sequence 평균 loss를 사용하는 실습용 Empirical Fisher 근사다. 모델에서 직접 출력을 샘플링하는 True Fisher나 정확한 token별 Fisher와는 다르며, 둘이 가까워지는 조건은 3.4절에서 유도했다.
+위 구현은 관측된 label과 sequence 평균 loss를 사용하는 실습용 Empirical Fisher 근사다. 모델에서 직접 출력을 샘플링하는 True Fisher나 정확한 token별 Fisher와는 다르며, 둘이 가까워지는 조건은 [@sec-spec-loss-hessian-fisher]에서 유도했다.
 
 또한 전체 LLM에 적용하면 Anchor와 Fisher를 FP32로 저장하는 것만으로 파라미터당 8 bytes가 추가된다. 7B 모델에서는 56GB다.
 
@@ -783,7 +783,7 @@ flowchart LR
 
 Replay는 별도의 복잡한 파라미터 중요도 계산 없이도 기존 작업의 Gradient를 직접 복원한다. 지속학습 연구에서 중요한 비교 기준으로 사용되는 이유다.
 
-### 5.2 Replay Buffer 구성 방법
+### 5.2 Replay Buffer 구성 방법 {#sec-spec-replay-buffer}
 
 | 방법                  | 원리                     | 특징              |
 | ------------------- | ---------------------- | --------------- |
@@ -874,7 +874,7 @@ Replay 비율 20%는 시작하기 좋은 실험 후보일 뿐, 보편적인 최�
 
 ### 6.1 기존 데이터를 가지고 있지 않다면?
 
-Chapter 11의 Knowledge Distillation을 그대로 활용할 수 있다.
+[@sec-knowledge-distillation]의 Knowledge Distillation을 그대로 활용할 수 있다.
 
 Fine-tuning 이전 모델을 Frozen Teacher로 두고, 새로운 모델이 기존 모델의 출력 분포를 지나치게 변경하지 않도록 제한한다.
 
@@ -1068,7 +1068,7 @@ Logit Tensor만 계산한다. 모델 가중치, Activation, Gradient, Softmax �
 
 Top-k Distillation은 Tail Probability 정보를 잃으므로 정확한 Full-vocabulary KL과 동일하지 않다는 점도 기억해야 한다.
 
-## Part 11. Gradient Surgery
+## Part 11. Gradient Surgery {#sec-spec-gradient-surgery}
 
 Model Merging은 학습이 끝난 뒤 파라미터를 결합한다.
 
@@ -1159,7 +1159,7 @@ $$ \tilde g= g_{\text{new}} - \frac{g_{\text{new}}^\top g_{\text{ref}}} {g_{\tex
 
 PCGrad와 수학적 Projection 형태는 비슷하지만, 보호 대상과 최적화 목적에 차이가 있다.
 
-### 11.3 PyTorch 구현
+### 11.3 PyTorch 구현 {#sec-spec-gradient-surgery-pytorch}
 
 ```python
 def projected_training_step(
@@ -1213,7 +1213,7 @@ def projected_training_step(
     return new_loss.detach(), old_loss.detach()
 ```
 
-### 11.4 분산 학습에서의 문제
+### 11.4 분산 학습에서의 문제 {#sec-spec-gradient-surgery-distributed}
 
 Chapter 5\~10과 연결되는 부분이다.
 
@@ -1223,7 +1223,7 @@ $$ \operatorname{Proj} \left(\sum_r g_r\right) \neq \sum_r\operatorname{Proj}(g_
 
 Projection은 비선형 연산이므로 일반적으로 두 결과는 다르다.
 
-11.3절의 코드는 여러 GPU에서 실행되면 $g_{\text{new}}$와 $g_{\text{old}}$를 각각 All-Reduce로 평균한 뒤 Projection하므로 Global Gradient를 사용한다. 이 함수에는 DDP로 감싸지 않은 모델을 넘겨야 한다. Chapter 6에서 본 것처럼 DDP는 `.backward()`가 `.grad`에 Gradient를 누적할 때 실행되는 Hook으로 All-Reduce를 수행한다. `torch.autograd.grad`는 `.grad`에 누적하지 않으므로 이 Hook이 실행되지 않고, DDP 모델을 넘기면 Rank마다 Local Gradient로 서로 다른 업데이트를 하게 된다. DDP 없이 쓰므로 학습 시작 전에 모든 Rank의 Parameter를 Broadcast로 일치시켜 두어야 한다.
+[@sec-spec-gradient-surgery-pytorch]의 코드는 여러 GPU에서 실행되면 $g_{\text{new}}$와 $g_{\text{old}}$를 각각 All-Reduce로 평균한 뒤 Projection하므로 Global Gradient를 사용한다. 이 함수에는 DDP로 감싸지 않은 모델을 넘겨야 한다. [@sec-data-parallelism]에서 본 것처럼 DDP는 `.backward()`가 `.grad`에 Gradient를 누적할 때 실행되는 Hook으로 All-Reduce를 수행한다. `torch.autograd.grad`는 `.grad`에 누적하지 않으므로 이 Hook이 실행되지 않고, DDP 모델을 넘기면 Rank마다 Local Gradient로 서로 다른 업데이트를 하게 된다. DDP 없이 쓰므로 학습 시작 전에 모든 Rank의 Parameter를 Broadcast로 일치시켜 두어야 한다.
 
 FSDP처럼 Gradient가 여러 GPU에 Sharding되어 있다면 각 GPU가 자신의 Shard에서 내적을 계산하고, Scalar에 대해서만 All-Reduce를 수행할 수 있다.
 
@@ -1241,7 +1241,7 @@ $$ \|g_B\|^2= \sum_{r=1}^{R}\|g_{B,r}\|^2 $$
 
 이번에는 **이미 각각 학습된 모델들의 능력을 파라미터 공간에서 합치는 방법**을 공부한다.
 
-### 8.1 Task Vector
+### 8.1 Task Vector {#sec-spec-task-vector}
 
 동일한 Base Model에서 여러 전문 모델을 학습했다고 하자.
 
@@ -1261,7 +1261,7 @@ $$ \boxed{ \theta_{\text{merged}} = \theta_0+\sum_i\lambda_i\tau_i } $$
 
 Task Vector를 더해 두 전문 능력을 하나의 모델에 결합하려는 방법이다. 실제 능력이 선형적으로 더해진다는 보장은 없다.
 
-### 8.2 왜 이런 것이 가능한가?
+### 8.2 왜 이런 것이 가능한가? {#sec-spec-merging-why-works}
 
 모델 함수에 대해 1차 Taylor Expansion을 적용하면,
 
@@ -1293,7 +1293,7 @@ $$ \theta_{\text{TA}} = \theta_0+\sum_i\lambda_i(\theta_i-\theta_0) $$
 
 두 식은 계수의 합이 1이면 동일한 형태가 된다. 하지만 Task Arithmetic에서는 계수의 합이 반드시 1일 필요는 없고, 음수 계수를 사용하는 것도 가능하다.
 
-### 8.4 Weight Interpolation (WiSE-FT)
+### 8.4 Weight Interpolation (WiSE-FT) {#sec-spec-weight-interpolation-wise-ft}
 
 Task Vector가 하나뿐인 가장 단순한 경우를 보자. Base Model과 Fine-tuned Model 사이를 선형 보간한다.
 
@@ -1301,17 +1301,17 @@ $$ \boxed{ \theta(\beta)=(1-\beta)\theta_0+\beta\theta_{\text{ft}}=\theta_0+\bet
 
 $\beta=0$이면 Base Model, $\beta=1$이면 Fine-tuned Model이다. Task Arithmetic에서 $\lambda=\beta$로 둔 것과 같다. Wortsman et al.(CVPR 2022, [*Robust fine-tuning of zero-shot models*](https://arxiv.org/abs/2109.01903))은 CLIP의 Zero-shot Weight와 Fine-tuned Weight를 이렇게 보간하는 방법을 WiSE-FT라고 불렀다. ImageNet에서 파생된 5개 분포 변화 평가에서 기존 방법보다 정확도를 4~6%p 높이면서 ImageNet 자체 정확도도 1.6%p 높였고, 학습과 추론에 추가 연산이 들지 않는다.
 
-2.4절의 2차 근사로 보간의 효과를 계산할 수 있다. $\theta_0=\theta_A^*$에서 $g_A\approx0$이고, $\theta_{\text{ft}}$가 작업 B의 최적점 근처라서 $g_B(\theta_{\text{ft}})\approx0$이라고 가정하면,
+[@sec-spec-learning-rate]의 2차 근사로 보간의 효과를 계산할 수 있다. $\theta_0=\theta_A^*$에서 $g_A\approx0$이고, $\theta_{\text{ft}}$가 작업 B의 최적점 근처라서 $g_B(\theta_{\text{ft}})\approx0$이라고 가정하면,
 
 $$ \Delta\mathcal L_A(\beta)\approx\frac{\beta^2}{2}\tau^\top H_A\tau,\qquad \mathcal L_B(\theta(\beta))-\mathcal L_B(\theta_{\text{ft}})\approx\frac{(1-\beta)^2}{2}\tau^\top H_B\tau $$
 
 $\beta$를 1에서 0.8로 줄이면 작업 A의 손실 증가는 $0.8^2=0.64$배로 36% 줄어든다. 작업 B는 Base에서 Fine-tuned Model까지 얻은 손실 감소분 중 $0.2^2=4\%$만 잃는다. 작업 B의 최적점에서는 1차항이 0이라서 그 근처의 작은 후퇴가 거의 비용이 없기 때문이다. 실제 Benchmark 점수는 손실의 2차 근사를 따르지 않으므로, $\beta$는 0.25, 0.5, 0.75, 1.0 정도의 후보로 일반 능력과 전문 성능을 측정해서 고른다.
 
-LoRA에서는 Task Vector가 7.1절 표기로 $\tau=\frac{\alpha}{r}BA$이므로, Scale $\frac{\alpha}{r}$에 $\beta$를 곱하는 것만으로 같은 보간이 된다. 학습을 다시 하지 않고 Adapter를 Base에 병합하거나 불러올 때 Scale만 바꿔서 여러 $\beta$를 비교할 수 있다.
+LoRA에서는 Task Vector가 [@sec-train-lora-math] 표기로 $\tau=\frac{\alpha}{r}BA$이므로, Scale $\frac{\alpha}{r}$에 $\beta$를 곱하는 것만으로 같은 보간이 된다. 학습을 다시 하지 않고 Adapter를 Base에 병합하거나 불러올 때 Scale만 바꿔서 여러 $\beta$를 비교할 수 있다.
 
 ## Part 9. TIES-Merging
 
-### 9.1 단순히 Task Vector를 더하면 생기는 문제
+### 9.1 단순히 Task Vector를 더하면 생기는 문제 {#sec-spec-ties-problem}
 
 세 개의 전문 모델이 다음과 같은 파라미터 변화량을 가지고 있다고 하자.
 
@@ -1326,7 +1326,7 @@ LoRA에서는 Task Vector가 7.1절 표기로 $\tau=\frac{\alpha}{r}BA$이므로
 
 TIES는 이러한 문제를 세 단계로 해결하려고 한다.
 
-### 9.2 Trim, Elect Sign, Merge
+### 9.2 Trim, Elect Sign, Merge {#sec-spec-trim-elect-sign-merge}
 
 **1. Trim**
 
@@ -1420,7 +1420,7 @@ DARE는 Task Vector의 일부를 무작위로 제거하고 나머지를 Rescale�
 
 이름은 Drop And REscale에서 유래한다.
 
-### 10.1 수학적 원리
+### 10.1 수학적 원리 {#sec-spec-dare-math}
 
 Drop Probability를 $p$라고 하자.
 
@@ -1530,7 +1530,7 @@ Model Merging은 일반적으로 학습 데이터 없이 수행할 수 있다는
 
 ## Part 13. Domain Adaptation과 Multi-task Learning
 
-### 13.2 Domain-Adaptive Pre-training (DAPT)
+### 13.2 Domain-Adaptive Pre-training (DAPT) {#sec-spec-domain-adaptive-pre-training}
 
 전문 분야의 Raw Corpus를 사용해 기존 Language Modeling Objective로 학습을 계속한다.
 
@@ -1540,7 +1540,7 @@ Label이 별도로 필요하지 않기 때문에 전문 논문, 문서, 코드 �
 
 TAPT(Task-Adaptive Pre-training)는 특정 Downstream Task와 직접적으로 관련된 Corpus에 더 집중한다.
 
-### 13.3 Instruct 모델을 전문화할 때
+### 13.3 Instruct 모델을 전문화할 때 {#sec-spec-instruct}
 
 공개된 LLM은 대부분 Base Model과 Instruct(Chat) Model이 함께 배포된다. Instruct Model은 Base 위에 SFT와 Preference Optimization으로 지시 이행, Chat Template 준수, 유해 요청 거절을 학습한 모델이다. 이 능력들은 Benchmark 점수 몇 개로 드러나지 않으면서 Fine-tuning에 쉽게 손상된다.
 
@@ -1555,9 +1555,9 @@ TAPT(Task-Adaptive Pre-training)는 특정 Downstream Task와 직접적으로 �
 
 유해 예시 10개로 한 GPT-3.5 Turbo 공격은 OpenAI Fine-tuning API 비용이 0.2달러 미만이었다. 아래 두 행은 공격 의도가 없는 경우다. 일반적인 Instruction 데이터로 1 Epoch만 학습했는데도 Safety가 크게 떨어졌다. Safety 거절 행동은 학습 Batch에 없는 작업 A이고, Replay 없이 작업 B만 학습한 상황과 같다.
 
-같은 논문은 Fine-tuning 데이터에 Safety 예시를 섞는 완화책도 실험했다. Safety 예시를 섞으면 모든 설정에서 Harmfulness Rate가 내려갔지만(예: GPT-3.5 Turbo의 Alpaca 학습에서 31.8% → 약 20~22%), 원래 Aligned Model의 수준까지 돌아가지는 않았다. 5.2절의 Replay 구성에 안전성 데이터를 넣는 이유이며, 거절 예시와 함께 과잉 거절을 막는 무해한 경계 사례도 넣어야 한다.
+같은 논문은 Fine-tuning 데이터에 Safety 예시를 섞는 완화책도 실험했다. Safety 예시를 섞으면 모든 설정에서 Harmfulness Rate가 내려갔지만(예: GPT-3.5 Turbo의 Alpaca 학습에서 31.8% → 약 20~22%), 원래 Aligned Model의 수준까지 돌아가지는 않았다. [@sec-spec-replay-buffer]의 Replay 구성에 안전성 데이터를 넣는 이유이며, 거절 예시와 함께 과잉 거절을 막는 무해한 경계 사례도 넣어야 한다.
 
-**Chat Template과 지시 이행의 망각.** 13.2절의 DAPT를 Instruct Model에 그대로 적용하면 Raw Corpus에는 Chat Template의 특수 Token과 Assistant 응답 형식이 없다. 지시 이행과 Template 종료 Token 생성을 유지하는 Gradient가 학습 데이터에 없으므로, 이 능력은 2.4절의 이동 거리만큼 그대로 망각에 노출된다. 그래서 Instruct Model을 전문화할 때는 다음 두 경로 중 하나를 고른다.
+**Chat Template과 지시 이행의 망각.** [@sec-spec-domain-adaptive-pre-training]의 DAPT를 Instruct Model에 그대로 적용하면 Raw Corpus에는 Chat Template의 특수 Token과 Assistant 응답 형식이 없다. 지시 이행과 Template 종료 Token 생성을 유지하는 Gradient가 학습 데이터에 없으므로, 이 능력은 [@sec-spec-learning-rate]의 이동 거리만큼 그대로 망각에 노출된다. 그래서 Instruct Model을 전문화할 때는 다음 두 경로 중 하나를 고른다.
 
 ```{mermaid}
 flowchart LR
@@ -1574,9 +1574,9 @@ flowchart LR
 
 $$ \tau_{\text{chat}}=\theta_{\text{chat}}-\theta_{\text{base}},\qquad \theta_{\text{new}}=\theta_{\text{CP}}+\tau_{\text{chat}} $$
 
-추가 학습 없이 Parameter 덧셈만으로 새 언어에 지시 이행과 Safety 행동을 옮기는 방법이다. 논문은 LLaMA-2 13B를 번체 중국어로 Continual Pre-training한 모델을 중심으로 실험했고, 한국어 모델(llama-2-ko-7b)과 Mistral 기반 모델에도 적용했다. $\theta_{\text{new}}=\theta_{\text{base}}+\tau_{\text{CP}}+\tau_{\text{chat}}$이므로 8.1절의 Task Arithmetic에서 두 Task Vector를 계수 1로 더한 경우이고, 8.2절의 조건(같은 Base Checkpoint, 같은 구조)과 간섭항 $\tau_{\text{CP}}^\top H\tau_{\text{chat}}$이 그대로 적용된다. DAPT 중에 Tokenizer를 확장했다면 새로 추가된 Embedding 행에는 더할 Chat Vector 성분이 없다.
+추가 학습 없이 Parameter 덧셈만으로 새 언어에 지시 이행과 Safety 행동을 옮기는 방법이다. 논문은 LLaMA-2 13B를 번체 중국어로 Continual Pre-training한 모델을 중심으로 실험했고, 한국어 모델(llama-2-ko-7b)과 Mistral 기반 모델에도 적용했다. $\theta_{\text{new}}=\theta_{\text{base}}+\tau_{\text{CP}}+\tau_{\text{chat}}$이므로 [@sec-spec-task-vector]의 Task Arithmetic에서 두 Task Vector를 계수 1로 더한 경우이고, [@sec-spec-merging-why-works]의 조건(같은 Base Checkpoint, 같은 구조)과 간섭항 $\tau_{\text{CP}}^\top H\tau_{\text{chat}}$이 그대로 적용된다. DAPT 중에 Tokenizer를 확장했다면 새로 추가된 Embedding 행에는 더할 Chat Vector 성분이 없다.
 
-두 경로 모두 결과 모델을 15.1절의 지시 이행과 안전성 항목으로 다시 평가해야 한다.
+두 경로 모두 결과 모델을 [@sec-spec-benchmark]의 지시 이행과 안전성 항목으로 다시 평가해야 한다.
 
 ### 13.4 Multi-task Learning
 
@@ -1786,7 +1786,7 @@ $$ r_1=r_2=\cdots=r_N=r_{\text{team}} $$
 
 경쟁형 시스템에서는 각 Agent의 Reward가 다르거나 반대일 수 있다.
 
-Markov Game은 모든 Agent가 전체 상태 $s$를 본다고 가정한다. 1.2절에서 Single Agent가 상태 전체를 볼 수 없어 POMDP로 확장했듯이, Multi-Agent에서도 각 Agent는 자기 관측만 본다. 협력형 문제를 이렇게 정의한 것이 **Dec-POMDP**(Decentralized POMDP)다.
+Markov Game은 모든 Agent가 전체 상태 $s$를 본다고 가정한다. [@sec-agent-agent]에서 Single Agent가 상태 전체를 볼 수 없어 POMDP로 확장했듯이, Multi-Agent에서도 각 Agent는 자기 관측만 본다. 협력형 문제를 이렇게 정의한 것이 **Dec-POMDP**(Decentralized POMDP)다.
 
 $$ \mathcal M_{\text{Dec}}= (\mathcal S, \{\mathcal A_i\}_{i=1}^N, P, R, \{\Omega_i\}_{i=1}^N, O, \gamma) $$
 
@@ -1820,7 +1820,7 @@ simCards([
 
 LLM Agent의 행동은 자연어 생성과 Tool Argument까지 포함할 수 있으므로 실제 Action Space는 훨씬 복잡하다.
 
-### 11.3 Centralized Training, Decentralized Execution
+### 11.3 Centralized Training, Decentralized Execution {#sec-spec-centralized-training-decentralized-execution}
 
 #### Independent Learner와 Non-stationarity
 
@@ -1881,7 +1881,7 @@ $$ \log\pi_\theta(a_i|h_i) = \sum_{k=1}^{L_i} \log p_\theta(a_{i,k}|h_i,a_{i,<k}
 
 따라서 Tool Calling, Task Routing, Message Generation 등을 Policy Optimization의 대상으로 생각할 수 있다.
 
-### 11.5 Credit Assignment Problem
+### 11.5 Credit Assignment Problem {#sec-spec-credit-assignment-problem}
 
 여러 Agent가 협력해서 작업에 성공했다고 하자.
 
@@ -2146,7 +2146,7 @@ Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가�
 
 예를 들어 코딩 점수가 50점에서 80점으로 올라갔다고 해도 수학, 언어, 추론, 지시 이행 능력이 모두 크게 떨어졌다면 좋은 범용 전문화 모델이라고 보기 어렵다.
 
-### 15.1 평가 Benchmark 구성
+### 15.1 평가 Benchmark 구성 {#sec-spec-benchmark}
 
 | 능력     | 대표 Benchmark               |
 | ------ | -------------------------- |
@@ -2160,7 +2160,7 @@ Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가�
 | 장문 이해  | LongBench                  |
 | 전문 분야  | 자체 Domain Test Set         |
 | 언어 모델링 | Held-out Corpus Perplexity |
-| 안전성    | 유해 지시 Set의 Harmfulness Rate(13.3절), 무해한 경계 요청의 과잉 거절률 |
+| 안전성    | 유해 지시 Set의 Harmfulness Rate([@sec-spec-instruct]), 무해한 경계 요청의 과잉 거절률 |
 
 특정 Benchmark가 학습 데이터에 포함되었는지 확인하는 Contamination 검사도 필요하다.
 
@@ -2221,7 +2221,7 @@ $$ R_{\text{general}} = \sum_iw_iR_i $$
 
 단, 비율 기반 지표는 기존 점수가 0에 가깝거나 Benchmark의 Chance Level이 높을 때 왜곡될 수 있다. 실제로는 절대 점수 변화, 정규화된 점수 변화, 최악의 작업 성능을 함께 기록하는 것이 좋다.
 
-### 15.3 Backward Transfer (BWT)
+### 15.3 Backward Transfer (BWT) {#sec-spec-backward-transfer-bwt}
 
 작업을 순차적으로 학습할 때 평가 결과를 Matrix로 기록한다.
 
@@ -2284,7 +2284,7 @@ Cross Entropy가 0.1만 증가해도 Perplexity는 약 10.5% 증가한다.
 
 다만 Perplexity가 유지되었다고 해서 추론이나 지시 이행 능력까지 보존되었다고 단정할 수는 없다.
 
-## Part 16. Pareto Frontier를 이용한 모델 선택
+## Part 16. Pareto Frontier를 이용한 모델 선택 {#sec-spec-pareto-frontier}
 
 전문 능력과 일반 능력이라는 두 목표가 있으므로 단일 Loss의 최소값만으로 모델을 선택하면 안 된다.
 
@@ -2327,7 +2327,7 @@ ms_models = [
 
 가상의 실험 결과. 오른쪽 위에 가까울수록 좋으며, 녹색 점선은 예시 Pareto Frontier다.
 
-2.4절의 Early Stopping Checkpoint들과 8.4절에서 보간 계수 $\beta$를 바꾼 모델들도 이 평면 위의 점이다. Base Model과 Full Fine-tuning 사이를 보간하면 $\beta$를 0에서 1로 움직이는 동안 두 점을 잇는 곡선 하나가 생기고, 학습을 다시 하지 않고 그 곡선 위에서 보존 제약을 만족하는 점을 고를 수 있다.
+[@sec-spec-learning-rate]의 Early Stopping Checkpoint들과 [@sec-spec-weight-interpolation-wise-ft]에서 보간 계수 $\beta$를 바꾼 모델들도 이 평면 위의 점이다. Base Model과 Full Fine-tuning 사이를 보간하면 $\beta$를 0에서 1로 움직이는 동안 두 점을 잇는 곡선 하나가 생기고, 학습을 다시 하지 않고 그 곡선 위에서 보존 제약을 만족하는 점을 고를 수 있다.
 
 **Weight Interpolation 계수 β**
 
@@ -2367,7 +2367,7 @@ viewof wi_beta = Inputs.range([0, 1], {value: 0.7, step: 0.05, label: "보간 �
 }
 ```
 
-주황색 곡선은 8.4절의 2차 근사를 점수에 그대로 옮긴 가상의 곡선이다. 전문 성능의 손실은 $(1-\beta)^2$에, 보존율의 손실은 $\beta^2$에 비례한다고 가정했다. $\beta=1$ 근처에서는 전문 성능이 거의 그대로이고 보존율만 빠르게 회복되는 모양이 이 가정에서 나온다. 실제 곡선은 $\beta$ 후보마다 평가해서 그려야 하며, 다른 방법보다 항상 위에 있다는 보장은 없다.
+주황색 곡선은 [@sec-spec-weight-interpolation-wise-ft]의 2차 근사를 점수에 그대로 옮긴 가상의 곡선이다. 전문 성능의 손실은 $(1-\beta)^2$에, 보존율의 손실은 $\beta^2$에 비례한다고 가정했다. $\beta=1$ 근처에서는 전문 성능이 거의 그대로이고 보존율만 빠르게 회복되는 모양이 이 가정에서 나온다. 실제 곡선은 $\beta$ 후보마다 평가해서 그려야 하며, 다른 방법보다 항상 위에 있다는 보장은 없다.
 
 모델 전문화 문제를 Constrained Optimization으로 정의하면 더 명확하다.
 
@@ -2448,7 +2448,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 새 작업의 SGD 업데이트가 기존 Loss를 증가시킬 수 있다.
 
-해설(2.1절): 1차 근사에서 $\Delta\mathcal L_A\approx-\eta g_A^\top g_B$이므로 내적이 음수이면 작업 B를 학습할 때 작업 A의 손실이 증가한다.
+해설([@sec-spec-interference-math]): 1차 근사에서 $\Delta\mathcal L_A\approx-\eta g_A^\top g_B$이므로 내적이 음수이면 작업 B를 학습할 때 작업 A의 손실이 증가한다.
 
 :::
 
@@ -2461,7 +2461,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Hessian에 의한 2차 곡률 효과
 
-해설(2.3절): $g_A\approx0$이어도 Taylor Expansion의 2차항 $\frac{\eta^2}{2}g_B^\top H_Ag_B$가 남아, 곡률이 높은 방향으로 이동하면 기존 손실이 크게 증가할 수 있다.
+해설([@sec-spec-gradient]): $g_A\approx0$이어도 Taylor Expansion의 2차항 $\frac{\eta^2}{2}g_B^\top H_Ag_B$가 남아, 곡률이 높은 방향으로 이동하면 기존 손실이 크게 증가할 수 있다.
 
 :::
 
@@ -2474,7 +2474,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 해당 방향의 변화에 출력 확률 분포가 민감하다.
 
-해설(3.1절, 3.2절): Fisher Information은 파라미터 변화가 출력 확률 분포를 얼마나 바꾸는지 측정하는 민감도이며, $D_{KL}\approx\frac12\delta^\top F\delta$의 Metric 역할을 한다.
+해설([@sec-spec-parameter-importance], [@sec-spec-fisher-matrix-kl-divergence]): Fisher Information은 파라미터 변화가 출력 확률 분포를 얼마나 바꾸는지 측정하는 민감도이며, $D_{KL}\approx\frac12\delta^\top F\delta$의 Metric 역할을 한다.
 
 :::
 
@@ -2487,7 +2487,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: EWC는 Fisher 기반 파라미터별 중요도를 사용한다.
 
-해설(4.1절): L2-SP는 모든 파라미터를 같은 강도로 기존 값에 묶지만, EWC는 $F_i$로 파라미터마다 다른 중요도를 부여한다.
+해설([@sec-spec-loss-function]): L2-SP는 모든 파라미터를 같은 강도로 기존 값에 묶지만, EWC는 $F_i$로 파라미터마다 다른 중요도를 부여한다.
 
 :::
 
@@ -2500,7 +2500,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Fisher는 국소적인 KL Divergence의 2차 근사를 구성한다.
 
-해설(3.2절): $D_{KL}(p_\theta\Vert p_{\theta+\delta})\approx\frac12\delta^\top F\delta$이므로 Fisher는 파라미터 변화를 출력 분포 변화로 바꾸는 국소적인 Metric이다.
+해설([@sec-spec-fisher-matrix-kl-divergence]): $D_{KL}(p_\theta\Vert p_{\theta+\delta})\approx\frac12\delta^\top F\delta$이므로 Fisher는 파라미터 변화를 출력 분포 변화로 바꾸는 국소적인 Metric이다.
 
 :::
 
@@ -2513,7 +2513,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Task Vector의 부호 충돌과 작은 변화량의 간섭
 
-해설(9.1절, 9.2절): TIES는 Trim으로 작은 변화량을 제거하고 Elect Sign과 Disjoint Merge로 반대 부호의 업데이트가 상쇄되는 문제를 완화한다.
+해설([@sec-spec-ties-problem], [@sec-spec-trim-elect-sign-merge]): TIES는 Trim으로 작은 변화량을 제거하고 Elect Sign과 Disjoint Merge로 반대 부호의 업데이트가 상쇄되는 문제를 완화한다.
 
 :::
 
@@ -2526,7 +2526,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 5
 
-해설(10.1절): Rescale 계수는 $1/(1-p)=1/(1-0.8)=5$다.
+해설([@sec-spec-dare-math]): Rescale 계수는 $1/(1-p)=1/(1-0.8)=5$다.
 
 :::
 
@@ -2539,7 +2539,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: SGD 기반의 1차 보존 성질이 반드시 유지되는 것은 아니다.
 
-해설(11.4절): Projection의 1차 손실 보존 성질은 실제 업데이트가 $-\eta\tilde g$일 때 성립하며, Adam의 Momentum과 Adaptive Preconditioning까지 적용하면 같은 보장이 그대로 유지되지 않는다.
+해설([@sec-spec-gradient-surgery-distributed]): Projection의 1차 손실 보존 성질은 실제 업데이트가 $-\eta\tilde g$일 때 성립하며, Adam의 Momentum과 Adaptive Preconditioning까지 적용하면 같은 보장이 그대로 유지되지 않는다.
 
 :::
 
@@ -2552,7 +2552,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 이전 작업들의 성능이 학습 직후 대비 평균 10%p 감소했다.
 
-해설(15.3절): BWT는 각 이전 작업을 처음 학습한 직후의 성능 $R_{j,j}$와 최종 성능 $R_{T,j}$의 차이를 평균한 값이다.
+해설([@sec-spec-backward-transfer-bwt]): BWT는 각 이전 작업을 처음 학습한 직후의 성능 $R_{j,j}$와 최종 성능 $R_{T,j}$의 차이를 평균한 값이다.
 
 :::
 
@@ -2565,7 +2565,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 일반 능력 보존 제약을 만족하는 모델 중 전문 성능과 비용을 비교한다.
 
-해설(Part 16, Part 17): 전문 능력과 일반 능력이라는 두 목표가 있으므로 보존 제약을 만족하는 모델 중에서 전문 성능과 Serving 비용을 함께 평가해 선택한다.
+해설([@sec-spec-pareto-frontier], [@sec-train-choosing-method]): 전문 능력과 일반 능력이라는 두 목표가 있으므로 보존 제약을 만족하는 모델 중에서 전문 성능과 Serving 비용을 함께 평가해 선택한다.
 
 :::
 
@@ -2578,7 +2578,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 학습 시 전역 정보를 활용하고 실행 시 개별 Policy를 사용한다.
 
-해설(11.3절): 학습할 때는 Critic이 전체 상태와 다른 Agent의 행동을 관찰하고, 실행할 때는 각 Agent가 자신의 관측값만으로 행동한다.
+해설([@sec-spec-centralized-training-decentralized-execution]): 학습할 때는 Critic이 전체 상태와 다른 Agent의 행동을 관찰하고, 실행할 때는 각 Agent가 자신의 관측값만으로 행동한다.
 
 :::
 
@@ -2591,7 +2591,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 최종 Team Reward에 대한 각 Agent의 기여도를 추정하는 문제
 
-해설(11.5절): 최종 Reward만으로는 어떤 Agent가 성공에 기여했는지 알 수 없어 Counterfactual Baseline 등으로 기여도를 추정한다.
+해설([@sec-spec-credit-assignment-problem]): 최종 Reward만으로는 어떤 Agent가 성공에 기여했는지 알 수 없어 Counterfactual Baseline 등으로 기여도를 추정한다.
 
 :::
 
@@ -2643,7 +2643,7 @@ llm-specialization-lab/
 └── results/
 ```
 
-### 18.2 Hyperparameter 실험 후보
+### 18.2 Hyperparameter 실험 후보 {#sec-spec-hyperparameter}
 
 | Hyperparameter        | 실험 후보                  |
 | --------------------- | ---------------------- |
@@ -2710,7 +2710,7 @@ Chapter 1\~10에서 공부한 시스템 지표까지 함께 기록한다.
 - [ ] VRAM과 Tokens/sec Benchmark
 - [ ] Pareto Frontier 기반 최종 모델 선택
 
-## 참고 자료
+## 참고 자료 {#sec-spec-references}
 
 - [Hugging Face PEFT (GitHub)](https://github.com/huggingface/peft): LoRA, QLoRA, Adapter 학습 및 결합
 - [MergeKit (GitHub)](https://github.com/arcee-ai/mergekit): Task Arithmetic, TIES, DARE 등 모델 병합

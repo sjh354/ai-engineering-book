@@ -5,7 +5,7 @@ execute:
 
 # Chapter 6. Tool과 단일 Agent {#sec-tools-agents}
 
-### 2.3 Tool Calling의 내부 원리
+### 2.3 Tool Calling의 내부 원리 {#sec-agent-tool-calling}
 
 Tool Calling은 특별한 하드웨어 기능이 아니다.
 
@@ -40,11 +40,11 @@ api-server 상태를 알려줘.
 <|assistant|>
 ```
 
-따라서 Tool Schema도 Context의 일부이고, Tool이 많을수록 매 호출의 Prefill Token이 늘어난다. 9.1절 그래프의 "Tool Schemas" 비중과 7.3절에서 MCP Tool이 많을 때의 Context 비용이 여기서 나온다.
+따라서 Tool Schema도 Context의 일부이고, Tool이 많을수록 매 호출의 Prefill Token이 늘어난다. [@sec-agent-prompt-engineering] 그래프의 "Tool Schemas" 비중과 [@sec-agent-mcp-a2a]에서 MCP Tool이 많을 때의 Context 비용이 여기서 나온다.
 
 Tool Schema를 제공하고 Constrained Decoding을 사용하면 출력 형식을 제한할 수 있다.
 
-Chapter 3에서 공부한 Vocabulary Logits가 다음과 같다면,
+[@sec-llm-inference]에서 공부한 Vocabulary Logits가 다음과 같다면,
 
 $$ z_t\in\mathbb R^V $$
 
@@ -54,7 +54,7 @@ $$ z'_{t,i}= \begin{cases} z_{t,i}&i\in A_t\\ -\infty&i\notin A_t \end{cases} $$
 
 이후 Softmax와 Sampling을 수행한다.
 
-$A_t$를 매 Step 계산하는 일은 생각보다 어렵다. 첫째, Grammar는 문자 단위로 정의되지만 BPE Token 하나가 `{"` 처럼 여러 문자와 여러 Grammar 기호에 걸치므로, Token을 문자열로 풀어서 현재 Grammar 상태에서 끝까지 유효한지 검사해야 한다. 둘째, Vocabulary가 10만 개 이상이므로 매 Step 모든 Token을 검사하면 Decode가 느려진다. 이를 줄이는 방법이 Outlines의 FSM 기반 Index(Grammar 상태별로 허용 Token 집합을 미리 만들어 둔다)와 XGrammar의 사전 계산 Mask(문맥과 무관하게 판정되는 Token은 Mask를 미리 계산하고 일부 Token만 실행 중에 검사한다)이며, 둘 다 vLLM과 SGLang 같은 Serving Engine에 통합되어 있다. 2.4절 코드의 `"strict": True`가 이 기능을 요청하는 설정이다.
+$A_t$를 매 Step 계산하는 일은 생각보다 어렵다. 첫째, Grammar는 문자 단위로 정의되지만 BPE Token 하나가 `{"` 처럼 여러 문자와 여러 Grammar 기호에 걸치므로, Token을 문자열로 풀어서 현재 Grammar 상태에서 끝까지 유효한지 검사해야 한다. 둘째, Vocabulary가 10만 개 이상이므로 매 Step 모든 Token을 검사하면 Decode가 느려진다. 이를 줄이는 방법이 Outlines의 FSM 기반 Index(Grammar 상태별로 허용 Token 집합을 미리 만들어 둔다)와 XGrammar의 사전 계산 Mask(문맥과 무관하게 판정되는 Token은 Mask를 미리 계산하고 일부 Token만 실행 중에 검사한다)이며, 둘 다 vLLM과 SGLang 같은 Serving Engine에 통합되어 있다. [@sec-agent-agent-runtime] 코드의 `"strict": True`가 이 기능을 요청하는 설정이다.
 
 다만 JSON Schema를 만족한다는 것과 올바른 도구를 선택했다는 것은 별개의 문제다.
 
@@ -62,7 +62,7 @@ $A_t$를 매 Step 계산하는 일은 생각보다 어렵다. 첫째, Grammar는
 
 ## Part 1. AI Agent의 본질
 
-### 1.1 LLM과 Agent는 무엇이 다른가?
+### 1.1 LLM과 Agent는 무엇이 다른가? {#sec-agent-llm-agent}
 
 LLM 자체는 기본적으로 조건부 확률 분포를 계산하는 함수다.
 
@@ -98,7 +98,7 @@ Agent는 한 번의 추론으로 끝나는 것이 아니라 행동의 결과를 
 
 LLM은 Agent의 구성 요소이지 Agent 전체가 아니다.
 
-### 1.2 Agent의 수학적 모델링
+### 1.2 Agent의 수학적 모델링 {#sec-agent-agent}
 
 Agent는 강화학습에서 사용하는 MDP 또는 POMDP의 관점으로 해석할 수 있다.
 
@@ -213,7 +213,7 @@ flowchart LR
 
 ReAct를 구현하기 위해 모델의 비공개 내부 Chain of Thought를 추출할 필요는 없다. 구조화된 행동 결정, 도구 호출 및 관측 기록만으로도 Agent Loop를 구현할 수 있다.
 
-### 2.4 Agent Runtime 직접 구현
+### 2.4 Agent Runtime 직접 구현 {#sec-agent-agent-runtime}
 
 프레임워크 없이 OpenAI Python SDK를 사용해 최소한의 Tool Calling Loop를 구현해 보자.
 
@@ -303,7 +303,7 @@ print(run_agent("What is 12.5 + 30?"))
 
 실제 프레임워크는 여기에 비동기 실행, Streaming, Checkpoint, Handoff, Guardrails, Tracing 등을 추가한다.
 
-### 7.3 MCP와 A2A
+### 7.3 MCP와 A2A {#sec-agent-mcp-a2a}
 
 | 프로토콜          | 주된 목적                      |
 | ------------- | -------------------------- |
@@ -396,9 +396,9 @@ Tool을 찾고 실행하는 흐름은 `tools/list`와 `tools/call` 두 요청으
 }
 ```
 
-MCP는 2.3절의 Tool Calling을 대체하지 않는다. Host는 `tools/list`로 받은 `name`, `description`, `inputSchema`를 2.4절의 `tools` 목록과 같은 형식으로 바꿔 모델의 Context에 넣는다. 모델이 Tool 호출을 생성하면 Host가 그것을 `tools/call` 요청으로 바꿔 Server에 보내고, 결과를 다시 Tool 출력으로 Context에 넣는다. MCP가 표준화하는 것은 **Tool 목록을 얻고 실행을 요청하는 Runtime 쪽 연결**이다.
+MCP는 [@sec-agent-tool-calling]의 Tool Calling을 대체하지 않는다. Host는 `tools/list`로 받은 `name`, `description`, `inputSchema`를 [@sec-agent-agent-runtime]의 `tools` 목록과 같은 형식으로 바꿔 모델의 Context에 넣는다. 모델이 Tool 호출을 생성하면 Host가 그것을 `tools/call` 요청으로 바꿔 Server에 보내고, 결과를 다시 Tool 출력으로 Context에 넣는다. MCP가 표준화하는 것은 **Tool 목록을 얻고 실행을 요청하는 Runtime 쪽 연결**이다.
 
-그래서 MCP Server를 많이 연결할수록 Tool Schema가 Context에서 차지하는 비율이 커진다(9.1절 그래프의 Tool Schemas 항목). Server 수십 개의 Tool을 모두 넣으면 실제 작업 정보가 들어갈 자리가 줄어들고, 모델이 비슷한 Tool 중에서 잘못 고를 가능성도 커진다. 9.4절의 Progressive Disclosure처럼 현재 작업에 필요한 Tool만 로드하는 방식이 필요한 이유다. 또 사양은 Server가 `tools/list` 결과를 같은 순서로 돌려주도록 권하는데, Tool 목록이 바뀌지 않아야 Context 앞부분이 같아져 9.3절의 Prefix Cache가 적중하기 때문이다.
+그래서 MCP Server를 많이 연결할수록 Tool Schema가 Context에서 차지하는 비율이 커진다([@sec-agent-prompt-engineering] 그래프의 Tool Schemas 항목). Server 수십 개의 Tool을 모두 넣으면 실제 작업 정보가 들어갈 자리가 줄어들고, 모델이 비슷한 Tool 중에서 잘못 고를 가능성도 커진다. [@sec-agent-context-engineering]의 Progressive Disclosure처럼 현재 작업에 필요한 Tool만 로드하는 방식이 필요한 이유다. 또 사양은 Server가 `tools/list` 결과를 같은 순서로 돌려주도록 권하는데, Tool 목록이 바뀌지 않아야 Context 앞부분이 같아져 [@sec-agent-context-explosion]의 Prefix Cache가 적중하기 때문이다.
 
 #### A2A: Agent와 Agent의 연결
 
@@ -423,7 +423,7 @@ Protocol Binding은 JSON-RPC, gRPC, HTTP+JSON(REST) 세 가지이고, 오래 걸
 | 상태 | 요청 단위 Stateless | Task 상태 기계 |
 | 결과 | Tool 출력 (`content`) | Message와 Artifact |
 
-A2A Task의 상태 전이는 14.4절의 Agent State Machine과 같은 생각이다. 조직 경계를 넘는 Agent끼리도 Runtime이 허용된 상태 전이만 따르도록 Protocol 수준에서 정해 둔 것이다.
+A2A Task의 상태 전이는 [@sec-mas-agent-state-machine]의 Agent State Machine과 같은 생각이다. 조직 경계를 넘는 Agent끼리도 Runtime이 허용된 상태 전이만 따르도록 Protocol 수준에서 정해 둔 것이다.
 
 공식 자료는 [Model Context Protocol](https://modelcontextprotocol.io/)과 [A2A Protocol](https://a2a-protocol.org/)에서 확인할 수 있다.
 
@@ -447,7 +447,7 @@ KV Cache는 Transformer의 추론 연산을 재사용하기 위한 Tensor다. Ag
 
 KV Cache가 사라져도 Agent Memory가 데이터베이스에 남아 있다면 Agent는 다시 작업을 시작할 수 있다.
 
-### 8.2 Shared State의 Race Condition
+### 8.2 Shared State의 Race Condition {#sec-agent-shared-state-race-condition}
 
 두 Agent가 동일한 State를 읽었다고 하자.
 
@@ -519,7 +519,7 @@ Agent는 작업을 수행하면서 Event를 기록하고 Artifact를 생성한�
 
 Supervisor는 모든 자연어 대화를 다시 읽지 않고 구조화된 State를 조회할 수 있다.
 
-여러 Worker가 `pending` 작업을 동시에 가져가는 경쟁은 8.2절의 Version 검사 대신 행 잠금으로 해결하는 편이 낫다. `FOR UPDATE SKIP LOCKED`는 다른 Worker가 잠근 행을 건너뛰고 다음 `pending` 행을 가져온다. Worker가 작업을 잡은 채 죽으면 그 작업이 `running`에 영원히 남으므로, 선점할 때 `lease_until` 칼럼(`TIMESTAMPTZ`, 위 테이블에 추가한다)에 만료 시각을 기록하고 Worker는 작업 중 주기적으로 갱신(Heartbeat)한다.
+여러 Worker가 `pending` 작업을 동시에 가져가는 경쟁은 [@sec-agent-shared-state-race-condition]의 Version 검사 대신 행 잠금으로 해결하는 편이 낫다. `FOR UPDATE SKIP LOCKED`는 다른 Worker가 잠근 행을 건너뛰고 다음 `pending` 행을 가져온다. Worker가 작업을 잡은 채 죽으면 그 작업이 `running`에 영원히 남으므로, 선점할 때 `lease_until` 칼럼(`TIMESTAMPTZ`, 위 테이블에 추가한다)에 만료 시각을 기록하고 Worker는 작업 중 주기적으로 갱신(Heartbeat)한다.
 
 ```sql
 UPDATE agent_tasks
@@ -539,11 +539,11 @@ SET status = 'pending', assigned_agent = NULL, version = version + 1
 WHERE status = 'running' AND lease_until < now();
 ```
 
-첫 번째 쿼리가 작업 선점이고, 두 번째 쿼리가 만료된 Lease를 `pending`으로 되돌려 다른 Worker가 재할당받게 한다. 재할당된 작업은 이전 Worker가 일부를 실행했을 수 있으므로 14.3절의 Idempotency가 함께 필요하다.
+첫 번째 쿼리가 작업 선점이고, 두 번째 쿼리가 만료된 Lease를 `pending`으로 되돌려 다른 Worker가 재할당받게 한다. 재할당된 작업은 이전 Worker가 일부를 실행했을 수 있으므로 [@sec-sw-idempotency]의 Idempotency가 함께 필요하다.
 
 PostgreSQL을 중심으로 홈서버 인프라를 구성해 왔던 환경이라면, 처음부터 별도의 복잡한 Vector DB와 Message Broker를 도입하지 않고 PostgreSQL 기반 Blackboard부터 구현하는 것도 적절하다.
 
-### 8.4 Event Sourcing
+### 8.4 Event Sourcing {#sec-agent-event-sourcing}
 
 현재 State만 저장하는 대신 모든 상태 변경 Event를 기록한다.
 
@@ -555,7 +555,7 @@ $$ s_t= \operatorname{Reduce}(s_0,e_1,\ldots,e_t) $$
 
 ## Part 9. Context Engineering
 
-### 9.1 Prompt Engineering과의 차이
+### 9.1 Prompt Engineering과의 차이 {#sec-agent-prompt-engineering}
 
 Prompt Engineering은 모델에게 무엇을 어떻게 지시할 것인지에 집중한다.
 
@@ -627,7 +627,7 @@ $$ \operatorname{MMR}(d_i)= \lambda\operatorname{sim}(d_i,q) -(1-\lambda) \max_{
 
 이미 선택된 문서와 지나치게 유사한 문서는 우선순위를 낮춘다. MMR은 이 Greedy 선택에서 매번 남은 후보 중 점수가 가장 높은 문서를 고르는 방식이므로 Submodular 이득을 근사하는 한 형태로 볼 수 있다.
 
-### 9.3 Context Explosion
+### 9.3 Context Explosion {#sec-agent-context-explosion}
 
 매번 이전 대화 전체를 다시 전달한다고 가정하자.
 
@@ -645,9 +645,9 @@ $$ \boxed{ N_{\text{input}} = TC_0+\frac{mT(T-1)}2 } $$
 
 Context를 관리하는 이유는 비용만이 아니다. Context가 길어지면 모델이 앞부분이나 뒷부분보다 중간에 놓인 정보를 덜 활용하는 현상이 보고되었고(Lost in the Middle, Liu et al., 2023), 정답과 관련 없는 내용이 늘어날수록 같은 정보를 두고도 성능이 떨어진다는 관찰도 있다. 이를 흔히 Context Rot이라고 부르지만 정립된 학술 용어는 아니다. 정답 위치에 따른 정확도가 앞쪽과 뒤쪽은 높고 중간에서 낮은 U자 모양이 되는 것이 전형적인 결과이며, 모델과 Context 길이에 따라 정도가 다르다.
 
-이 현상은 Context Isolation(9.4절)과 하위 Agent 분리(Part 4)에 품질 측면의 근거를 준다. Token 비용이 문제가 되지 않아도, 하위 Agent가 필요한 정보만 가진 짧은 Context에서 일하도록 나누면 중요한 정보가 긴 기록 중간에 묻히는 위험이 줄어든다.
+이 현상은 Context Isolation([@sec-agent-context-engineering])과 하위 Agent 분리([@sec-mas-multi-agent-orchestration-architecture])에 품질 측면의 근거를 준다. Token 비용이 문제가 되지 않아도, 하위 Agent가 필요한 정보만 가진 짧은 Context에서 일하도록 나누면 중요한 정보가 긴 기록 중간에 묻히는 위험이 줄어든다.
 
-### 9.4 Context Engineering의 대표적인 방법
+### 9.4 Context Engineering의 대표적인 방법 {#sec-agent-context-engineering}
 
 | 방법                     | 핵심 원리                   |
 | ---------------------- | ----------------------- |
@@ -662,7 +662,7 @@ Context를 관리하는 이유는 비용만이 아니다. Context가 길어지�
 
 코딩 Agent의 Context를 관리한다면 전체 Repository를 매번 입력하는 대신 파일 검색, AST, Symbol Index, Git Diff 등을 활용할 수 있다.
 
-Chapter 4의 Prefix Caching과도 직접 연결된다.
+[@sec-serving-engine]의 Prefix Caching과도 직접 연결된다.
 
 공통 System Prompt와 Tool Schema를 안정적인 Prefix로 유지하고 변경되는 Task State를 뒤쪽에 배치하면 Serving Engine이 기존 KV Cache를 재사용하기 쉬워진다.
 
@@ -685,7 +685,7 @@ Chapter 4의 Prefix Caching과도 직접 연결된다.
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Agent는 외부 환경과 반복적으로 상호작용할 수 있다.
 
-해설(1.1절): Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
+해설([@sec-agent-llm-agent]): Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
 
 :::
 
@@ -698,7 +698,7 @@ Chapter 4의 Prefix Caching과도 직접 연결된다.
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Agent Runtime
 
-해설(2.3절): 모델은 호출할 도구와 인자를 생성할 뿐이고, 실제 함수 실행은 Agent Runtime의 책임이다.
+해설([@sec-agent-tool-calling]): 모델은 호출할 도구와 인자를 생성할 뿐이고, 실제 함수 실행은 Agent Runtime의 책임이다.
 
 :::
 

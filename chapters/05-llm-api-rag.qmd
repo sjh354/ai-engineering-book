@@ -12,7 +12,7 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 
 #### Prefix Cache를 고려한 비용
 
-위 식은 매 호출의 입력 전체를 새로 처리한다고 가정한다. 하지만 History를 뒤에 덧붙이기만 하는 Agent Loop에서는 호출 $t$의 입력 앞부분 $C_{t-1}$이 직전 호출의 입력과 완전히 같다. Chapter 4의 Prefix Caching 절에서 본 것처럼 이 부분의 KV Cache를 재사용하면, 새로 Prefill하는 양은 호출마다 $m$ Token뿐이다. API 과금도 재사용된 Prefix에는 일반 입력 단가 $c_{\text{in}}$보다 낮은 Cached Input 단가 $c_{\text{cached}}$를 적용하는 경우가 많다.
+위 식은 매 호출의 입력 전체를 새로 처리한다고 가정한다. 하지만 History를 뒤에 덧붙이기만 하는 Agent Loop에서는 호출 $t$의 입력 앞부분 $C_{t-1}$이 직전 호출의 입력과 완전히 같다. [@sec-serving-engine]의 Prefix Caching 절에서 본 것처럼 이 부분의 KV Cache를 재사용하면, 새로 Prefill하는 양은 호출마다 $m$ Token뿐이다. API 과금도 재사용된 Prefix에는 일반 입력 단가 $c_{\text{in}}$보다 낮은 Cached Input 단가 $c_{\text{cached}}$를 적용하는 경우가 많다.
 
 첫 호출은 Cache Miss라고 하면 $T$번 호출의 입력 비용은,
 
@@ -38,7 +38,7 @@ $C_0=2{,}000$, $m=1{,}000$, $T=20$, 상한 8,000 Token, $r=0.1$로 계산하면 
 
 Cache가 없으면 Sliding Window가 전체 History보다 약 40% 싸지만, Cache를 적용하면 매 호출 Cache를 깨뜨리는 Sliding Window가 가장 비싸진다. Context를 관리할 때는 얼마나 줄이는지뿐 아니라 **Prefix를 얼마나 자주 바꾸는지**도 비용을 결정한다.
 
-Cache가 있다고 해서 Context가 길어도 되는 것은 아니다. Prefix Caching이 없애는 것은 Prefill 연산이고, Decode 단계에서 새 Token 하나를 만들 때마다 읽는 KV Cache 크기는 Context 길이에 그대로 비례한다(Chapter 1의 KV Cache 트래픽 분석). 위 예에서 전체 History의 마지막 호출은 Compaction보다 4.2배 긴 21,000 Token의 KV Cache를 GPU 메모리에 유지하고 매 Token마다 읽는다. 또 Cache는 일정 시간 재사용되지 않으면 제거되므로, Tool 실행이 오래 걸리는 Step 뒤에는 Cache Miss가 날 수 있다.
+Cache가 있다고 해서 Context가 길어도 되는 것은 아니다. Prefix Caching이 없애는 것은 Prefill 연산이고, Decode 단계에서 새 Token 하나를 만들 때마다 읽는 KV Cache 크기는 Context 길이에 그대로 비례한다([@sec-gpu-roofline]의 KV Cache 트래픽 분석). 위 예에서 전체 History의 마지막 호출은 Compaction보다 4.2배 긴 21,000 Token의 KV Cache를 GPU 메모리에 유지하고 매 Token마다 읽는다. 또 Cache는 일정 시간 재사용되지 않으면 제거되므로, Tool 실행이 오래 걸리는 Step 뒤에는 Cache Miss가 날 수 있다.
 
 **Context Explosion 시뮬레이터**
 
@@ -110,7 +110,7 @@ $$ \boxed{ C_{\text{total}} = \sum_{i=1}^N \sum_{t=1}^{T_i} \left( c_{\text{in}}
 
 호출 하나의 Input Token $I_{i,t}=I^{\text{new}}_{i,t}+I^{\text{cached}}_{i,t}$를 새로 처리한 부분과 Prefix Cache에서 재사용한 부분으로 나눈 식이다. 모델마다 단가가 다를 수 있다.
 
-$I_{i,t}$는 고정값이 아니다. 9.3절처럼 History를 덧붙이는 Agent라면 $t$번째 호출의 입력은 $C_0+(t-1)m$이므로, 호출 $T$번의 평균 Input Token은 $C_0+(T-1)m/2$다. 아래 계산기의 "호출당 평균 Input Token"에는 이 값을 넣는다. 같은 모델에서 전체 History를 유지하면 Cache Hit 비율 $\sum_t I^{\text{cached}}_t/\sum_t I_t$은 9.3절의 예($C_0=2{,}000$, $m=1{,}000$, $T=20$)에서 $209{,}000/230{,}000\approx91\%$다.
+$I_{i,t}$는 고정값이 아니다. [@sec-agent-context-explosion]처럼 History를 덧붙이는 Agent라면 $t$번째 호출의 입력은 $C_0+(t-1)m$이므로, 호출 $T$번의 평균 Input Token은 $C_0+(T-1)m/2$다. 아래 계산기의 "호출당 평균 Input Token"에는 이 값을 넣는다. 같은 모델에서 전체 History를 유지하면 Cache Hit 비율 $\sum_t I^{\text{cached}}_t/\sum_t I_t$은 [@sec-agent-context-explosion]의 예($C_0=2{,}000$, $m=1{,}000$, $T=20$)에서 $209{,}000/230{,}000\approx91\%$다.
 
 **Multi-Agent API 비용 계산기**
 
@@ -149,7 +149,7 @@ viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "�
 
 ### 13.2 Agent Latency와 Model Serving의 관계
 
-Chapter 4에서 배운 TTFT와 TPOT를 다시 사용하자.
+[@sec-cluster-serving]에서 배운 TTFT와 TPOT를 다시 사용하자.
 
 LLM 호출 하나의 지연 시간은 대략,
 
@@ -206,7 +206,7 @@ viewof lat_ttft = Inputs.range([0.1, 10], {value: 1.0, step: 0.1, label: "TTFT (
 
 모든 Worker가 동일한 속도로 독립 실행된다고 가정한다. 실제로는 GPU 경합, Queueing, Rate Limit, Aggregation 비용이 추가된다.
 
-### 13.3 Agent Parallelism과 GPU Parallelism
+### 13.3 Agent Parallelism과 GPU Parallelism {#sec-rag-agent-parallelism-gpu-parallelism}
 
 두 개념을 혼동하지 않아야 한다.
 
@@ -279,7 +279,7 @@ $$ \mathcal L_{\text{BC}} = -\sum_t \log\pi_\theta(a_t|h_t) $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: O(T²)
 
-해설(9.3절): 누적 입력량은 $TC_0+mT(T-1)/2$이므로 $O(T^2)$로 증가한다.
+해설([@sec-agent-context-explosion]): 누적 입력량은 $TC_0+mT(T-1)/2$이므로 $O(T^2)$로 증가한다.
 
 :::
 
@@ -292,7 +292,7 @@ $$ \mathcal L_{\text{BC}} = -\sum_t \log\pi_\theta(a_t|h_t) $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 요청은 병렬화되지만 실제 GPU 성능은 Serving 자원에 제한된다.
 
-해설(13.3절): `asyncio.gather()`로 요청을 동시에 보내도 GPU 연산 능력이 늘어나지 않으며, 같은 Serving Engine에서 Continuous Batching으로 처리된다.
+해설([@sec-rag-agent-parallelism-gpu-parallelism]): `asyncio.gather()`로 요청을 동시에 보내도 GPU 연산 능력이 늘어나지 않으며, 같은 Serving Engine에서 Continuous Batching으로 처리된다.
 
 :::
 

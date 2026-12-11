@@ -83,7 +83,7 @@ viewof kvs_step = Inputs.range([0, 4], {value: 2, step: 1, label: "Decode Step (
 }
 ```
 
-### 10.3 왜 Q는 Cache하지 않을까?
+### 10.3 왜 Q는 Cache하지 않을까? {#sec-infer-q-cache}
 
 Attention Output을 다시 생각해 보자.
 
@@ -103,7 +103,7 @@ $$ o_t= \operatorname{softmax} \left( \frac{q_tK_{\leq t}^T}{\sqrt{d_h}} \right)
 
 따라서 표준 Autoregressive Attention에서는 Q를 Cache할 이유가 없다.
 
-### 10.4 KV Cache의 Tensor Shape
+### 10.4 KV Cache의 Tensor Shape {#sec-infer-kv-cache-tensor-shape}
 
 Layer 하나에서
 
@@ -117,13 +117,13 @@ $$ \boxed{ M_{\text{KV}} =2LBH_{kv}Sd_hb } $$
 
 여기서 2는 Key와 Value를 의미한다.
 
-MLA는 Key와 Value를 따로 저장하지 않고 Latent와 공유 RoPE Key만 저장하므로(7.4절, 7.5절) 식이 다음과 같다.
+MLA는 Key와 Value를 따로 저장하지 않고 Latent와 공유 RoPE Key만 저장하므로([@sec-tf-rope], [@sec-tf-mla-kv-cache]) 식이 다음과 같다.
 
 $$ M_{\text{KV}}^{\text{MLA}}=LBS(d_c+d_R)b $$
 
 Batch의 각 Sequence 길이가 다르면 $BS$ 대신 실제 Token 길이의 합을 사용할 수 있다.
 
-### 10.5 KV Cache Memory Calculator
+### 10.5 KV Cache Memory Calculator {#sec-infer-kv-cache-memory-calculator}
 
 #### Interactive KV Cache Memory Calculator
 
@@ -170,7 +170,7 @@ Model Weight는 동일한 모델을 사용하는 요청끼리 공유할 수 있�
 
 이것이 Long Context와 높은 동시 사용자 수를 지원하는 Serving Engine에서 KV Cache 관리가 중요한 이유다.
 
-### 10.6 KV Cache 구현의 문제점
+### 10.6 KV Cache 구현의 문제점 {#sec-infer-kv-cache}
 
 가장 단순한 구현은 다음과 같다.
 
@@ -244,7 +244,7 @@ v_cache[:, :, pos:pos+1, :] = v_new
 
 물리적으로 연속되지 않은 Block을 요청별 Block Table로 연결하여 필요에 따라 할당한다.
 
-PagedAttention의 구체적인 내부 구조는 Chapter 4에서 자세히 다룰 것이다.
+PagedAttention의 구체적인 내부 구조는 [@sec-serving-engine]에서 자세히 다룰 것이다.
 
 ## 11. Prefill과 Decode
 
@@ -425,7 +425,7 @@ Plot.plot({
 
 Batch size 1 기준. Decode에서는 동일한 크기의 가중치를 읽으면서 훨씬 적은 연산을 수행한다.
 
-### 2.2 FLOPs와 Arithmetic Intensity
+### 2.2 FLOPs와 Arithmetic Intensity {#sec-infer-flops-arithmetic-intensity}
 
 Dense LLM의 가중치 관련 forward FLOPs는 근사적으로 다음과 같다.
 
@@ -455,7 +455,7 @@ $$ AI_{\text{weights}}\approx\frac{2PN}{2P}=N $$
 
 즉, 한 번의 forward에서 처리하는 토큰 수가 많을수록 가중치 재사용률이 높아진다.
 
-### 2.3 GPU Roofline Model과 Serving
+### 2.3 GPU Roofline Model과 Serving {#sec-infer-gpu-roofline-model-serving}
 
 Roofline Model을 다시 가져오자.
 
@@ -575,7 +575,7 @@ Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요
 
 지금까지 배운 모든 구성 요소를 하나로 합쳐 보자.
 
-### 13.1 Parameter 수
+### 13.1 Parameter 수 {#sec-infer-parameter}
 
 Bias가 없는 GQA + SwiGLU + RMSNorm 구조를 기준으로
 
@@ -656,7 +656,7 @@ $$ \boxed{F_{\text{forward}}\approx2PN} $$
 
 Embedding Lookup, Weight Sharing, Attention Core, 마지막 Token에만 적용하는 LM Head 등의 차이 때문에 전체 Parameter 수를 그대로 넣으면 근사치가 된다.
 
-### 13.3 학습 FLOPs의 $6PN$ 법칙
+### 13.3 학습 FLOPs의 $6PN$ 법칙 {#sec-infer-flops}
 
 Linear Layer
 
@@ -686,19 +686,19 @@ $$ \boxed{F_{\text{train}}\approx6PN} $$
 
 Activation Recomputation, Attention의 Quadratic 비용, Optimizer Update, MoE의 Active Parameter 차이 등은 별도로 고려해야 한다.
 
-$6PN$은 Scaling Law 논문(Kaplan et al., 2020)이 학습 비용 산정에 쓴 근사식이다. 8B 모델을 15T Token으로 학습하는 경우를 계산하면 $6\times8\times10^9\times15\times10^{12}=7.2\times10^{23}$ FLOPs이다. H100 BF16 Dense 989 TFLOPS에서 MFU(Model FLOPs Utilization, 이론 FLOPs 대비 실제로 달성한 비율) 40%를 가정하면 $7.2\times10^{23}/(989\times10^{12}\times0.4)\approx1.8\times10^9$초이고, 이는 약 50.6만 GPU·시간이다. MFU는 Chapter 8에서 다룬다.
+$6PN$은 Scaling Law 논문(Kaplan et al., 2020)이 학습 비용 산정에 쓴 근사식이다. 8B 모델을 15T Token으로 학습하는 경우를 계산하면 $6\times8\times10^9\times15\times10^{12}=7.2\times10^{23}$ FLOPs이다. H100 BF16 Dense 989 TFLOPS에서 MFU(Model FLOPs Utilization, 이론 FLOPs 대비 실제로 달성한 비율) 40%를 가정하면 $7.2\times10^{23}/(989\times10^{12}\times0.4)\approx1.8\times10^9$초이고, 이는 약 50.6만 GPU·시간이다. MFU는 [@sec-distributed-operations]에서 다룬다.
 
 Activation Recomputation을 쓰면 Backward 전에 Forward를 한 번 더 수행하므로 $F_{\text{train}}\approx8PN$이 된다. 같은 가정에서 약 67.4만 GPU·시간이다. 다만 MFU는 보통 $6PN$ 기준으로 계산하므로 Recomputation의 추가 연산은 MFU에 반영되지 않는다.
 
 #### 학습 시 Activation과 Logits 메모리
 
-13.1절은 Weight 메모리만 계산했지만, 학습에서는 Backward를 위해 Forward의 중간 Tensor를 저장해야 하고 이것이 메모리의 큰 부분을 차지한다. Korthikanti et al.(2022)은 Layer 하나가 저장하는 Activation을 Sequence Length $s$, Micro-batch $b$, Hidden Size $h$, Head 수 $a$에 대해 다음과 같이 추정한다(FP16, MHA, Tensor Parallelism과 Recomputation 없음).
+[@sec-infer-parameter]은 Weight 메모리만 계산했지만, 학습에서는 Backward를 위해 Forward의 중간 Tensor를 저장해야 하고 이것이 메모리의 큰 부분을 차지한다. Korthikanti et al.(2022)은 Layer 하나가 저장하는 Activation을 Sequence Length $s$, Micro-batch $b$, Hidden Size $h$, Head 수 $a$에 대해 다음과 같이 추정한다(FP16, MHA, Tensor Parallelism과 Recomputation 없음).
 
 $$ A_{\text{layer}}\approx sbh\left(34+5\frac{as}{h}\right)\text{ Byte} $$
 
-$34sbh$는 Linear 입력, Norm 입력, FFN 중간값 등 Token 수에 비례하는 항이고, $5as^2b$는 Score와 Softmax 결과, Dropout Mask 등 $S\times S$ 크기 Tensor의 항이다. $s=8192$, $b=1$, $h=4096$, $a=32$이면 $5as/h=320$이므로 Layer 하나가 약 11.1 GiB를 쓰고, 32 Layer면 약 354 GiB이다. FlashAttention은 $S\times S$ 항을 저장하지 않으므로 $34sbh$만 남아 Layer당 약 1.06 GiB, 32 Layer에 약 34 GiB가 된다. 이 공식은 GQA와 SwiGLU를 쓰는 모델에는 계수가 다르므로 자릿수를 가늠하는 용도로만 쓴다. Chapter 8의 $A_i$가 이 Activation 크기에 해당한다.
+$34sbh$는 Linear 입력, Norm 입력, FFN 중간값 등 Token 수에 비례하는 항이고, $5as^2b$는 Score와 Softmax 결과, Dropout Mask 등 $S\times S$ 크기 Tensor의 항이다. $s=8192$, $b=1$, $h=4096$, $a=32$이면 $5as/h=320$이므로 Layer 하나가 약 11.1 GiB를 쓰고, 32 Layer면 약 354 GiB이다. FlashAttention은 $S\times S$ 항을 저장하지 않으므로 $34sbh$만 남아 Layer당 약 1.06 GiB, 32 Layer에 약 34 GiB가 된다. 이 공식은 GQA와 SwiGLU를 쓰는 모델에는 계수가 다르므로 자릿수를 가늠하는 용도로만 쓴다. [@sec-pipeline-parallelism]의 $A_i$가 이 Activation 크기에 해당한다.
 
-LM Head의 Logits $[B,S,V]$도 크다. $B=8$, $S=8192$, $V=128{,}256$이고 FP32로 저장하면 $8\times8192\times128{,}256\times4\approx33.6$ GB이고, Softmax 결과나 Gradient까지 더하면 몇 배가 된다. 이것이 Logits를 Chunk 단위로 나눠 Loss를 계산하는 Chunked Cross-Entropy가 쓰이는 이유다. Weight, Gradient, Optimizer State의 Parameter당 Byte 수는 Chapter 6에서 다룬다.
+LM Head의 Logits $[B,S,V]$도 크다. $B=8$, $S=8192$, $V=128{,}256$이고 FP32로 저장하면 $8\times8192\times128{,}256\times4\approx33.6$ GB이고, Softmax 결과나 Gradient까지 더하면 몇 배가 된다. 이것이 Logits를 Chunk 단위로 나눠 Loss를 계산하는 Chunked Cross-Entropy가 쓰이는 이유다. Weight, Gradient, Optimizer State의 Parameter당 Byte 수는 [@sec-training-basics]에서 다룬다.
 
 ### 13.4 Context가 길어지면 Attention과 FFN 중 무엇이 더 비쌀까?
 
@@ -756,17 +756,17 @@ viewof cf_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Conte
 
 짧은 Context에서는 FFN이 연산량의 대부분을 차지할 수 있지만, Context가 충분히 길어지면 Attention Core의 비중이 커진다.
 
-Long Context에서는 KV Cache도 $S$에 비례해 커진다(10.4절). 2025~2026년에 공개된 모델 상당수는 이 두 비용을 줄이기 위해 모든 Layer에 Full Attention을 쓰지 않는다. 다음 세 절에서 대표적인 구조를 이 챕터의 식 $M_{\text{KV}}=2LBH_{kv}Sd_hb$와 Attention FLOPs에 대입해 본다.
+Long Context에서는 KV Cache도 $S$에 비례해 커진다([@sec-infer-kv-cache-tensor-shape]). 2025~2026년에 공개된 모델 상당수는 이 두 비용을 줄이기 위해 모든 Layer에 Full Attention을 쓰지 않는다. 다음 세 절에서 대표적인 구조를 이 챕터의 식 $M_{\text{KV}}=2LBH_{kv}Sd_hb$와 Attention FLOPs에 대입해 본다.
 
-## 14. GPU Roofline 기반 LLM 성능 분석
+## 14. GPU Roofline 기반 LLM 성능 분석 {#sec-infer-gpu-roofline-llm}
 
-이번 챕터의 모든 내용을 Chapter 1의 Roofline Model과 연결해 보자.
+이번 챕터의 모든 내용을 [@sec-gpu-roofline]의 Roofline Model과 연결해 보자.
 
 $$ \boxed{ P_{\text{achievable}} \leq\min(P_{\text{peak}},BW\times AI) } $$
 
 $$ AI=\frac{\text{FLOPs}}{\text{Bytes transferred}} $$
 
-### 14.1 GEMM의 Arithmetic Intensity
+### 14.1 GEMM의 Arithmetic Intensity {#sec-infer-gemm-arithmetic-intensity}
 
 Linear Layer를
 
@@ -792,7 +792,7 @@ $$ M=B\times S $$
 
 가 될 수 있다.
 
-### 14.2 Decode의 Arithmetic Intensity
+### 14.2 Decode의 Arithmetic Intensity {#sec-infer-decode-arithmetic-intensity}
 
 Batch 1, Token 1개를 처리한다면
 
@@ -862,7 +862,7 @@ Ridge Point는 GPU마다 크게 다르다. 아래는 공개 사양 기준 BF16 D
 | H100 SXM | 989 TFLOPS | 3.35 TB/s | 약 295 FLOP/B |
 | B200 | 약 2,250 TFLOPS | 약 8 TB/s | 약 281 FLOP/B |
 
-Weight GEMM이 Compute-bound가 되는 Token 수 $M$은 대략 Ridge Point에 비례하므로, H100에서는 RTX 3090보다 약 4배 큰 Batch가 필요하다. B200은 Bandwidth도 함께 늘어 Ridge Point가 H100과 비슷하다. B200 수치는 제품 구성에 따라 다르므로 NVIDIA 공식 사양표로 확인해야 한다. FP8(Hopper 이후)과 FP4(Blackwell)의 Tensor Core는 Compute 상한을 BF16 대비 각각 약 2배, 4배로 높인다. 따라서 14.8절의 Quantization은 Memory 읽기량뿐 아니라 Compute 상한과 Ridge Point도 바꾼다.
+Weight GEMM이 Compute-bound가 되는 Token 수 $M$은 대략 Ridge Point에 비례하므로, H100에서는 RTX 3090보다 약 4배 큰 Batch가 필요하다. B200은 Bandwidth도 함께 늘어 Ridge Point가 H100과 비슷하다. B200 수치는 제품 구성에 따라 다르므로 NVIDIA 공식 사양표로 확인해야 한다. FP8(Hopper 이후)과 FP4(Blackwell)의 Tensor Core는 Compute 상한을 BF16 대비 각각 약 2배, 4배로 높인다. 따라서 [@sec-infer-quantization]의 Quantization은 Memory 읽기량뿐 아니라 Compute 상한과 Ridge Point도 바꾼다.
 
 Arithmetic Intensity가 이 값보다 작다면 해당 이상적 Roofline에서는 Memory-bound 영역에 위치한다.
 
@@ -913,7 +913,7 @@ M을 1에서 2048로 변경해 보자.
 
 동일한 Weight Matrix를 사용하는 연산인데도 Arithmetic Intensity가 크게 증가하고 병목의 성격이 달라진다.
 
-### 14.5 Batching이 Decode 성능을 높이는 이유
+### 14.5 Batching이 Decode 성능을 높이는 이유 {#sec-infer-batching-decode}
 
 Batch Size가 1이면 각 Decode Step에서 Weight를 읽고 Token 하나를 처리한다.
 
@@ -923,13 +923,13 @@ Batch Size가 16이면 동일한 Weight를 사용하여 16개 요청의 Token을
 
 $$ AI_{\text{decode}}\approx\frac{2B}{b} $$
 
-가 된다. 14.1절의 식에 $M=B$를 넣고 $B\ll K,N$이라 입력·출력 항 $BK$, $BN$을 무시한 근사다. $B$가 커지면 14.1절의 식 $2BKN/\left(b(BK+KN+BN)\right)$을 그대로 써야 한다. Weight GEMM이 Compute-bound로 바뀌는 Batch Size는 Chapter 1의 "왜 Batching을 하면 빨라질까?" 절에서 유도한다.
+가 된다. [@sec-infer-gemm-arithmetic-intensity]의 식에 $M=B$를 넣고 $B\ll K,N$이라 입력·출력 항 $BK$, $BN$을 무시한 근사다. $B$가 커지면 [@sec-infer-gemm-arithmetic-intensity]의 식 $2BKN/\left(b(BK+KN+BN)\right)$을 그대로 써야 한다. Weight GEMM이 Compute-bound로 바뀌는 Batch Size는 [@sec-gpu-roofline]의 "왜 Batching을 하면 빨라질까?" 절에서 유도한다.
 
 따라서 Batching은 단순히 여러 사용자를 동시에 처리하는 것이 아니라 GPU가 읽은 Weight의 재사용률을 높이는 기술이기도 하다.
 
 하지만 이 효과는 Weight GEMM에만 적용된다. Batch가 증가하면 KV Cache의 읽기 비용도 함께 증가하고, 다음 절에서 보듯 Attention 부분의 Arithmetic Intensity는 Batch로 높아지지 않는다.
 
-### 14.6 Decode Attention 자체의 Arithmetic Intensity
+### 14.6 Decode Attention 자체의 Arithmetic Intensity {#sec-infer-decode-attention-arithmetic-intensity}
 
 Query Head가 $H_q$, KV Head가 $H_{kv}$라고 하자.
 
@@ -957,17 +957,17 @@ BF16 기준으로
 | MQA, 1 KV Head   | 32 FLOP/B            |
 | MLA (DeepSeek-V3, Absorption 적용) | 약 242 FLOP/B |
 
-이는 여러 Query Head가 동일한 K/V를 효율적으로 재사용할 수 있다고 가정한 값이다. MLA 행은 7.6절에서 계산한 값으로, Query Head 128개가 576차원 Cache 한 줄을 공유하는 MQA 형태에서 나온다.
+이는 여러 Query Head가 동일한 K/V를 효율적으로 재사용할 수 있다고 가정한 값이다. MLA 행은 [@sec-tf-absorption-mla-decode]에서 계산한 값으로, Query Head 128개가 576차원 Cache 한 줄을 공유하는 MQA 형태에서 나온다.
 
 GQA가 FLOPs를 크게 줄이지 않더라도 Arithmetic Intensity를 높여 Memory-bound Attention의 성능을 개선할 수 있는 이유가 바로 이것이다. 같은 이유로 KV Cache Quantization은 $b$를 줄여 Attention의 Arithmetic Intensity를 직접 높인다.
 
-Decode Step 전체에는 Weight GEMM과 Attention이 섞여 있다. Weight와 KV Cache 트래픽을 함께 넣은 Step 전체의 Arithmetic Intensity는 Chapter 1의 "KV Cache 트래픽은 Batching으로 줄지 않는다" 절에서 유도한다. 결과만 이 챕터의 기호로 다시 쓰면, Parameter 수가 $P$인 모델에서 $B\to\infty$일 때
+Decode Step 전체에는 Weight GEMM과 Attention이 섞여 있다. Weight와 KV Cache 트래픽을 함께 넣은 Step 전체의 Arithmetic Intensity는 [@sec-gpu-roofline]의 "KV Cache 트래픽은 Batching으로 줄지 않는다" 절에서 유도한다. 결과만 이 챕터의 기호로 다시 쓰면, Parameter 수가 $P$인 모델에서 $B\to\infty$일 때
 
 $$ AI_{\text{step}}\to\frac{2H_q}{bH_{kv}}+\frac{P}{bLH_{kv}Sd_h} $$
 
-로 수렴한다. 첫 항이 위에서 구한 Attention의 값이고, 둘째 항은 Weight GEMM의 FLOPs를 KV Cache 읽기로 나눈 값이라 $S$가 커질수록 작아진다. 8B급 구성($P=8\times10^9$, $L=32$, $H_q=32$, $H_{kv}=8$, $d_h=128$, BF16)에 $S=8192$를 넣으면 18.9 FLOP/B, $S=131{,}072$를 넣으면 4.93 FLOP/B다. Weight만 보면 $2B/b$이므로 $B=76$ 근처에서 RTX 3090의 Ridge Point 75.9에 도달할 것 같지만, Context가 길면 Batch를 아무리 키워도 GQA Attention의 4 FLOP/B 근처에 머문다. Long Context Serving에서 Weight GEMM은 Batching으로 효율이 좋아져도 Attention은 계속 Memory-bound로 남는 이유이고, GQA·MLA·KV Cache Quantization이 Throughput을 직접 좌우하는 이유다. 14.7절 Estimator에서 Batch를 키우면 KV 읽기가 Step Latency를 지배하는 것도 같은 이유다.
+로 수렴한다. 첫 항이 위에서 구한 Attention의 값이고, 둘째 항은 Weight GEMM의 FLOPs를 KV Cache 읽기로 나눈 값이라 $S$가 커질수록 작아진다. 8B급 구성($P=8\times10^9$, $L=32$, $H_q=32$, $H_{kv}=8$, $d_h=128$, BF16)에 $S=8192$를 넣으면 18.9 FLOP/B, $S=131{,}072$를 넣으면 4.93 FLOP/B다. Weight만 보면 $2B/b$이므로 $B=76$ 근처에서 RTX 3090의 Ridge Point 75.9에 도달할 것 같지만, Context가 길면 Batch를 아무리 키워도 GQA Attention의 4 FLOP/B 근처에 머문다. Long Context Serving에서 Weight GEMM은 Batching으로 효율이 좋아져도 Attention은 계속 Memory-bound로 남는 이유이고, GQA·MLA·KV Cache Quantization이 Throughput을 직접 좌우하는 이유다. [@sec-infer-llm-tokens-s] Estimator에서 Batch를 키우면 KV 읽기가 Step Latency를 지배하는 것도 같은 이유다.
 
-### 14.7 LLM Tokens/s의 이론적 상한
+### 14.7 LLM Tokens/s의 이론적 상한 {#sec-infer-llm-tokens-s}
 
 8B급 모델의 BF16 Weight가 약 16GB라고 가정해 보자.
 
@@ -1027,11 +1027,11 @@ Layer=32, D=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모�
 | Prefill (Prompt 2,048 Token) | $2PN/71\text{T}\approx$ 462 ms | 약 17 ms | Compute |
 | Decode (Token 1개) | $2P/71\text{T}\approx$ 0.23 ms | 약 17 ms | Memory |
 
-Prefill은 Weight를 한 번 읽는 동안 2,048개 Token에 재사용하므로 Compute 시간이 Memory 시간의 약 27배다. Decode는 같은 Weight를 읽고 Token 하나만 계산하므로 Memory 시간이 Compute 시간의 약 76배다. 이 76배가 Ridge Point 75.9와 일치하는 것은 우연이 아니라 $M=1$일 때 $AI\approx1$이기 때문이다. 첫 Token이 나오기까지의 시간(TTFT)이 Prefill에, Token 사이의 간격(TPOT)이 Decode 한 Step에 대응하며, Chapter 4에서 이 지표들을 다룬다.
+Prefill은 Weight를 한 번 읽는 동안 2,048개 Token에 재사용하므로 Compute 시간이 Memory 시간의 약 27배다. Decode는 같은 Weight를 읽고 Token 하나만 계산하므로 Memory 시간이 Compute 시간의 약 76배다. 이 76배가 Ridge Point 75.9와 일치하는 것은 우연이 아니라 $M=1$일 때 $AI\approx1$이기 때문이다. 첫 Token이 나오기까지의 시간(TTFT)이 Prefill에, Token 사이의 간격(TPOT)이 Decode 한 Step에 대응하며, [@sec-cluster-serving]에서 이 지표들을 다룬다.
 
 ## 11. Quantization과 FlashAttention
 
-### 11.1 양자화를 하면 왜 반드시 빨라지지는 않을까?
+### 11.1 양자화를 하면 왜 반드시 빨라지지는 않을까? {#sec-infer-quantization-speed}
 
 이미지 생성 모델을 양자화하면 VRAM 사용량은 줄어드는데 추론 시간은 크게 줄지 않는 경우가 있다.
 
@@ -1086,7 +1086,7 @@ flowchart TB
 
 물론 특정 모델의 실제 병목이 무엇인지는 Profiling을 수행해야 확정할 수 있다.
 
-### 14.8 Quantization과의 관계
+### 14.8 Quantization과의 관계 {#sec-infer-quantization}
 
 양자화와 실제 추론 속도의 관계도 여기에서 설명할 수 있다.
 
@@ -1115,9 +1115,9 @@ $$ \text{저장 Bit 수 감소} \neq \text{실제 연산 Bit 수 감소} $$
 
 결국 최적화 효과는 현재 Workload가 어떤 병목을 가지고 있는지에 따라 달라진다.
 
-### 16.2 Pruning과 Distillation의 결합
+### 16.2 Pruning과 Distillation의 결합 {#sec-infer-pruning-distillation}
 
-9.5절의 DeepSeek-R1 Distilled 모델은 별도의 작은 모델에서 출발했다. 이와 달리 Teacher를 Pruning해 Student의 초기 Weight를 만들고, 잘려 나가며 떨어진 성능을 Distillation으로 회복하는 방법이 있다. Student가 무작위 초기화가 아니라 Teacher의 표현 일부를 이미 가진 상태에서 출발하므로 처음부터 학습할 때보다 훨씬 적은 Token으로 비슷한 품질에 도달할 수 있다.
+[@sec-kd-deepseek-r1-distillation]의 DeepSeek-R1 Distilled 모델은 별도의 작은 모델에서 출발했다. 이와 달리 Teacher를 Pruning해 Student의 초기 Weight를 만들고, 잘려 나가며 떨어진 성능을 Distillation으로 회복하는 방법이 있다. Student가 무작위 초기화가 아니라 Teacher의 표현 일부를 이미 가진 상태에서 출발하므로 처음부터 학습할 때보다 훨씬 적은 Token으로 비슷한 품질에 도달할 수 있다.
 
 NVIDIA의 [Minitron](https://arxiv.org/abs/2407.14679)(2024)은 이 레시피를 체계적으로 정리했다.
 
@@ -1159,7 +1159,7 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 실제 연산은 FP16일 수 있고 다른 병목도 존재하기 때문
 
-해설(11.1절): Weight-only 양자화는 가중치 메모리 이동량을 줄이지만 행렬 곱셈은 FP16으로 실행될 수 있고, Dequantization 비용과 Attention·KV Cache 같은 다른 비용도 남는다.
+해설([@sec-infer-quantization-speed]): Weight-only 양자화는 가중치 메모리 이동량을 줄이지만 행렬 곱셈은 FP16으로 실행될 수 있고, Dequantization 비용과 Attention·KV Cache 같은 다른 비용도 남는다.
 
 :::
 
@@ -1173,7 +1173,7 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 128 KiB
 
-해설(10.5절): $2\times32\times8\times128\times2=131{,}072$ Bytes $=128$ KiB이다. 앞의 2는 Key와 Value, 마지막 2는 BF16의 원소당 Byte 수다.
+해설([@sec-infer-kv-cache-memory-calculator]): $2\times32\times8\times128\times2=131{,}072$ Bytes $=128$ KiB이다. 앞의 2는 Key와 Value, 마지막 2는 BF16의 원소당 Byte 수다.
 
 :::
 
@@ -1187,7 +1187,7 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 현재 Token의 Attention에는 현재 Q와 과거 K/V만 필요하기 때문에
 
-해설(10.3절): 과거 Query는 과거 Token의 출력을 계산할 때 이미 사용했고, 현재 Token의 출력에는 현재 Query $q_t$와 지금까지의 Key·Value만 필요하다.
+해설([@sec-infer-q-cache]): 과거 Query는 과거 Token의 출력을 계산할 때 이미 사용했고, 현재 Token의 출력에는 현재 Query $q_t$와 지금까지의 Key·Value만 필요하다.
 
 :::
 
@@ -1201,7 +1201,7 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Weight 하나당 약 2 FLOPs를 수행하고 2 Bytes를 읽기 때문에
 
-해설(14.2절): $M=1$이면 $AI\approx2KN/(bKN)=2/b$이고, FP16은 $b=2$이므로 약 1 FLOP/Byte가 된다.
+해설([@sec-infer-decode-arithmetic-intensity]): $M=1$이면 $AI\approx2KN/(bKN)=2/b$이고, FP16은 $b=2$이므로 약 1 FLOP/Byte가 된다.
 
 :::
 
@@ -1215,7 +1215,7 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 동일한 Weight를 여러 Token이 재사용한다.
 
-해설(14.5절): Batch가 $B$이면 한 번 읽은 Weight로 $B$개 요청의 Token을 처리하므로 $AI_{\text{decode}}\approx2B/b$로 커진다.
+해설([@sec-infer-batching-decode]): Batch가 $B$이면 한 번 읽은 Weight로 $B$개 요청의 Token을 처리하므로 $AI_{\text{decode}}\approx2B/b$로 커진다.
 
 :::
 
@@ -1229,7 +1229,7 @@ Prefill과 Decode의 병목이 달라지는 이유를 설명하는 핵심 수식
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Backward에서 두 개의 추가 GEMM이 필요하기 때문에
 
-해설(13.3절): Backward에서는 입력 Gradient($\partial\mathcal L/\partial X$)와 Weight Gradient($\partial\mathcal L/\partial W$)를 구하는 GEMM이 하나씩 더 필요해서 $F_{\text{train}}\approx3F_{\text{forward}}=6PN$이 된다.
+해설([@sec-infer-flops]): Backward에서는 입력 Gradient($\partial\mathcal L/\partial X$)와 Weight Gradient($\partial\mathcal L/\partial W$)를 구하는 GEMM이 하나씩 더 필요해서 $F_{\text{train}}\approx3F_{\text{forward}}=6PN$이 된다.
 
 :::
 

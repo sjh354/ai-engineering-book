@@ -8,7 +8,7 @@ execute:
 
 **Tensor Parallelism(TP)은 하나의 레이어 내부에서 수행하는 연산과 파라미터를 여러 GPU에 분할하는 병렬화 기법이다.**
 
-Chapter 6에서 공부한 FSDP와 Tensor Parallelism은 둘 다 모델 파라미터를 여러 GPU에 분산하지만, 근본적인 실행 방식이 다르다.
+[@sec-data-parallelism]에서 공부한 FSDP와 Tensor Parallelism은 둘 다 모델 파라미터를 여러 GPU에 분산하지만, 근본적인 실행 방식이 다르다.
 
 - **FSDP:** 파라미터를 분산 저장하고, 연산 직전에 필요한 파라미터를 복원하여 각 GPU에서 연산한다.
 - **TP:** 파라미터를 분산 저장하고, 연산 자체도 분할된 상태로 수행한다. 필요한 경우 연산 결과를 통신한다.
@@ -98,7 +98,7 @@ FSDP는 각 GPU에 약 1/8의 파라미터를 저장하되, 특정 레이어를 
 
 ## 2. GEMM을 분할하는 세 가지 방법
 
-Chapter 1과 2에서 공부한 GEMM의 기본 수식부터 시작하자.
+[@sec-gpu-roofline]과 [@sec-cuda-triton]에서 공부한 GEMM의 기본 수식부터 시작하자.
 
 $$ Y=XW $$
 
@@ -171,7 +171,7 @@ TP는 주로 N-axis와 K-axis 분할을 사용한다.
 
 ## 3. Column Parallel Linear
 
-### 3.1 수학적 원리
+### 3.1 수학적 원리 {#sec-tp-column-parallel-math}
 
 Weight Matrix를 열 방향으로 분할한다.
 
@@ -257,7 +257,7 @@ $$ \frac{\partial L}{\partial X} =\sum_{i=0}^{p-1}G_iW_i^\top $$
 
 ## 4. Row Parallel Linear
 
-### 4.1 수학적 원리
+### 4.1 수학적 원리 {#sec-tp-row-parallel-math}
 
 이번에는 Weight를 행 방향으로 분할한다.
 
@@ -298,7 +298,7 @@ Column Parallel과 달리 Row Parallel의 각 GPU는 **전체 출력과 동일�
 
 이를 합산해야 올바른 결과가 나온다.
 
-### 4.2 실제 숫자로 이해하기
+### 4.2 실제 숫자로 이해하기 {#sec-tp-row-parallel-example}
 
 $$ X=[1\quad2\quad3\quad4] $$
 
@@ -350,7 +350,7 @@ $$ \frac{\partial L}{\partial X_i}=GW_i^\top $$
 
 이 대칭성이 Megatron-LM의 핵심이다.
 
-### 4.4 PyTorch에서는 왜 Column Parallel이 dim=0인가?
+### 4.4 PyTorch에서는 왜 Column Parallel이 dim=0인가? {#sec-tp-pytorch-column-parallel-dim}
 
 헷갈리기 쉬운 부분이다.
 
@@ -467,7 +467,7 @@ MLP가 Intermediate Dimension을 기준으로 분할된다면 Attention은 Head�
 
 ### 6.1 Multi-Head Attention
 
-Chapter 3에서 공부한 MHA의 구조를 복습하자.
+[@sec-transformer]에서 공부한 MHA의 구조를 복습하자.
 
 $$ Q=XW_Q,\quad K=XW_K,\quad V=XW_V $$
 
@@ -584,7 +584,7 @@ flowchart TB
 
 파란색은 Query Head, 초록색은 Key/Value Head 쌍이다.
 
-### 7.2 GQA의 TP 분할 조건
+### 7.2 GQA의 TP 분할 조건 {#sec-tp-gqa-tp}
 
 다음 모델을 가정하자.
 
@@ -663,7 +663,7 @@ TP를 8개 GPU에 적용한다면 Q Head는 분할할 수 있지만, 단순한 H
 
 ### 7.4 KV Cache 메모리 계산
 
-Chapter 3에서 배운 KV Cache 공식에 TP를 적용해 보자.
+[@sec-transformer]에서 배운 KV Cache 공식에 TP를 적용해 보자.
 
 $$ C_{\text{KV}} =2LBSn_{KV}d_hb $$
 
@@ -717,7 +717,7 @@ KV Head 단위 분할 및 필요 시 복제를 가정한다. PagedAttention의 �
 
 GQA는 KV Cache를 줄이는 데 유리하지만, KV Head 수보다 높은 TP Size에서는 Cache Sharding 효율이 제한될 수 있다.
 
-## 8. Transformer Block 전체의 통신 구조
+## 8. Transformer Block 전체의 통신 구조 {#sec-tp-transformer-block}
 
 지금까지 Attention과 MLP를 각각 분할했다.
 
@@ -761,7 +761,7 @@ Embedding, Loss, 복제 파라미터 Gradient 동기화 등은 별도다.
 
 이 때문에 TP는 DDP보다 GPU 간 통신 지연 시간에 훨씬 민감하다.
 
-## 9. Megatron의 f와 g 연산자
+## 9. Megatron의 f와 g 연산자 {#sec-tp-megatron-f-g}
 
 Megatron-LM은 TP의 통신을 Autograd 관점에서 두 가지 연산자로 표현한다.
 
@@ -878,7 +878,7 @@ class RowParallelLinear(nn.Module):
 
 각 Rank가 자기 Shard 크기의 Tensor를 바로 난수로 초기화하면 안 된다. 모든 Rank는 같은 Seed로 시작하므로 같은 Shape의 Tensor에는 같은 난수가 들어가고, 결국 모든 Shard가 똑같아진다. Shard가 같으면 Rank마다 부분 결과와 Gradient도 같아서 학습이 끝날 때까지 이 대칭이 깨지지 않는다. 그래서 위 코드는 모든 Rank가 같은 전체 Weight를 만든 뒤 자기 Rank에 해당하는 부분만 잘라 쓴다. 이렇게 하면 단일 GPU에서 같은 Seed로 만든 Linear와 Weight가 정확히 일치하므로 결과를 비교하기도 쉽다. 전체 Weight를 잠시 메모리에 올려야 하므로 큰 모델에서는 Megatron처럼 TP Rank마다 다른 Seed를 쓰는 방식을 사용한다.
 
-### 16.2 SwiGLU 구현
+### 16.2 SwiGLU 구현 {#sec-tp-swiglu}
 
 ```python
 class TensorParallelMLP(nn.Module):
@@ -968,17 +968,17 @@ TP Style은 이 변환을 모듈의 입력과 출력에 미리 지정해 둔 것
 
 `SequenceParallel`에는 `input_layouts` 인자가 없고, `sequence_dim=1`이 입력과 출력의 `Shard(1)`을 정한다. 이 Style은 모듈의 Weight(Norm의 $\gamma$ 등)를 `Replicate()` DTensor로 바꾼다.
 
-9절의 $f$와 $g$는 이 표에서 바로 유도된다.
+[@sec-tp-megatron-f-g]의 $f$와 $g$는 이 표에서 바로 유도된다.
 
 - `ColwiseParallel`은 입력을 `Replicate()` DTensor로 감싼다. 각 Rank는 자기 Weight Shard로 계산하므로, 입력에 대한 Gradient는 Rank마다 일부만 기여한 `Partial()` 상태가 된다. 입력이 원래 `Replicate()`였으므로 Backward에서 `Partial()` → `Replicate()` 변환, 즉 All-Reduce가 필요하다. 이것이 $f$의 Backward다.
 - `RowwiseParallel`의 출력은 계산 직후 `Partial()`이고, 기본 `output_layouts`가 `Replicate()`이므로 Forward에서 All-Reduce가 일어난다. 이것이 $g$의 Forward다. Backward에서는 이미 복제된 Gradient를 `Partial()`로 되돌릴 필요가 없으므로 통신이 없다. 이것이 $g$의 Backward가 Identity인 이유다.
-- SP Plan(19절)에서 `RowwiseParallel(output_layouts=Shard(1))`로 바꾸면 출력 변환이 `Partial()` → `Shard(1)`이 되어 All-Reduce 대신 Reduce-Scatter가 일어난다.
+- SP Plan([@sec-tp-pytorch-sequence-parallel-plan])에서 `RowwiseParallel(output_layouts=Shard(1))`로 바꾸면 출력 변환이 `Partial()` → `Shard(1)`이 되어 All-Reduce 대신 Reduce-Scatter가 일어난다.
 
-`use_local_output=True`는 모듈의 출력을 DTensor가 아니라 일반 `torch.Tensor`(로컬 Shard)로 돌려준다는 뜻이다. 17.2절 예제에서 `self.gate(x)`와 `self.up(x)`의 출력은 각 Rank의 `[B, S, I/p]` 일반 Tensor이므로, `F.silu(...) * ...`는 DTensor 규칙을 거치지 않고 로컬 Element-wise 연산으로 실행된다. 이어지는 `RowwiseParallel`이 이 일반 Tensor를 다시 `Shard(-1)` DTensor로 감싼다.
+`use_local_output=True`는 모듈의 출력을 DTensor가 아니라 일반 `torch.Tensor`(로컬 Shard)로 돌려준다는 뜻이다. [@sec-tp-mlp] 예제에서 `self.gate(x)`와 `self.up(x)`의 출력은 각 Rank의 `[B, S, I/p]` 일반 Tensor이므로, `F.silu(...) * ...`는 DTensor 규칙을 거치지 않고 로컬 Element-wise 연산으로 실행된다. 이어지는 `RowwiseParallel`이 이 일반 Tensor를 다시 `Shard(-1)` DTensor로 감싼다.
 
-17.2절의 MLP를 GPU 대신 CPU 2개 Rank(gloo)에서 실행하고 `CommDebugMode`로 Collective를 세어 보면 Forward에서 All-Reduce 1회, Backward에서 All-Reduce 2회가 나온다. Backward가 2회인 이유는 `gate`와 `up`이 같은 입력 `x`를 각각 `Replicate()`로 감싸서, 입력 Gradient를 모듈마다 따로 All-Reduce하기 때문이다. 16.2절처럼 $f$를 한 번만 두고 로컬에서 Gradient를 합친 뒤 통신하거나 Gate/Up을 Fused Linear로 묶으면 1회로 줄어든다.
+[@sec-tp-mlp]의 MLP를 GPU 대신 CPU 2개 Rank(gloo)에서 실행하고 `CommDebugMode`로 Collective를 세어 보면 Forward에서 All-Reduce 1회, Backward에서 All-Reduce 2회가 나온다. Backward가 2회인 이유는 `gate`와 `up`이 같은 입력 `x`를 각각 `Replicate()`로 감싸서, 입력 Gradient를 모듈마다 따로 All-Reduce하기 때문이다. [@sec-tp-swiglu]처럼 $f$를 한 번만 두고 로컬에서 Gradient를 합친 뒤 통신하거나 Gate/Up을 Fused Linear로 묶으면 1회로 줄어든다.
 
-### 17.2 실행 가능한 MLP 예제
+### 17.2 실행 가능한 MLP 예제 {#sec-tp-mlp}
 
 다음 코드를 `tp_train.py`로 저장한다.
 
@@ -1189,7 +1189,7 @@ TP=4에서 GPU당 Tensor Shape은 다음과 같다.
 
 이 예제는 KV Head를 균등하게 분할할 수 있는 경우만 지원한다. TP Size가 KV Head 수를 초과하는 경우에는 KV Replication 및 복제 파라미터의 Gradient 처리 로직이 추가로 필요하다.
 
-## 10. Sequence Parallelism
+## 10. Sequence Parallelism {#sec-tp-sequence-parallelism}
 
 TP를 적용하면 Weight와 중간 Hidden Dimension은 분할된다.
 
@@ -1199,7 +1199,7 @@ Residual Connection과 RMSNorm, LayerNorm의 입력 및 출력은 모든 GPU에 
 
 $$ X\in\mathbb R^{B\times S\times H} $$
 
-TP Size를 아무리 늘려도 이 Tensor의 GPU당 메모리는 줄어들지 않는다. 이렇게 복제되는 Activation이 Layer 전체 Activation에서 얼마를 차지하는지는 11.4절에서 계산한다.
+TP Size를 아무리 늘려도 이 Tensor의 GPU당 메모리는 줄어들지 않는다. 이렇게 복제되는 Activation이 Layer 전체 Activation에서 얼마를 차지하는지는 [@sec-tp-activation-tp-sp]에서 계산한다.
 
 이를 해결하기 위한 방식이 Megatron 스타일의 Sequence Parallelism(SP)이다.
 
@@ -1249,7 +1249,7 @@ $$ \operatorname{RMSNorm}(x_t) = \frac{x_t} {\sqrt{\frac1H\sum_{j=1}^Hx_{t,j}^2+
 
 $$ X_i\in\mathbb R^{B\times S/p\times H} $$
 
-### 10.2 하지만 Attention에서는 전체 Sequence가 필요하지 않을까?
+### 10.2 하지만 Attention에서는 전체 Sequence가 필요하지 않을까? {#sec-tp-attention-sequence}
 
 맞다.
 
@@ -1275,7 +1275,7 @@ flowchart TB
   P2 -->|Reduce-Scatter| P3
 ```
 
-이 방식은 Chapter 5에서 공부한 All-Reduce의 분해와 직접적으로 연결된다.
+이 방식은 [@sec-distributed-basics]에서 공부한 All-Reduce의 분해와 직접적으로 연결된다.
 
 $$ \operatorname{AllReduce} \equiv \operatorname{ReduceScatter} + \operatorname{AllGather} $$
 
@@ -1313,7 +1313,7 @@ $$ V_{\text{AR}}=V_{\text{AG}}+V_{\text{RS}} $$
 
 SP는 긴 Sequence의 Attention 계산 자체를 여러 GPU에 나누는 Context Parallelism과는 다르다. 이 용어는 프레임워크마다 다르게 쓰이기도 하므로 Megatron 기준이라는 점을 기억하자.
 
-## 19. PyTorch 실습 4 — Sequence Parallel Plan
+## 19. PyTorch 실습 4 — Sequence Parallel Plan {#sec-tp-pytorch-sequence-parallel-plan}
 
 Sequence Parallelism을 적용할 때는 Tensor Layout을 명시적으로 지정해야 한다.
 
@@ -1525,7 +1525,7 @@ $$ X_i\in\mathbb{R}^{B\times S/T\times H} $$
 
 ### 4.2 All-Reduce를 분해하기
 
-Chapter 5에서 공부했던 관계를 다시 생각해 보자.
+[@sec-distributed-basics]에서 공부했던 관계를 다시 생각해 보자.
 
 $$ \boxed{\text{All-Reduce} =\text{Reduce-Scatter}+\text{All-Gather}} $$
 
@@ -1571,7 +1571,7 @@ viewof sp_t = Inputs.radio([2, 4, 8], {value: 8, label: "TP degree"})
 
 BF16 단일 Activation tensor 기준이다. 전체 모델의 Activation memory가 동일한 비율로 감소한다는 의미는 아니다.
 
-## 11. Tensor Parallelism의 메모리 계산
+## 11. Tensor Parallelism의 메모리 계산 {#sec-tp-memory}
 
 Llama 계열과 유사한 가상의 대형 GQA 모델을 기준으로 계산해 보자.
 
@@ -1649,7 +1649,7 @@ viewof mem_bytes = Inputs.radio(new Map([
 }
 ```
 
-Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등은 제외했다. Activation은 11.4절에서 따로 계산한다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
+Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등은 제외했다. Activation은 [@sec-tp-activation-tp-sp]에서 따로 계산한다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
 
 TP와 FSDP를 함께 적용하면 지속적인 모델 상태 메모리는 이상적으로 두 병렬화 차원의 곱에 반비례한다.
 
@@ -1657,17 +1657,17 @@ $$ M_{\text{state,local}} \approx\frac{P\cdot b_{\text{state}}}{p_{\text{TP}}p_{
 
 단, 복제 파라미터나 임시 버퍼는 별도로 계산해야 한다.
 
-### 11.4 Activation 메모리: TP와 SP가 나누는 항
+### 11.4 Activation 메모리: TP와 SP가 나누는 항 {#sec-tp-activation-tp-sp}
 
 모델 상태 메모리는 TP Size에 반비례해 줄어든다. Activation은 그렇지 않다. 어떤 Activation은 TP로 나뉘고, 어떤 Activation은 모든 Rank에 복제된다.
 
-Chapter 6의 Layer당 전체 Activation Memory 절에서 Korthikanti et al.(2022)의 방식으로 유도하듯이, TP와 재계산이 없을 때 Transformer Layer 하나가 Backward를 위해 저장하는 Activation은 다음과 같다.
+[@sec-data-parallelism]의 Layer당 전체 Activation Memory 절에서 Korthikanti et al.(2022)의 방식으로 유도하듯이, TP와 재계산이 없을 때 Transformer Layer 하나가 Backward를 위해 저장하는 Activation은 다음과 같다.
 
 $$ M_{\text{layer}}=SBH\left(34+\frac{5AS}{H}\right)\ \text{Bytes} $$
 
-$B$는 Microbatch Size, $S$는 Sequence Length, $H$는 Hidden Size, $A$는 Attention Head 수($n_Q$)다. 식은 16-bit Activation, 1-byte Dropout Mask, GELU와 $4H$ Intermediate를 쓰는 GPT 구조를 가정하고, 계수에 Bytes가 이미 들어 있다. 예를 들어 $[S, B, H]$ 크기의 16-bit Tensor 하나는 $2SBH$ Bytes다. SwiGLU를 쓰는 11절 모델에서는 MLP 계수가 달라지므로 아래 계산은 근사값이다.
+$B$는 Microbatch Size, $S$는 Sequence Length, $H$는 Hidden Size, $A$는 Attention Head 수($n_Q$)다. 식은 16-bit Activation, 1-byte Dropout Mask, GELU와 $4H$ Intermediate를 쓰는 GPT 구조를 가정하고, 계수에 Bytes가 이미 들어 있다. 예를 들어 $[S, B, H]$ 크기의 16-bit Tensor 하나는 $2SBH$ Bytes다. SwiGLU를 쓰는 [@sec-tp-memory] 모델에서는 MLP 계수가 달라지므로 아래 계산은 근사값이다.
 
-TP를 적용했을 때 각 항이 어떻게 되는지 보려면, Chapter 6의 표에서 세었던 34를 "Hidden 전체를 가진 Tensor"와 "Head나 Intermediate 차원을 가진 Tensor"로 나누면 된다.
+TP를 적용했을 때 각 항이 어떻게 되는지 보려면, [@sec-data-parallelism]의 표에서 세었던 34를 "Hidden 전체를 가진 Tensor"와 "Head나 Intermediate 차원을 가진 Tensor"로 나누면 된다.
 
 | 구분                 | 저장되는 Tensor                                                    | 계수              | TP Size $p$를 적용하면 |
 | ------------------ | -------------------------------------------------------------- | --------------- | ---------------- |
@@ -1679,7 +1679,7 @@ TP를 적용했을 때 각 항이 어떻게 되는지 보려면, Chapter 6의 �
 
 $$ M_{\text{layer}}^{\text{TP}}=SBH\left(10+\frac{24}{p}+\frac{5AS}{Hp}\right) $$
 
-$p$를 키워도 $10SBH$는 그대로 남는다. 10절에서 "TP Size를 아무리 늘려도 줄어들지 않는다"고 한 Tensor가 이 항이다.
+$p$를 키워도 $10SBH$는 그대로 남는다. [@sec-tp-sequence-parallelism]에서 "TP Size를 아무리 늘려도 줄어들지 않는다"고 한 Tensor가 이 항이다.
 
 SP를 적용하면 LayerNorm, Dropout, Residual 구간의 Tensor가 Sequence 차원으로 나뉘므로 이 $10SBH$도 $1/p$이 된다. Column Parallel Linear의 입력은 All-Gather된 전체 Sequence지만, Megatron은 Sequence Shard만 저장해 두고 Backward에서 다시 All-Gather한다. 따라서 모든 항이 $p$로 나뉜다.
 
@@ -1689,7 +1689,7 @@ $$ M_{\text{layer}}^{\text{TP+SP}}=\frac{SBH}{p}\left(34+\frac{5AS}{H}\right) $$
 
 $$ M_{\text{layer}}^{\text{TP+SP, Score 미저장}}=\frac{34\,SBH}{p} $$
 
-11절 모델의 차원($H=8192$, $A=64$, Layer 80개)에 $S=4096$, $B=1$, $p=8$을 넣어 보자. $SBH$ Bytes는 32 MiB이고 $5AS/H=160$이다.
+[@sec-tp-memory] 모델의 차원($H=8192$, $A=64$, Layer 80개)에 $S=4096$, $B=1$, $p=8$을 넣어 보자. $SBH$ Bytes는 32 MiB이고 $5AS/H=160$이다.
 
 | 구성                      | Layer당      | 80 Layer 합계  |
 | ----------------------- | ---------- | ------------ |
@@ -1750,7 +1750,7 @@ viewof actm_score = Inputs.radio(new Map([
 
 Pipeline Parallelism에서 여러 Microbatch의 Activation을 동시에 들고 있는 효과, Embedding과 LM Head, Gradient·Optimizer 버퍼는 포함하지 않았다. 80 Layer 합계는 한 Microbatch의 Activation을 모든 Layer에 대해 저장할 때의 값이다.
 
-## 12. Tensor Parallelism의 통신량 계산
+## 12. Tensor Parallelism의 통신량 계산 {#sec-tp-communication}
 
 TP의 통신량은 Weight 크기가 아니라 주로 **Activation 크기**에 의해 결정된다.
 
@@ -1835,7 +1835,7 @@ TP Size를 증가시켜도 Activation 통신량은 $1/p$로 감소하지 않는�
 
 ## 13. Tensor Parallelism의 Roofline Model
 
-Chapter 1에서 배운 Roofline Model을 분산 GPU 환경으로 확장해 보자.
+[@sec-gpu-roofline]에서 배운 Roofline Model을 분산 GPU 환경으로 확장해 보자.
 
 단일 GPU에서는 Compute와 HBM Bandwidth를 고려했다.
 
@@ -1862,7 +1862,7 @@ $$ T_{\text{TP}}\approx T_{\text{compute}}+T_{\text{comm}} $$
 
 실제 실행 시간은 의존성과 Overlap 정도에 따라 달라진다.
 
-### 13.1 Communication Arithmetic Intensity
+### 13.1 Communication Arithmetic Intensity {#sec-tp-communication-arithmetic-intensity}
 
 GPU 간 통신에 대해서도 Arithmetic Intensity와 유사한 지표를 정의할 수 있다.
 
@@ -1888,7 +1888,7 @@ $$ \boxed{ I_{\text{network}} =\frac{3I}{(p-1)b} } $$
 
 즉, 큰 레이어일수록 TP의 효율이 좋을 가능성이 높지만 TP Size를 무한정 늘리는 것은 효율적이지 않다.
 
-이 결론을 숫자로 판단하려면 Chapter 1의 Roofline에서 Arithmetic Intensity를 Machine Balance와 비교했던 것처럼, 비교할 하드웨어 기준값이 필요하다. GPU의 연산 성능을 GPU 간 링크 대역폭으로 나눈 값을 Network Machine Balance로 정의한다.
+이 결론을 숫자로 판단하려면 [@sec-gpu-roofline]의 Roofline에서 Arithmetic Intensity를 Machine Balance와 비교했던 것처럼, 비교할 하드웨어 기준값이 필요하다. GPU의 연산 성능을 GPU 간 링크 대역폭으로 나눈 값을 Network Machine Balance로 정의한다.
 
 $$ B_{\text{net}}=\frac{P_{\text{GPU}}}{BW_{\text{link}}} $$
 
@@ -1905,7 +1905,7 @@ $BW_{\text{link}}$에는 단방향 대역폭을 쓴다. $V_{\text{network}}$를 
 | H100 SXM     | 약 989 TFLOPS               | 450 GB/s (NVLink 4)          | 약 2,200 FLOP/B    |
 | B200 (HGX)   | 약 2.25 PFLOPS              | 900 GB/s (NVLink 5)          | 약 2,500 FLOP/B    |
 
-11절 모델($I=28672$, BF16이므로 $b=2$)의 SwiGLU MLP에 대입하면 다음과 같다.
+[@sec-tp-memory] 모델($I=28672$, BF16이므로 $b=2$)의 SwiGLU MLP에 대입하면 다음과 같다.
 
 | TP Size $p$ | $I_{\text{network}}=3I/((p-1)b)$ | H100 기준 $I_{\text{network}}/B_{\text{net}}$ |
 | ----------- | -------------------------------- | ------------------------------------------- |
@@ -1916,11 +1916,11 @@ $BW_{\text{link}}$에는 단방향 대역폭을 쓴다. $V_{\text{network}}$를 
 
 TP=8에서는 통신 시간이 연산 시간의 약 1/2.8이지만, TP=16에서는 거의 같아지고 TP=32에서는 통신이 더 길어진다. 실제 Collective의 실효 대역폭은 이론값보다 낮다. 예를 들어 H100에서 실효 대역폭을 360 GB/s로 가정하면 $B_{\text{net}}\approx2{,}750$이 되어 TP=16은 이미 경계 근처에 온다. 실효 연산 성능도 Peak보다 낮으므로, 정확한 판단에는 NCCL Tests의 busbw와 실제 GEMM 처리량을 넣어야 한다.
 
-이 식에는 토큰 수 $M$이 없다. $F_{\text{local}}$과 $V_{\text{network}}$가 모두 $M$에 비례하므로 약분되기 때문이다. 따라서 대역폭 항만 보면 연산 대비 통신 비율은 Batch Size나 Sequence Length와 무관하다. 그런데 $T_{\text{comm}}$에는 $M$과 무관한 $n\alpha$ 항이 있다. 메시지가 작을수록 이 고정 지연이 지배하므로, 토큰 수가 작은 Decode에서는 $I_{\text{network}}$가 충분히 커도 통신 비중이 커진다. 13.2절 시뮬레이터에서 Token 수를 1로 줄였을 때 보이는 현상과 23.2절의 Decode 지연이 이 $\alpha$ 항 때문이다.
+이 식에는 토큰 수 $M$이 없다. $F_{\text{local}}$과 $V_{\text{network}}$가 모두 $M$에 비례하므로 약분되기 때문이다. 따라서 대역폭 항만 보면 연산 대비 통신 비율은 Batch Size나 Sequence Length와 무관하다. 그런데 $T_{\text{comm}}$에는 $M$과 무관한 $n\alpha$ 항이 있다. 메시지가 작을수록 이 고정 지연이 지배하므로, 토큰 수가 작은 Decode에서는 $I_{\text{network}}$가 충분히 커도 통신 비중이 커진다. [@sec-tp-tp-scaling-simulator] 시뮬레이터에서 Token 수를 1로 줄였을 때 보이는 현상과 [@sec-cluster-tp-decode]의 Decode 지연이 이 $\alpha$ 항 때문이다.
 
-또한 $I_{\text{network}}>B_{\text{net}}$은 통신을 숨길 수 있는 **필요조건**일 뿐이다. Forward의 All-Reduce는 다음 연산이 그 결과를 기다리므로, 22.1절의 분해 기법 없이는 연산과 겹칠 수 없다.
+또한 $I_{\text{network}}>B_{\text{net}}$은 통신을 숨길 수 있는 **필요조건**일 뿐이다. Forward의 All-Reduce는 다음 연산이 그 결과를 기다리므로, [@sec-mdp-forward-collective-matmul]의 분해 기법 없이는 연산과 겹칠 수 없다.
 
-### 13.2 TP Scaling Simulator
+### 13.2 TP Scaling Simulator {#sec-tp-tp-scaling-simulator}
 
 ### TP Scaling & Communication Simulator
 
@@ -2058,7 +2058,7 @@ GPU 4개를 하나의 TP 그룹으로 구성하면 느린 `SYS` 경로를 반복
 
 ### 14.2 NCCL Tests
 
-실제 통신 성능은 Chapter 5에서 공부한 NCCL Tests로 측정할 수 있다.
+실제 통신 성능은 [@sec-distributed-operations]에서 공부한 NCCL Tests로 측정할 수 있다.
 
 ```bash
 git clone https://github.com/NVIDIA/nccl-tests.git
@@ -2081,7 +2081,7 @@ CUDA_VISIBLE_DEVICES=0,2 \
 
 동일한 GPU 수라도 연결 경로에 따라 Latency와 Bandwidth가 얼마나 달라지는지 비교할 수 있다.
 
-### 14.3 NVLink 도메인의 확장: 서버에서 랙으로
+### 14.3 NVLink 도메인의 확장: 서버에서 랙으로 {#sec-tp-nvlink}
 
 지금까지의 예시는 "NVLink로 연결된 범위 = 서버 한 대 = GPU 8개"라는 구성을 전제로 했다. Hopper 세대의 HGX H100 서버까지는 이 등식이 대체로 맞았다. 서버 안의 GPU 8개는 NVSwitch로 연결되고, 서버 밖의 GPU와는 InfiniBand나 Ethernet NIC를 거쳐 통신한다. 그래서 TP를 서버 내부에 두고 서버 간에는 DP·FSDP·PP를 쓰는 배치가 표준이 되었다.
 
@@ -2098,9 +2098,9 @@ flowchart TB
 
 이 구성에서는 서로 다른 Compute Tray에 있는 GPU 사이도 서버 내부와 같은 NVLink 대역폭으로 통신한다. 따라서 TP 그룹이 반드시 Tray(서버) 하나 안에 있을 필요가 없고, TP=16이나 그보다 큰 그룹도 NVLink만으로 구성할 수 있다. 이 장의 배치 원칙은 "TP를 노드 내부에 둔다"가 아니라 **"TP를 NVLink 도메인 안에 둔다. 도메인은 서버(8 GPU)일 수도 있고 랙(72 GPU)일 수도 있다"**로 일반화해야 한다.
 
-도메인이 커졌다고 TP Size를 도메인 크기만큼 키우는 것은 아니다. 13.1절의 Network Machine Balance로 B200을 보면 $B_{\text{net}}\approx2{,}500$이다. 11절 모델의 MLP에서 $I_{\text{network}}$는 TP=16일 때 약 2,867로 이 값을 겨우 넘고, TP=32일 때는 약 1,387로 그 아래로 내려간다. NVLink 5의 대역폭은 NVLink 4의 두 배지만 GPU의 연산 성능도 함께 커졌기 때문에, TP Size가 커질 때 통신 비중이 커지는 성질은 그대로 남는다. Local GEMM Shape이 작아지는 문제(25절)도 마찬가지다.
+도메인이 커졌다고 TP Size를 도메인 크기만큼 키우는 것은 아니다. [@sec-tp-communication-arithmetic-intensity]의 Network Machine Balance로 B200을 보면 $B_{\text{net}}\approx2{,}500$이다. [@sec-tp-memory] 모델의 MLP에서 $I_{\text{network}}$는 TP=16일 때 약 2,867로 이 값을 겨우 넘고, TP=32일 때는 약 1,387로 그 아래로 내려간다. NVLink 5의 대역폭은 NVLink 4의 두 배지만 GPU의 연산 성능도 함께 커졌기 때문에, TP Size가 커질 때 통신 비중이 커지는 성질은 그대로 남는다. Local GEMM Shape이 작아지는 문제([@sec-tp-tp-size])도 마찬가지다.
 
-그래서 큰 NVLink 도메인은 주로 TP 하나를 키우는 대신 여러 병렬화 차원을 도메인 안에 함께 넣는 데 쓰인다. 예를 들어 TP=4~8을 두고, 같은 도메인 안에서 MoE의 Expert Parallelism(Chapter 9)이나 Context Parallelism(Chapter 10)의 All-to-All·KV 교환까지 NVLink로 처리하는 구성이다. 이런 다차원 배치는 Chapter 10에서 Topology 관점으로 다시 다룬다.
+그래서 큰 NVLink 도메인은 주로 TP 하나를 키우는 대신 여러 병렬화 차원을 도메인 안에 함께 넣는 데 쓰인다. 예를 들어 TP=4~8을 두고, 같은 도메인 안에서 MoE의 Expert Parallelism([@sec-expert-parallelism])이나 Context Parallelism([@sec-multidimensional-parallelism])의 All-to-All·KV 교환까지 NVLink로 처리하는 구성이다. 이런 다차원 배치는 [@sec-multidimensional-parallelism]에서 Topology 관점으로 다시 다룬다.
 
 다음 세대인 Vera Rubin NVL72에 대해 NVIDIA는 NVLink 6로 GPU당 3.6 TB/s(양방향 합산), 랙당 260 TB/s를 발표했고, 2026년 하반기부터 양산한다고 밝혔다. 실제 배포 시점과 사양은 공급사 발표를 확인해야 한다.
 
@@ -2232,9 +2232,9 @@ Profiler에서 확인할 핵심 항목은 다음과 같다.
 | 특정 GPU 조합만 느리다                   | GPU Topology 문제         |
 | FSDP All-Gather와 TP 통신이 동시에 느려진다 | 통신 자원 경쟁                |
 
-Chapter 1의 Roofline, Chapter 2의 GEMM Tiling, Chapter 5의 NCCL 지식이 모두 이 분석에 필요하다.
+[@sec-gpu-roofline]의 Roofline, [@sec-cuda-triton]의 GEMM Tiling, [@sec-distributed-basics]의 NCCL 지식이 모두 이 분석에 필요하다.
 
-## 25. 실무에서 TP Size를 결정하는 기준
+## 25. 실무에서 TP Size를 결정하는 기준 {#sec-tp-tp-size}
 
 TP Size를 크게 설정하는 것이 항상 최적은 아니다.
 
@@ -2259,7 +2259,7 @@ TP Size를 크게 설정하는 것이 항상 최적은 아니다.
 
    TP, FSDP, PP, Replica 수를 변경하며 Latency, Throughput, 메모리, 비용을 비교한다.
 
-대규모 클러스터에서는 일반적으로 TP를 NVLink 도메인 안에 배치하고, DP/FSDP 또는 PP를 활용해 도메인 바깥의 Scale-out 네트워크로 확장을 설계하는 것이 좋은 출발점이다. HGX 서버에서는 도메인이 노드 하나와 같지만, NVL72에서는 랙 하나가 도메인이므로 노드 경계가 아니라 NVLink 도메인 경계를 기준으로 생각해야 한다(14.3절). 도메인이 커져도 TP Size는 13.1절의 $I_{\text{network}}$와 $B_{\text{net}}$ 비교로 상한을 정한다.
+대규모 클러스터에서는 일반적으로 TP를 NVLink 도메인 안에 배치하고, DP/FSDP 또는 PP를 활용해 도메인 바깥의 Scale-out 네트워크로 확장을 설계하는 것이 좋은 출발점이다. HGX 서버에서는 도메인이 노드 하나와 같지만, NVL72에서는 랙 하나가 도메인이므로 노드 경계가 아니라 NVLink 도메인 경계를 기준으로 생각해야 한다([@sec-tp-nvlink]). 도메인이 커져도 TP Size는 [@sec-tp-communication-arithmetic-intensity]의 $I_{\text{network}}$와 $B_{\text{net}}$ 비교로 상한을 정한다.
 
 다만 이것은 절대적인 규칙이 아니라 클러스터의 실제 연결 구조와 Workload에 따라 달라지는 설계 선택이다.
 
@@ -2324,7 +2324,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 통신 없음
 
-해설(3.1절): 입력 $X$가 모든 GPU에 복제되어 있으므로 각 GPU는 $Y_i=XW_i$를 독립적으로 계산한다. 출력 전체가 필요할 때만 All-Gather가 필요하고, 다음 레이어가 분할된 출력을 그대로 쓰면 통신이 필요 없다.
+해설([@sec-tp-column-parallel-math]): 입력 $X$가 모든 GPU에 복제되어 있으므로 각 GPU는 $Y_i=XW_i$를 독립적으로 계산한다. 출력 전체가 필요할 때만 All-Gather가 필요하고, 다음 레이어가 분할된 출력을 그대로 쓰면 통신이 필요 없다.
 
 :::
 
@@ -2338,7 +2338,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: [4096,4096]
 
-해설(4.4절): PyTorch `nn.Linear`의 Weight는 `[out_features, in_features]`로 저장되므로 Column Parallel은 `dim=0`을 나눈다. $16384/4=4096$이므로 Local Shape은 `[4096,4096]`이다.
+해설([@sec-tp-pytorch-column-parallel-dim]): PyTorch `nn.Linear`의 Weight는 `[out_features, in_features]`로 저장되므로 Column Parallel은 `dim=0`을 나눈다. $16384/4=4096$이므로 Local Shape은 `[4096,4096]`이다.
 
 :::
 
@@ -2352,7 +2352,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: All-Reduce
 
-해설(4.1\~4.2절): 각 GPU는 전체 출력과 같은 Shape의 부분합 $X_iW_i$를 만들고, All-Reduce(SUM)로 $Y=\sum_iX_iW_i$를 복원한다.
+해설([@sec-tp-row-parallel-math]\~[@sec-tp-row-parallel-example]): 각 GPU는 전체 출력과 같은 Shape의 부분합 $X_iW_i$를 만들고, All-Reduce(SUM)로 $Y=\sum_iX_iW_i$를 복원한다.
 
 :::
 
@@ -2366,7 +2366,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 2회
 
-해설(8절): Attention의 Output Projection 뒤에 1번, MLP의 Down Projection 뒤에 1번으로 Forward에서 2번 발생한다. Backward까지 합치면 Block당 4번이다.
+해설([@sec-tp-transformer-block]): Attention의 Output Projection 뒤에 1번, MLP의 Down Projection 뒤에 1번으로 Forward에서 2번 발생한다. Backward까지 합치면 Block당 4번이다.
 
 :::
 
@@ -2380,7 +2380,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Q 8, KV 2
 
-해설(7.2절): $n_{Q,\text{local}}=32/4=8$, $n_{KV,\text{local}}=8/4=2$이다.
+해설([@sec-tp-gqa-tp]): $n_{Q,\text{local}}=32/4=8$, $n_{KV,\text{local}}=8/4=2$이다.
 
 :::
 
@@ -2394,7 +2394,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: KV Head가 여러 GPU에 복제된다
 
-해설(7.2절): TP 16에서는 $n_{KV,\text{local}}=8/16=0.5$가 되어 KV Head를 정수 개수로 나눌 수 없으므로, 필요한 KV Head를 여러 GPU에 복제한다.
+해설([@sec-tp-gqa-tp]): TP 16에서는 $n_{KV,\text{local}}=8/16=0.5$가 되어 KV Head를 정수 개수로 나눌 수 없으므로, 필요한 KV Head를 여러 GPU에 복제한다.
 
 :::
 
@@ -2408,7 +2408,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Reduce-Scatter
 
-해설(10.2절, 19절): SP에서는 Row Parallel Linear의 결과를 All-Reduce 대신 Reduce-Scatter해서 `Partial → Shard(sequence)`로 바꾼다.
+해설([@sec-tp-attention-sequence], [@sec-tp-pytorch-sequence-parallel-plan]): SP에서는 Row Parallel Linear의 결과를 All-Reduce 대신 Reduce-Scatter해서 `Partial → Shard(sequence)`로 바꾼다.
 
 :::
 
@@ -2422,7 +2422,7 @@ $$ M_{\text{state}}\approx \frac{P b_{\text{state}}}{TP\times DP} $$
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 연산량은 감소하지만 Activation 통신량은 같은 비율로 감소하지 않음
 
-해설(12절): GEMM 연산량은 $1/p$로 줄지만, Ring All-Reduce의 GPU당 송신량 $2\frac{p-1}{p}A$는 오히려 $2A$에 가까워진다. 그래서 TP Size가 커질수록 계산 대비 통신의 비중이 높아진다.
+해설([@sec-tp-communication]): GEMM 연산량은 $1/p$로 줄지만, Ring All-Reduce의 GPU당 송신량 $2\frac{p-1}{p}A$는 오히려 $2A$에 가까워진다. 그래서 TP Size가 커질수록 계산 대비 통신의 비중이 높아진다.
 
 :::
 

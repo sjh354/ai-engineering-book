@@ -71,7 +71,7 @@ Serving Engine의 개념적 아키텍처. 실제 프레임워크에서는 Schedu
 
 동일한 모델, 동일한 가중치, 동일한 GPU에서도 메모리 낭비를 줄이고 연산을 묶어서 실행하며 스케줄링을 개선하면 훨씬 많은 요청을 처리할 수 있다.
 
-### 1.2 LLM 요청의 생명주기
+### 1.2 LLM 요청의 생명주기 {#sec-serve-request-lifecycle}
 
 ```{mermaid}
 flowchart LR
@@ -88,7 +88,7 @@ flowchart LR
 
 실제 엔진에서는 메모리 부족으로 요청이 일시 중단되는 Preemption, KV Cache 재계산, 요청 취소 등의 상태가 추가된다.
 
-Prefix Caching을 쓰는 엔진에서 Finished 단계의 "KV Cache 해제"는 Block의 내용을 지우는 것이 아니라 Block의 Reference Count를 내리는 것이다. 다른 요청이 다시 쓸 수 있도록 내용은 남겨 두고, 새 Block이 필요할 때 오래된 것부터 덮어쓴다(6.3절).
+Prefix Caching을 쓰는 엔진에서 Finished 단계의 "KV Cache 해제"는 Block의 내용을 지우는 것이 아니라 Block의 Reference Count를 내리는 것이다. 다른 요청이 다시 쓸 수 있도록 내용은 남겨 두고, 새 Block이 필요할 때 오래된 것부터 덮어쓴다([@sec-serve-vllm-block-hash]).
 
 일반적인 autoregressive LLM에서는 다음 토큰을 생성하기 전까지 그다음 토큰을 확정할 수 없다.
 
@@ -115,7 +115,7 @@ x = output_proj(x)
 
 GPU 연산 자체가 매우 짧다면 CPU의 Python/C++ 실행, CUDA API 호출, Kernel Launch 비용이 무시할 수 없는 수준이 된다.
 
-크기를 가늠해 보자. 32-layer 모델의 Decode step 하나는 layer당 Kernel을 10~20개 실행하므로 대략 320~640개, 중간값으로 480개의 Kernel을 실행한다. Kernel 하나를 띄우는 CPU 측 비용(Python 호출, 연산자 디스패치, CUDA API)을 5~20 µs로 가정하면 CPU가 Launch에만 쓰는 시간은 $480\times5\ \mu s=2.4$ ms에서 $480\times20\ \mu s=9.6$ ms다. 4.3절에서 Batch가 작을 때 Decode step의 GPU 시간이 약 7 ms였으므로, GPU가 Kernel을 실행하는 속도보다 CPU가 Launch하는 속도가 느려지면 GPU가 다음 Kernel을 기다리는 시간이 생긴다. 이 Kernel 수와 Launch 비용은 모델과 구현에 따라 다른 가정값이다. 모델이 작고 Batch가 작아서 GPU Kernel이 짧을수록 Launch 비용의 비중이 커지므로 CUDA Graph의 효과도 커진다.
+크기를 가늠해 보자. 32-layer 모델의 Decode step 하나는 layer당 Kernel을 10~20개 실행하므로 대략 320~640개, 중간값으로 480개의 Kernel을 실행한다. Kernel 하나를 띄우는 CPU 측 비용(Python 호출, 연산자 디스패치, CUDA API)을 5~20 µs로 가정하면 CPU가 Launch에만 쓰는 시간은 $480\times5\ \mu s=2.4$ ms에서 $480\times20\ \mu s=9.6$ ms다. [@sec-serve-batch-size-throughput]에서 Batch가 작을 때 Decode step의 GPU 시간이 약 7 ms였으므로, GPU가 Kernel을 실행하는 속도보다 CPU가 Launch하는 속도가 느려지면 GPU가 다음 Kernel을 기다리는 시간이 생긴다. 이 Kernel 수와 Launch 비용은 모델과 구현에 따라 다른 가정값이다. 모델이 작고 Batch가 작아서 GPU Kernel이 짧을수록 Launch 비용의 비중이 커지므로 CUDA Graph의 효과도 커진다.
 
 큰 Prefill에는 효과가 작다. Prefill은 토큰 수가 많아 Kernel 하나가 수 ms 이상 걸리기도 하므로 Launch 비용의 비중이 작고, Prompt 길이가 요청마다 달라 Graph로 고정할 shape도 많기 때문이다. 그래서 CUDA Graph는 주로 Decode에 적용한다.
 
@@ -231,7 +231,7 @@ CUDA Graph는 모델의 FLOPs 자체를 줄이지 않는다. CPU-GPU 실행 오�
 
 범용 고성능 LLM Serving Engine. 모델 호환성, 동적 스케줄링, 메모리 관리, 다양한 하드웨어 지원이 강점이다.
 
-이 챕터는 2025년에 V0를 대체한 V1 엔진을 기준으로 한다. V1 Scheduler는 Prefill과 Decode를 구분하지 않고 요청마다 `num_computed_tokens`와 처리할 토큰 수를 정해 토큰 단위로 스케줄링하며(13.4절의 Unified Scheduler와 같은 구조), Chunked Prefill과 Prefix Caching을 기본으로 켠다. V0 구조를 설명하는 자료와 구조가 다르므로 글의 작성 시점이 V1 이후인지 확인해야 한다. 이 절의 엔진 현황은 2026년 말 기준이며 버전에 따라 바뀐다.
+이 챕터는 2025년에 V0를 대체한 V1 엔진을 기준으로 한다. V1 Scheduler는 Prefill과 Decode를 구분하지 않고 요청마다 `num_computed_tokens`와 처리할 토큰 수를 정해 토큰 단위로 스케줄링하며([@sec-serve-unified-scheduler]의 Unified Scheduler와 같은 구조), Chunked Prefill과 Prefix Caching을 기본으로 켠다. V0 구조를 설명하는 자료와 구조가 다르므로 글의 작성 시점이 V1 이후인지 확인해야 한다. 이 절의 엔진 현황은 2026년 말 기준이며 버전에 따라 바뀐다.
 
 [GitHub](https://github.com/vllm-project/vllm) · [Documentation](https://docs.vllm.ai/)
 
@@ -299,7 +299,7 @@ vLLM으로 Scheduler와 Memory Manager의 구조를 이해한 뒤 SGLang의 Cach
 
 ## Part 3. KV Cache와 PagedAttention
 
-### 3.1 KV Cache의 메모리 문제
+### 3.1 KV Cache의 메모리 문제 {#sec-serve-kv-cache}
 
 일반적인 MHA/GQA 모델에서 토큰 하나당 KV Cache 크기는:
 
@@ -324,7 +324,7 @@ Context가 8,192인 요청 32개를 동시에 처리한다면 KV Cache만 32 GiB
 
 문제는 요청이 도착할 때 최종적으로 몇 개의 토큰을 생성할지 정확히 알 수 없다는 것이다.
 
-### 3.2 기존 메모리 할당 방식의 문제
+### 3.2 기존 메모리 할당 방식의 문제 {#sec-serve-kv-allocation-problem}
 
 각 요청에 최대 16개 토큰을 저장할 수 있는 메모리를 미리 할당한다고 가정하자.
 
@@ -436,7 +436,7 @@ $$ 16\times128\text{ KiB}=2\text{ MiB} $$
 
 GPU에 20 GiB의 KV Cache 공간이 있다면 10,240개의 Block을 확보할 수 있다.
 
-### 3.5 PagedAttention 메모리 할당 시뮬레이터
+### 3.5 PagedAttention 메모리 할당 시뮬레이터 {#sec-serve-pagedattention}
 
 #### KV Cache Block Allocator
 
@@ -627,7 +627,7 @@ flowchart LR
   KV -->|Cache Hit| B1
 ```
 
-### 6.2 Prefix Caching의 FLOPs 절약
+### 6.2 Prefix Caching의 FLOPs 절약 {#sec-serve-prefix-caching-flops}
 
 전체 Prompt 길이가 $T$, 캐시된 Prefix 길이가 $C$라면 새롭게 처리할 토큰은:
 
@@ -651,7 +651,7 @@ $$ \frac{T(T+1)-C(C+1)}{2} $$
 - Attention pair 수: 긴 sequence 근사에서 약 81% 감소
 - Decode에서 읽는 Context 길이: 동일
 
-### 6.3 vLLM의 Block Hash 방식
+### 6.3 vLLM의 Block Hash 방식 {#sec-serve-vllm-block-hash}
 
 vLLM의 Prefix Cache는 완성된 KV Block을 식별하기 위해 앞선 Block의 Hash와 현재 토큰 등을 결합하는 방식을 사용한다.
 
@@ -706,7 +706,7 @@ flowchart LR
   C -->|"Queue 앞에서 꺼내 Hash 삭제<br/>(Eviction 후 새 내용으로 할당)"| U
 ```
 
-Reference Count가 0인 Block은 Scheduler 입장에서 빈 Block과 똑같이 셈한다. 따라서 캐시를 남겨 둬도 올릴 수 있는 요청 수는 줄지 않고, 메모리가 남는 동안에만 캐시가 유지된다. 1.2절 생명주기의 "KV Cache 해제"는 이 반환 단계다.
+Reference Count가 0인 Block은 Scheduler 입장에서 빈 Block과 똑같이 셈한다. 따라서 캐시를 남겨 둬도 올릴 수 있는 요청 수는 줄지 않고, 메모리가 남는 동안에만 캐시가 유지된다. [@sec-serve-request-lifecycle] 생명주기의 "KV Cache 해제"는 이 반환 단계다.
 
 Hash는 가득 찬 Block에만 붙으므로 Hit도 Block 단위로 일어난다. Block Size가 16이고 System Prompt가 2,010토큰이면, 125번째 Block까지의 2,000토큰만 Hit 대상이다. 126번째 Block에는 System Prompt의 나머지 10토큰과 질문의 앞 6토큰이 함께 들어가 요청마다 Hash가 달라지므로, 그 10토큰은 매번 다시 계산한다. Prompt 전체가 Hit되더라도 첫 출력 토큰의 Logit을 얻으려면 마지막 토큰의 Hidden State가 필요하므로 마지막 토큰 하나는 다시 계산한다.
 
@@ -843,7 +843,7 @@ Continuous Batching에서는 요청이 종료되면 다음 iteration부터 다�
 
 이것을 Iteration-level Scheduling이라고도 한다.
 
-### 4.2 왜 Batch Size가 증가하면 빨라지는가?
+### 4.2 왜 Batch Size가 증가하면 빨라지는가? {#sec-serve-batch-size}
 
 Linear layer를 생각해 보자.
 
@@ -869,12 +869,12 @@ $$ M_{\text{step}}\approx Pb+ 2LH_{KV}d_hb_{KV}\sum_{i=1}^{B}T_i $$
 
 첫 번째 항은 공유할 수 있는 모델 가중치, 두 번째 항은 요청마다 다른 KV Cache다.
 
-### 4.3 Batch Size와 Throughput의 관계
+### 4.3 Batch Size와 Throughput의 관계 {#sec-serve-batch-size-throughput}
 
 앞에서 사용한 7B 모델과 A100 80GB로 Decode step 하나의 시간을 단순화해 보자.
 
 - 가중치 읽기: BF16 가중치 14 GB를 2.039 TB/s로 읽으면 약 6.9 ms이므로 7 ms로 둔다.
-- 요청당 KV 읽기: Context 2,048인 요청의 KV Cache는 3.1절에서 계산한 대로 256 MiB이고, 읽는 데 약 0.13 ms가 걸린다. 여기서는 계산하기 쉽게 0.15 ms로 둔다.
+- 요청당 KV 읽기: Context 2,048인 요청의 KV Cache는 [@sec-serve-kv-cache]에서 계산한 대로 256 MiB이고, 읽는 데 약 0.13 ms가 걸린다. 여기서는 계산하기 쉽게 0.15 ms로 둔다.
 
 $$ T_{\text{step}}(B)=7+0.15B $$
 
@@ -981,7 +981,7 @@ seq_lens = [3, 58, 102]
 
 ## Part 5. Chunked Prefill
 
-### 5.1 Prefill과 Decode의 충돌
+### 5.1 Prefill과 Decode의 충돌 {#sec-serve-prefill-decode}
 
 현재 10명의 사용자가 토큰을 생성하고 있는데, 새로운 사용자가 32K 토큰의 문서를 입력했다고 가정하자.
 
@@ -1019,7 +1019,7 @@ seq_lens = [3, 58, 102]
 
 실제 엔진에서는 Decode와 Prefill 토큰을 동일한 배치에 포함할 수 있다. 위 그림은 스케줄링 단위를 표현한다.
 
-### 5.2 Chunked Prefill의 수학적 원리
+### 5.2 Chunked Prefill의 수학적 원리 {#sec-serve-chunked-prefill}
 
 전체 Prompt 길이가 $T$이고 Chunk Size가 $C$라면:
 
@@ -1065,13 +1065,13 @@ Remaining budget   = 1984
 
 #### Token Budget을 Roofline으로 정하기
 
-Budget의 크기는 2.3절의 Roofline으로 정할 수 있다. 한 iteration에서 처리하는 토큰 수를 $N$(Decode 토큰과 Prefill Chunk 토큰의 합), 실행 중인 Decode 요청 수를 $D$, 요청 하나의 KV Cache 크기를 $M_{KV}$라고 하면 iteration 시간은 근사적으로 다음과 같다.
+Budget의 크기는 [@sec-infer-gpu-roofline-model-serving]의 Roofline으로 정할 수 있다. 한 iteration에서 처리하는 토큰 수를 $N$(Decode 토큰과 Prefill Chunk 토큰의 합), 실행 중인 Decode 요청 수를 $D$, 요청 하나의 KV Cache 크기를 $M_{KV}$라고 하면 iteration 시간은 근사적으로 다음과 같다.
 
 $$ T_{\text{iter}}(N)\approx\max\left(\frac{Pb+D\,M_{KV}}{BW},\ \frac{2PN}{P_{\text{peak}}}\right) $$
 
-첫 항은 가중치와 Decode 요청의 KV Cache를 읽는 시간이고, 둘째 항은 가중치 관련 연산 시간이다. Decode의 Arithmetic Intensity 일반식과 KV Cache 트래픽은 Chapter 1의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다. 여기서는 Attention 연산은 무시하고, Prefill Chunk가 앞선 Chunk의 KV를 읽는 비용은 아래에서 따로 다룬다.
+첫 항은 가중치와 Decode 요청의 KV Cache를 읽는 시간이고, 둘째 항은 가중치 관련 연산 시간이다. Decode의 Arithmetic Intensity 일반식과 KV Cache 트래픽은 [@sec-gpu-roofline]의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다. 여기서는 Attention 연산은 무시하고, Prefill Chunk가 앞선 Chunk의 KV를 읽는 비용은 아래에서 따로 다룬다.
 
-4.3절과 같은 가정(7B, BF16, A100 80GB, Decode 요청의 Context 2,048)에 Decode 요청 64개를 두면, 메모리 항은 가중치 14 GB와 KV Cache 17.2 GB를 읽는 15.3 ms다. 연산 항은 토큰당 $2\times7\times10^9/(312\times10^{12})\approx0.045$ ms다.
+[@sec-serve-batch-size-throughput]과 같은 가정(7B, BF16, A100 80GB, Decode 요청의 Context 2,048)에 Decode 요청 64개를 두면, 메모리 항은 가중치 14 GB와 KV Cache 17.2 GB를 읽는 15.3 ms다. 연산 항은 토큰당 $2\times7\times10^9/(312\times10^{12})\approx0.045$ ms다.
 
 | Token Budget $N$ | 메모리 항 | 연산 항 | iteration 시간 |
 | ---------------- | -------- | -------- | ------------- |
@@ -1146,7 +1146,7 @@ viewof budget_prompt = Inputs.range([1024, 131072], {value: 16384, step: 1024, l
 
 Decode 요청 수와 예산이 일정하다고 가정한다. 시간은 위 식의 이상적 모델(7B BF16, A100 80GB, Decode 요청의 Context 2,048로 고정, Attention 연산 무시)로 계산하며, Decode 요청이 약 245개를 넘으면 A100 80GB 한 장에 KV Cache가 들어가지 않는다는 메모리 한계는 반영하지 않는다.
 
-Budget을 512에서 8,192까지 바꿔 보면 ITL과 긴 요청의 TTFT가 서로 교환되는 것을 확인할 수 있다. 14.4절의 Chunked Prefill 실험은 이 교환을 실제 엔진에서 측정하는 실험이다.
+Budget을 512에서 8,192까지 바꿔 보면 ITL과 긴 요청의 TTFT가 서로 교환되는 것을 확인할 수 있다. [@sec-cluster-recommended-experiments]의 Chunked Prefill 실험은 이 교환을 실제 엔진에서 측정하는 실험이다.
 
 vLLM에서도 Chunked Prefill과 토큰 단위 스케줄링을 결합하여 이러한 문제를 다룬다.
 
@@ -1193,7 +1193,7 @@ $$ \sum_i\Delta B_i\leq B_{\text{free}} $$
 
 $$ \max_x \sum_i w_iU_i(x_i) -\gamma_1C_{\text{latency}} -\gamma_2C_{\text{preemption}} $$
 
-여기서 $\gamma_1,\gamma_2$는 각 비용에 곱하는 가중치다. 9.4절과 11.4절에서 요청 도착률로 쓰는 $\lambda$와 구분하려고 다른 기호를 썼다.
+여기서 $\gamma_1,\gamma_2$는 각 비용에 곱하는 가중치다. [@sec-cluster-prefill-pool-decode-pool]과 [@sec-cluster-queueing-theory]에서 요청 도착률로 쓰는 $\lambda$와 구분하려고 다른 기호를 썼다.
 
 실제 Serving Engine은 매 iteration마다 복잡한 수학적 최적화 문제를 정확하게 푸는 대신 비용이 낮은 Heuristic을 사용하는 경우가 많다.
 
@@ -1210,7 +1210,7 @@ $$ \max_x \sum_i w_iU_i(x_i) -\gamma_1C_{\text{latency}} -\gamma_2C_{\text{preem
 
 실제 LLM 요청은 생성 길이를 사전에 정확하게 알 수 없기 때문에 전통적인 CPU Scheduling보다 복잡하다.
 
-### 10.4 Preemption
+### 10.4 Preemption {#sec-serve-preemption}
 
 GPU의 KV Cache 공간이 부족해지면 실행 중인 요청을 중단해야 할 수 있다.
 
@@ -1271,13 +1271,13 @@ def schedule(running, waiting, kv_manager, budget):
     return scheduled
 ```
 
-이 코드는 세 가지를 13.3절의 `pending_tokens` 구조로 처리한다.
+이 코드는 세 가지를 [@sec-serve-request-state]의 `pending_tokens` 구조로 처리한다.
 
 - **Chunked Prefill 중인 요청:** running의 요청은 토큰 1개가 아니라 `min(req.pending_tokens, budget)`만큼 받는다. 아직 Prompt가 남은 요청은 Budget이 허용하는 만큼 Chunk를 이어서 처리하고, Decode 중인 요청은 `pending_tokens`가 1이므로 토큰 1개를 받는다.
-- **메모리 부족과 Preemption:** running 요청의 KV Block을 할당하지 못하면 running 맨 뒤의 요청(가장 늦게 들어온 요청)부터 Block을 반납시키고 waiting 맨 앞으로 돌려보낸다(10.4절의 Recomputation). `num_computed_tokens`를 0으로 되돌리므로 나중에 Prompt와 이미 생성한 토큰을 다시 Prefill한다. 자기 자신이 맨 뒤라면 자기가 Preempt된다.
+- **메모리 부족과 Preemption:** running 요청의 KV Block을 할당하지 못하면 running 맨 뒤의 요청(가장 늦게 들어온 요청)부터 Block을 반납시키고 waiting 맨 앞으로 돌려보낸다([@sec-serve-preemption]의 Recomputation). `num_computed_tokens`를 0으로 되돌리므로 나중에 Prompt와 이미 생성한 토큰을 다시 Prefill한다. 자기 자신이 맨 뒤라면 자기가 Preempt된다.
 - **waiting의 FCFS 순서:** 맨 앞 요청이 메모리 때문에 들어가지 못하면 `break`로 대기열 처리를 멈춘다. `continue`로 건너뛰고 뒤의 짧은 요청을 먼저 받으면 긴 요청이 계속 밀리는 starvation이 생기고 FCFS가 깨진다. vLLM도 이 경우 대기열 처리를 멈춘다.
 
-13.4절의 Mini Engine Scheduler는 구현을 단순하게 하려고 `continue`를 쓰고 Preemption도 생략한다. 위 코드와 어떻게 다른지 비교하고, 13.4절의 `continue`가 어떤 입력에서 긴 요청을 굶기는지 직접 찾아보는 것을 연습 문제로 권한다.
+[@sec-serve-unified-scheduler]의 Mini Engine Scheduler는 구현을 단순하게 하려고 `continue`를 쓰고 Preemption도 생략한다. 위 코드와 어떻게 다른지 비교하고, [@sec-serve-unified-scheduler]의 `continue`가 어떤 입력에서 긴 요청을 굶기는지 직접 찾아보는 것을 연습 문제로 권한다.
 
 실제 엔진에서는 Prefill과 Decode를 별도의 특수한 상태로만 다루지 않고, 각 요청의 계산된 토큰 수와 앞으로 계산해야 할 토큰 수를 중심으로 통합 관리할 수도 있다.
 
@@ -1332,7 +1332,7 @@ flowchart TB
 
 여기서 Target Model은 후보 토큰을 이미 알고 있기 때문에 Teacher Forcing과 유사하게 여러 위치를 병렬로 계산할 수 있다.
 
-### 8.3 Lossless Speculative Sampling의 수학
+### 8.3 Lossless Speculative Sampling의 수학 {#sec-serve-lossless-speculative-sampling}
 
 Target Model의 확률분포를 $p(x)$, Draft Model의 확률분포를 $q(x)$라고 하자.
 
@@ -1419,7 +1419,7 @@ def verify_token(p, q, draft_token):
 
 ### 8.5 예상 Speedup 계산
 
-Draft 후보 개수를 $k$라고 하자. 8.3절의 채택 확률 $\beta$는 Context마다 다르지만, 여기서는 모든 위치에서 같은 값 $\alpha$를 갖고 위치별 채택이 서로 독립이라고 단순화한다. $i$번째 후보는 앞의 후보가 모두 채택되어야 검증되므로, $i$번째 후보까지 채택될 확률은 $\alpha^i$다.
+Draft 후보 개수를 $k$라고 하자. [@sec-serve-lossless-speculative-sampling]의 채택 확률 $\beta$는 Context마다 다르지만, 여기서는 모든 위치에서 같은 값 $\alpha$를 갖고 위치별 채택이 서로 독립이라고 단순화한다. $i$번째 후보는 앞의 후보가 모두 채택되어야 검증되므로, $i$번째 후보까지 채택될 확률은 $\alpha^i$다.
 
 한 번의 검증 과정에서 생성되는 기대 토큰 수는:
 
@@ -1433,15 +1433,15 @@ $$ Speedup= \frac{E[N]T_t}{kT_d+T_v(k)} $$
 
 #### 검증 비용의 Roofline 해석
 
-이 식이 1보다 커지려면 $T_v(k)$가 $T_t$에 가까워야 한다. 검증 forward는 Batch의 요청마다 $k+1$개 위치(마지막으로 확정된 토큰과 Draft 후보 $k$개)를 한 번에 처리하므로, 토큰 수가 $k+1$배인 만큼 비용도 $k+1$배라고 생각하기 쉽다. 그러나 Decode에서는 그렇지 않다. 2.2절에서 본 것처럼 가중치 기준 Arithmetic Intensity는 한 forward에서 처리하는 토큰 수 $N$과 같고, Batch $B$의 일반 Decode는 $N=B$라서 Ridge Point(A100에서 약 153)보다 작은 경우가 많다. 이때 시간을 정하는 것은 가중치와 KV Cache를 읽는 시간이고, 이 읽기는 $k+1$개 위치가 함께 쓴다. Batch $B$, 요청 하나의 KV Cache 크기 $M_{KV}$로 두 비용을 쓰면 다음과 같다.
+이 식이 1보다 커지려면 $T_v(k)$가 $T_t$에 가까워야 한다. 검증 forward는 Batch의 요청마다 $k+1$개 위치(마지막으로 확정된 토큰과 Draft 후보 $k$개)를 한 번에 처리하므로, 토큰 수가 $k+1$배인 만큼 비용도 $k+1$배라고 생각하기 쉽다. 그러나 Decode에서는 그렇지 않다. [@sec-infer-flops-arithmetic-intensity]에서 본 것처럼 가중치 기준 Arithmetic Intensity는 한 forward에서 처리하는 토큰 수 $N$과 같고, Batch $B$의 일반 Decode는 $N=B$라서 Ridge Point(A100에서 약 153)보다 작은 경우가 많다. 이때 시간을 정하는 것은 가중치와 KV Cache를 읽는 시간이고, 이 읽기는 $k+1$개 위치가 함께 쓴다. Batch $B$, 요청 하나의 KV Cache 크기 $M_{KV}$로 두 비용을 쓰면 다음과 같다.
 
 $$ T_t\approx\max\left(\frac{Pb+B\,M_{KV}}{BW},\ \frac{2PB}{P_{\text{peak}}}\right) $$
 
 $$ T_v(k)\approx\max\left(\frac{Pb+B\,M_{KV}}{BW},\ \frac{2PB(k+1)}{P_{\text{peak}}}\right) $$
 
-메모리 항이 같으므로, 연산 항이 메모리 항보다 작은 동안은 $T_v(k)\approx T_t$다. KV Cache를 무시하면 이 조건은 $B(k+1)\lesssim AI_{\text{ridge}}\approx153$이다. Decode가 Compute-bound로 바뀌는 Batch Size의 일반식은 Chapter 1의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다.
+메모리 항이 같으므로, 연산 항이 메모리 항보다 작은 동안은 $T_v(k)\approx T_t$다. KV Cache를 무시하면 이 조건은 $B(k+1)\lesssim AI_{\text{ridge}}\approx153$이다. Decode가 Compute-bound로 바뀌는 Batch Size의 일반식은 [@sec-gpu-roofline]의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다.
 
-4.3절과 같은 가정(7B, BF16, A100 80GB)에서 $k=4$일 때 $T_v/T_t$는 다음과 같다. 가운데 열은 KV Cache를 무시한 경우이고, 오른쪽 열은 모든 요청의 Context가 2,048인 경우다.
+[@sec-serve-batch-size-throughput]과 같은 가정(7B, BF16, A100 80GB)에서 $k=4$일 때 $T_v/T_t$는 다음과 같다. 가운데 열은 KV Cache를 무시한 경우이고, 오른쪽 열은 모든 요청의 Context가 2,048인 경우다.
 
 | Batch $B$ | $B(k+1)$ | $T_v/T_t$ (가중치만) | $T_v/T_t$ (Context 2,048) |
 | --------- | -------- | --------------- | ---------------------- |
@@ -1503,7 +1503,7 @@ Speculative Decoding이 항상 빠른 것은 아니다. Draft Model의 비용, T
 | Tree speculation       | 여러 후보 경로를 트리 형태로 검증           |
 | Multi-token prediction | 학습 단계부터 미래 토큰 예측 능력 부여        |
 
-이 기술은 Chapter 11의 Knowledge Distillation과도 연결된다. Target Model과 유사한 분포를 가지면서 훨씬 저렴한 Draft Model을 만들 수 있다면 Speculative Decoding의 효율을 높일 수 있기 때문이다. 8.3절의 $\beta=1-\mathrm{TV}(p,q)$에 Pinsker 부등식 $\mathrm{TV}(p,q)\le\sqrt{\mathrm{KL}(p\Vert q)/2}$를 적용하면 $\beta\ge1-\sqrt{\mathrm{KL}(p\Vert q)/2}$이므로, Distillation으로 Target과 Draft 사이의 KL Divergence를 줄이면 채택률의 하한이 올라간다.
+이 기술은 [@sec-knowledge-distillation]의 Knowledge Distillation과도 연결된다. Target Model과 유사한 분포를 가지면서 훨씬 저렴한 Draft Model을 만들 수 있다면 Speculative Decoding의 효율을 높일 수 있기 때문이다. [@sec-serve-lossless-speculative-sampling]의 $\beta=1-\mathrm{TV}(p,q)$에 Pinsker 부등식 $\mathrm{TV}(p,q)\le\sqrt{\mathrm{KL}(p\Vert q)/2}$를 적용하면 $\beta\ge1-\sqrt{\mathrm{KL}(p\Vert q)/2}$이므로, Distillation으로 Target과 Draft 사이의 KL Divergence를 줄이면 채택률의 하한이 올라간다.
 
 ## Part 13. Mini Serving Engine 직접 구현
 
@@ -1583,9 +1583,9 @@ class BlockManager:
 
 이 구현만으로도 Paged KV Cache의 기본적인 메모리 관리 원리를 확인할 수 있다.
 
-다만 아직 Prefix Sharing, Reference Counting, Copy-on-Write는 지원하지 않는다. 6.3절의 Block 수명 규칙을 넣으려면 Block마다 `ref_count`와 `block_hash`를 두고, `free`에서는 Reference Count만 내린 뒤 0이 된 Block을 `free_blocks`의 끝에 넣고, `allocate`에서 `free_blocks`의 앞에서 꺼낸 Block에 Hash가 남아 있으면 Hash Table에서 지우도록 바꾸면 된다. 이 확장은 연습 과제로 남긴다.
+다만 아직 Prefix Sharing, Reference Counting, Copy-on-Write는 지원하지 않는다. [@sec-serve-vllm-block-hash]의 Block 수명 규칙을 넣으려면 Block마다 `ref_count`와 `block_hash`를 두고, `free`에서는 Reference Count만 내린 뒤 0이 된 Block을 `free_blocks`의 끝에 넣고, `allocate`에서 `free_blocks`의 앞에서 꺼낸 Block에 Hash가 남아 있으면 Hash Table에서 지우도록 바꾸면 된다. 이 확장은 연습 과제로 남긴다.
 
-### 13.3 Request State
+### 13.3 Request State {#sec-serve-request-state}
 
 ```python
 from dataclasses import dataclass, field
@@ -1643,7 +1643,7 @@ pending_tokens      = 1
 
 즉, Prefill과 Decode를 동일한 상태 구조로 표현할 수 있다.
 
-### 13.4 Unified Scheduler
+### 13.4 Unified Scheduler {#sec-serve-unified-scheduler}
 
 ```python
 class Scheduler:
@@ -1864,7 +1864,7 @@ flowchart LR
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: KV Cache 메모리 할당 및 단편화
 
-해설(3.2\~3.5절): PagedAttention은 KV Cache를 고정 크기 Block으로 나누고 Block Table로 매핑해서 연속 할당 방식의 Internal/External Fragmentation과 Over-reservation을 줄인다. Attention의 수학적 결과나 연산량은 그대로다.
+해설([@sec-serve-kv-allocation-problem]\~[@sec-serve-pagedattention]): PagedAttention은 KV Cache를 고정 크기 Block으로 나누고 Block Table로 매핑해서 연속 할당 방식의 Internal/External Fragmentation과 Over-reservation을 줄인다. Attention의 수학적 결과나 연산량은 그대로다.
 
 :::
 
@@ -1878,7 +1878,7 @@ flowchart LR
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 가중치 로딩 비용을 여러 토큰에 분산해서
 
-해설(4.2절): Batch Size가 $B$이면 가중치를 한 번 읽어 $B$개의 토큰을 처리하므로 토큰 하나당 가중치 메모리 접근 비용이 $Pb/B$로 줄어든다. 다만 요청별 KV Cache 읽기 비용은 계속 늘어난다.
+해설([@sec-serve-batch-size]): Batch Size가 $B$이면 가중치를 한 번 읽어 $B$개의 토큰을 처리하므로 토큰 하나당 가중치 메모리 접근 비용이 $Pb/B$로 줄어든다. 다만 요청별 KV Cache 읽기 비용은 계속 늘어난다.
 
 :::
 
@@ -1892,7 +1892,7 @@ flowchart LR
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 긴 Prefill에 의한 Decode 지연 완화
 
-해설(5.1\~5.2절): Chunked Prefill은 긴 Prefill을 여러 scheduling iteration으로 나눠 기존 사용자의 Decode가 오래 밀리지 않게 한다. 전체 causal attention pair 수 $T(T+1)/2$는 그대로이므로 FLOPs를 줄이는 기술이 아니다.
+해설([@sec-serve-prefill-decode]\~[@sec-serve-chunked-prefill]): Chunked Prefill은 긴 Prefill을 여러 scheduling iteration으로 나눠 기존 사용자의 Decode가 오래 밀리지 않게 한다. 전체 causal attention pair 수 $T(T+1)/2$는 그대로이므로 FLOPs를 줄이는 기술이 아니다.
 
 :::
 
@@ -1906,7 +1906,7 @@ flowchart LR
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 새 토큰에서 기존 Prefix로의 Attention
 
-해설(6.2절): 캐시된 Prefix 자체의 계산은 제거되지만, 새 토큰은 여전히 기존 Prefix에 Attention을 수행해야 하므로 새 토큰이 Prefix를 읽는 비용은 남는다.
+해설([@sec-serve-prefix-caching-flops]): 캐시된 Prefix 자체의 계산은 제거되지만, 새 토큰은 여전히 기존 Prefix에 Attention을 수행해야 하므로 새 토큰이 Prefix를 읽는 비용은 남는다.
 
 :::
 
@@ -1920,7 +1920,7 @@ flowchart LR
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: min(1, p(x)/q(x))
 
-해설(8.3절): Draft 분포 $q$에서 뽑은 후보 $x$를 $a(x)=\min(1, p(x)/q(x))$의 확률로 채택하고, 거절되면 보정 분포 $r(x)$에서 다시 뽑아야 최종 출력 분포가 Target 분포 $p$와 일치한다.
+해설([@sec-serve-lossless-speculative-sampling]): Draft 분포 $q$에서 뽑은 후보 $x$를 $a(x)=\min(1, p(x)/q(x))$의 확률로 채택하고, 거절되면 보정 분포 $r(x)$에서 다시 뽑아야 최종 출력 분포가 Target 분포 $p$와 일치한다.
 
 :::
 

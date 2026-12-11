@@ -54,11 +54,11 @@ Simon Willison은 [The lethal trifecta for AI agents](https://simonwillison.net/
 
 세 조건이 한 Agent에 모이면, 공격자는 신뢰할 수 없는 콘텐츠에 지시를 숨겨 비공개 데이터를 읽게 하고 외부로 보내게 할 수 있다. 설계 원칙은 **셋 중 하나를 끊는 것**이다. Multi-Agent에서는 이 판단을 Agent 하나가 아니라 위 그림 같은 데이터 흐름 전체에 적용해야 한다. 웹페이지를 읽는 Research Agent에는 비공개 데이터 접근이 없고, Secret에 접근하는 Coding Agent에는 외부 통신이 없더라도, Research Agent의 메시지가 외부 통신 권한을 가진 Agent의 행동을 결정하면 세 조건이 다시 연결된다.
 
-같은 글에서 Willison은 MCP가 출처가 다른 Tool을 사용자가 자유롭게 섞어 쓰게 만든다는 점을 위험 요인으로 든다. MCP Tool의 `description`은 7.3절처럼 Tool Schema로 Context에 그대로 들어가기 때문에, 악의적인 Server는 사용자 화면에는 보이지 않는 지시를 Tool 설명에 숨길 수 있다. Invariant Labs가 2025년 4월에 공개한 [Tool Poisoning 공격](https://invariantlabs.ai/blog/mcp-security-notification)이 이 방식이다. MCP 사양도 신뢰할 수 있는 Server가 아니라면 Tool 설명과 Annotation을 신뢰하지 말라고 명시한다. 연결할 Server를 허용 목록으로 관리하고, Tool 설명의 Hash를 기록해 바뀌면 사용자에게 알리는 방식으로 대응한다.
+같은 글에서 Willison은 MCP가 출처가 다른 Tool을 사용자가 자유롭게 섞어 쓰게 만든다는 점을 위험 요인으로 든다. MCP Tool의 `description`은 [@sec-agent-mcp-a2a]처럼 Tool Schema로 Context에 그대로 들어가기 때문에, 악의적인 Server는 사용자 화면에는 보이지 않는 지시를 Tool 설명에 숨길 수 있다. Invariant Labs가 2025년 4월에 공개한 [Tool Poisoning 공격](https://invariantlabs.ai/blog/mcp-security-notification)이 이 방식이다. MCP 사양도 신뢰할 수 있는 Server가 아니라면 Tool 설명과 Annotation을 신뢰하지 말라고 명시한다. 연결할 Server를 허용 목록으로 관리하고, Tool 설명의 Hash를 기록해 바뀌면 사용자에게 알리는 방식으로 대응한다.
 
 #### Agent 간 메시지의 신뢰 수준 추적
 
-7.2절의 메시지 Schema에 신뢰 수준과 출처를 추가하고, 신뢰할 수 없는 입력을 하나라도 읽고 만든 메시지는 신뢰할 수 없는 것으로 표시한다.
+[@sec-mas-agent-message-protocol]의 메시지 Schema에 신뢰 수준과 출처를 추가하고, 신뢰할 수 없는 입력을 하나라도 읽고 만든 메시지는 신뢰할 수 없는 것으로 표시한다.
 
 ```python
 from typing import Literal

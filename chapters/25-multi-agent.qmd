@@ -70,11 +70,11 @@ AI Swarm은 엄밀하게 표준화된 하나의 LLM 알고리즘 명칭은 아�
 
 LLM 기반 Swarm에서는 구성원 자체가 복잡한 언어적 추론과 도구 사용을 수행할 수 있다는 차이가 있다.
 
-"Swarm"이라는 이름은 OpenAI가 2024년 말에 공개한 실험용 교육 라이브러리 OpenAI Swarm에서도 유명해졌다. Agent와 Handoff 두 가지 추상화만으로 Multi-Agent를 구성한 이 라이브러리는 이후 OpenAI Agents SDK로 대체되었고, 12.3절의 Handoff가 그 계승이다.
+"Swarm"이라는 이름은 OpenAI가 2024년 말에 공개한 실험용 교육 라이브러리 OpenAI Swarm에서도 유명해졌다. Agent와 Handoff 두 가지 추상화만으로 Multi-Agent를 구성한 이 라이브러리는 이후 OpenAI Agents SDK로 대체되었고, [@sec-mas-openai-agents-sdk]의 Handoff가 그 계승이다.
 
-### 3.3 MoE와 Multi-Agent System의 차이
+### 3.3 MoE와 Multi-Agent System의 차이 {#sec-mas-moe-multi-agent-system}
 
-Chapter 9에서 공부한 Mixture of Experts와 비교해 보자.
+[@sec-expert-parallelism]에서 공부한 Mixture of Experts와 비교해 보자.
 
 **Mixture of Experts**
 
@@ -114,9 +114,9 @@ flowchart LR
 
 MoE가 모델 내부의 전문화라면 Multi-Agent는 시스템 수준의 전문화라고 이해할 수 있다.
 
-Chapter 12에서 배운 전문 모델이나 LoRA Adapter를 각각의 Agent에 할당하면 두 기술을 결합할 수도 있다.
+[@sec-model-specialization]에서 배운 전문 모델이나 LoRA Adapter를 각각의 Agent에 할당하면 두 기술을 결합할 수도 있다.
 
-### 3.4 Multi-Agent를 쓸 때와 쓰지 말아야 할 때
+### 3.4 Multi-Agent를 쓸 때와 쓰지 말아야 할 때 {#sec-mas-multi-agent}
 
 구조를 고르기 전에 "이 문제를 Multi-Agent로 풀어야 하는가"부터 판단해야 한다. 2025년 6월에 공개된 두 글은 이 질문에 서로 반대 방향의 사례를 제시했다.
 
@@ -150,7 +150,7 @@ Chapter 12에서 배운 전문 모델이나 LoRA Adapter를 각각의 Agent에 �
 
 쓰기 작업에서도 Multi-Agent를 쓸 수는 있다. 이때는 5.3의 Resource Conflict 기준에 따라 수정 범위를 겹치지 않게 나누고, 14.5처럼 Agent마다 별도의 Git Worktree를 주고, 합친 결과를 테스트로 검증하는 장치가 함께 필요하다.
 
-## Part 4. Multi-Agent Orchestration Architecture
+## Part 4. Multi-Agent Orchestration Architecture {#sec-mas-multi-agent-orchestration-architecture}
 
 Multi-Agent 시스템을 설계할 때 가장 중요한 것은 Agent의 개수보다 **Agent 사이의 연결 구조와 제어 권한**이다.
 
@@ -334,7 +334,7 @@ flowchart LR
 
 Decentralized 구조는 유연하지만 전역적인 종료 조건, 중복 작업, 메시지 순환, 충돌 해결이 어렵다.
 
-### 4.7 Blackboard Architecture
+### 4.7 Blackboard Architecture {#sec-mas-blackboard-architecture}
 
 Blackboard Architecture는 여러 Agent가 공유 작업 공간을 읽고 수정하면서 협력하는 방식이다.
 
@@ -362,7 +362,7 @@ Blackboard 자체가 중앙집중적인 저장소일 수 있다는 점에서 Dec
 
 ## Part 10. Consensus와 Multi-Agent Debate
 
-### 10.1 여러 Agent가 답변하면 정확도가 올라가는가?
+### 10.1 여러 Agent가 답변하면 정확도가 올라가는가? {#sec-mas-agent}
 
 각 Agent가 독립적으로 문제를 맞힐 확률이 $p$라고 가정하자.
 
@@ -421,7 +421,7 @@ viewof vote_n = Inputs.radio([3, 5, 9, 15], {value: 5, label: "Agent 수", forma
 
 $K=1$에서는 $p<0.5$라서 Agent를 늘릴수록 정확도가 떨어지지만, 오답이 흩어지면 $p=0.4$여도 Agent를 늘릴수록 올라간다. 다만 실제 LLM은 같은 오답을 반복하는 경향이 있어 오답이 균등하게 흩어진다는 가정이 성립하지 않는 경우가 많다.
 
-### 10.2 Correlated Errors
+### 10.2 Correlated Errors {#sec-mas-correlated-errors}
 
 같은 LLM, 같은 Prompt, 같은 검색 자료를 사용하는 Agent들은 동일한 오류를 반복할 가능성이 높다.
 
@@ -463,7 +463,7 @@ Agent가 10개라도 오류 상관성이 높으면 독립적인 Agent 2개보다
 
 따라서 Multi-Agent 시스템에서는 Agent 수뿐 아니라 **독립적인 증거와 검증 방법의 다양성**이 중요하다.
 
-### 10.3 Debate와 Evaluator-Optimizer
+### 10.3 Debate와 Evaluator-Optimizer {#sec-mas-debate-evaluator-optimizer}
 
 세 방식은 호출 구조와 정보 흐름이 다르다.
 
@@ -473,7 +473,7 @@ Agent가 10개라도 오류 상관성이 높으면 독립적인 Agent 2개보다
 | Debate | $N$명이 답하고, 다른 Agent의 답을 읽고 수정하는 과정을 $R$ Round 반복한 뒤 집계 | $N\times R$ | 매 Round마다 다른 Agent의 답 |
 | Evaluator-Optimizer | Generator가 답하고 Evaluator가 피드백, 통과할 때까지 반복 | 최대 $2K$ ($K$는 반복 횟수) | 평가 피드백 |
 
-Self-Consistency(17.1절)는 10.1절의 Majority Voting과 같은 구조로, Temperature를 올린 단일 모델에서 여러 번 Sampling해 투표한다. 15.3절의 실험 C가 이에 해당하고, Agent 사이에 통신이 없다는 점에서 실험 D·E의 Supervisor·Shared Memory 구성과 구분된다.
+Self-Consistency([@sec-mas-references])는 [@sec-mas-agent]의 Majority Voting과 같은 구조로, Temperature를 올린 단일 모델에서 여러 번 Sampling해 투표한다. [@sec-mas-ablation-study]의 실험 C가 이에 해당하고, Agent 사이에 통신이 없다는 점에서 실험 D·E의 Supervisor·Shared Memory 구성과 구분된다.
 
 Debate는 Agent들이 서로의 답변을 검토하고 수정하는 과정이다. 각 Agent가 먼저 답하고, 다음 Round부터 다른 Agent의 답을 입력에 넣어 자기 답을 고치며, $R$ Round 후에 투표나 Aggregator로 최종 답을 정한다. 매 Round의 입력에 다른 Agent의 답이 포함되므로 입력 Token은 $N\times R$회 호출보다 더 빨리 늘어난다. AutoGen 공식 문서에서도 여러 Solver가 답변을 교환한 후 Aggregator가 결과를 종합하는 패턴을 제공한다. Debate로 얻는 이득의 상당 부분이 단순한 투표 효과일 수 있다는 후속 연구가 있지만, 구체적인 수치는 이 책에서 확인하지 않았다.
 
@@ -500,7 +500,7 @@ LLM Agent가 모두 같은 답변에 동의했다고 해서 Raft와 같은 일�
 
 ## Part 5. Task Decomposition과 Scheduling
 
-### 5.1 작업을 Graph로 표현하기
+### 5.1 작업을 Graph로 표현하기 {#sec-mas-graph}
 
 복잡한 목표를 여러 작업으로 분해하면 Directed Acyclic Graph(DAG)로 표현할 수 있는 경우가 많다.
 
@@ -564,7 +564,7 @@ $$ \frac{dT}{dP}=-\frac f{P^2}+c=0 \quad\Rightarrow\quad \boxed{ P^*=\sqrt{\frac
 
 예를 들어 $f=0.8$이고 Agent 하나를 추가할 때 Single Agent 실행 시간의 2%만큼 조정 시간이 늘어난다면($c=0.02$), $P^*=\sqrt{40}\approx6.3$이다. $P=6$이면 $T=0.433$(Speedup 2.31배)이지만, $P=16$이면 $T=0.55$(Speedup 1.82배)로 오히려 느려진다. 조정 비용이 없는 Amdahl 식은 같은 $P=16$에서 4.0배를 예측한다.
 
-$c$는 7.1의 통신 비용에서 나온다. Supervisor 구조에서는 Worker가 하나 늘 때마다 왕복 메시지가 2개 늘고, Supervisor는 늘어난 결과 메시지를 모두 Prefill해야 한다. Chapter 5의 Alpha-Beta 통신 비용 모델에서 Ring All-Reduce 시간 $2(N-1)\alpha+2\frac{N-1}{N}\frac MB$의 대역폭 항은 $N$이 커지면 일정한 값에 가까워지지만 $\alpha$ 항은 $N$에 비례해 계속 늘어나는 것과 같은 구조다. 차이는 Agent 메시지 하나의 고정 비용이 μs 단위의 네트워크 지연이 아니라 초 단위의 LLM 호출이라는 점이다.
+$c$는 7.1의 통신 비용에서 나온다. Supervisor 구조에서는 Worker가 하나 늘 때마다 왕복 메시지가 2개 늘고, Supervisor는 늘어난 결과 메시지를 모두 Prefill해야 한다. [@sec-distributed-basics]의 Alpha-Beta 통신 비용 모델에서 Ring All-Reduce 시간 $2(N-1)\alpha+2\frac{N-1}{N}\frac MB$의 대역폭 항은 $N$이 커지면 일정한 값에 가까워지지만 $\alpha$ 항은 $N$에 비례해 계속 늘어나는 것과 같은 구조다. 차이는 Agent 메시지 하나의 고정 비용이 μs 단위의 네트워크 지연이 아니라 초 단위의 LLM 호출이라는 점이다.
 
 ```{ojs}
 viewof amdahl_f = Inputs.range([0, 100], {value: 80, step: 1, label: "병렬화 가능한 작업 비율 (%)"})
@@ -666,11 +666,11 @@ def validate_plan(tasks: list[PlannedTask], agents: set[str]) -> list[str]:
     return errors
 ```
 
-`validate_plan`은 중복된 `id`, 등록되지 않은 Agent, 존재하지 않는 Dependency, Cycle을 찾아 오류 목록을 돌려준다. 오류가 있으면 이 목록을 Planner에게 다시 보내 계획을 고치게 하고, 오류가 없을 때만 5.4절의 Scheduler로 넘긴다. 예를 들어 `a`와 `b`가 서로를 Dependency로 가리키면 `Cycle: ['a', 'b', 'a']`가 반환된다.
+`validate_plan`은 중복된 `id`, 등록되지 않은 Agent, 존재하지 않는 Dependency, Cycle을 찾아 오류 목록을 돌려준다. 오류가 있으면 이 목록을 Planner에게 다시 보내 계획을 고치게 하고, 오류가 없을 때만 [@sec-mas-python-dag-scheduler]의 Scheduler로 넘긴다. 예를 들어 `a`와 `b`가 서로를 Dependency로 가리키면 `Cycle: ['a', 'b', 'a']`가 반환된다.
 
-실행 중에 작업이 실패하면 전체를 다시 계획하는 대신 실패한 작업과 그 후속 작업으로 이루어진 하위 그래프만 Planner에 넘겨 Replanning한다. 이미 완료된 작업의 결과는 새 계획의 입력으로 고정한다. LLMCompiler(Kim et al., 2023)는 LLM이 함수 호출 DAG를 만들고 Executor가 병렬로 실행하는 방식으로 5.4절과 같은 구조를 다루며, Plan-and-Execute와 ReWOO도 계획과 실행을 분리하는 같은 계열의 패턴이다.
+실행 중에 작업이 실패하면 전체를 다시 계획하는 대신 실패한 작업과 그 후속 작업으로 이루어진 하위 그래프만 Planner에 넘겨 Replanning한다. 이미 완료된 작업의 결과는 새 계획의 입력으로 고정한다. LLMCompiler(Kim et al., 2023)는 LLM이 함수 호출 DAG를 만들고 Executor가 병렬로 실행하는 방식으로 [@sec-mas-python-dag-scheduler]과 같은 구조를 다루며, Plan-and-Execute와 ReWOO도 계획과 실행을 분리하는 같은 계열의 패턴이다.
 
-### 5.4 Python DAG Scheduler 직접 구현
+### 5.4 Python DAG Scheduler 직접 구현 {#sec-mas-python-dag-scheduler}
 
 ```python
 import asyncio
@@ -785,7 +785,7 @@ def route_tasks(
 | Bandit Router    | 실행 결과를 통해 학습      | 비용·품질 최적화   |
 | Hybrid Router    | 여러 방법 결합          | 실무에 유용      |
 
-Bandit Router는 Agent(또는 모델)를 Bandit의 Arm으로 보고, 선택한 Arm의 성공·실패 결과만 관찰하면서 선택 확률을 갱신한다. 지금까지 가장 좋았던 Arm을 계속 고르는 Exploitation과 아직 불확실한 Arm을 시험하는 Exploration의 균형이 핵심이다. 작업 Embedding 같은 입력 특징에 따라 Arm 선택이 달라지면 Contextual Bandit이 된다. 가장 단순한 Thompson Sampling은 Arm마다 성공·실패 횟수로 Beta 분포를 두고 그 분포에서 값을 하나씩 뽑아 가장 큰 Arm을 선택한다. 6.3절의 비용 항을 함께 반영한 예시는 다음과 같다.
+Bandit Router는 Agent(또는 모델)를 Bandit의 Arm으로 보고, 선택한 Arm의 성공·실패 결과만 관찰하면서 선택 확률을 갱신한다. 지금까지 가장 좋았던 Arm을 계속 고르는 Exploitation과 아직 불확실한 Arm을 시험하는 Exploration의 균형이 핵심이다. 작업 Embedding 같은 입력 특징에 따라 Arm 선택이 달라지면 Contextual Bandit이 된다. 가장 단순한 Thompson Sampling은 Arm마다 성공·실패 횟수로 Beta 분포를 두고 그 분포에서 값을 하나씩 뽑아 가장 큰 Arm을 선택한다. [@sec-mas-cost-aware-routing]의 비용 항을 함께 반영한 예시는 다음과 같다.
 
 ```python
 import random
@@ -805,7 +805,7 @@ LLM Router를 모든 요청에 적용하면 실제 Worker를 실행하기도 전
 
 단순한 요청은 규칙이나 작은 분류 모델로 처리하고, 모호한 요청만 강력한 LLM으로 Routing하는 방식이 효율적이다.
 
-### 6.3 Cost-aware Routing
+### 6.3 Cost-aware Routing {#sec-mas-cost-aware-routing}
 
 단순히 가장 똑똑한 Agent를 선택하는 것이 최적은 아니다.
 
@@ -861,9 +861,9 @@ Chapter 11\~12에서 배운 Distillation과 Model Specialization이 여기서 �
 
 ## Part 7. Agent Communication
 
-### 7.1 Communication Topology
+### 7.1 Communication Topology {#sec-mas-communication-topology}
 
-Chapter 5에서는 GPU 간 통신량을 계산했다.
+[@sec-distributed-basics]에서는 GPU 간 통신량을 계산했다.
 
 Multi-Agent에서도 유사하게 Agent 사이의 메시지 전달량을 계산할 수 있다.
 
@@ -908,15 +908,15 @@ GPU 통신과 다른 점은 Agent 메시지를 수신한 뒤 LLM이 다시 처�
 
 **메시지 전달 자체가 추가적인 Prefill 연산과 Token 비용을 발생시킨다.**
 
-위 표는 새 메시지를 한 번씩 전달하는 경우만 센다. 12.2절의 RoundRobinGroupChat처럼 모든 Agent가 공유된 대화 기록(Shared Transcript)을 쓰는 Group Chat은 매 Turn마다 지금까지의 기록 전체를 입력으로 다시 읽는다. $N$명이 $R$ Round 동안 한 번씩 발언하면 모델 호출은 $T=NR$번이고, 초기 Context를 $C_0$로 보면 9.3절의 식에 $m=M$을 넣은 것과 같다.
+위 표는 새 메시지를 한 번씩 전달하는 경우만 센다. [@sec-mas-autogen]의 RoundRobinGroupChat처럼 모든 Agent가 공유된 대화 기록(Shared Transcript)을 쓰는 Group Chat은 매 Turn마다 지금까지의 기록 전체를 입력으로 다시 읽는다. $N$명이 $R$ Round 동안 한 번씩 발언하면 모델 호출은 $T=NR$번이고, 초기 Context를 $C_0$로 보면 [@sec-agent-context-explosion]의 식에 $m=M$을 넣은 것과 같다.
 
 $$ N_{\text{input}}=TC_0+\frac{MT(T-1)}2 $$
 
 $N=8$, $R=3$, $M=500$, $C_0=0$이면 $T=24$이므로 입력은 $500\times24\times23/2=138{,}000$ Token이다. 같은 조건에서 Full Mesh는 한 Round에 $8\times7\times500=28{,}000$ Token이고 3 Round면 84{,}000 Token이므로, 공유 대화 기록을 쓰는 Group Chat이 오히려 더 큰 입력을 만든다. Prefix Cache가 이전 기록의 Prefill을 줄여 주지만 입력 Token 과금 단가가 낮아질 뿐 Context 길이는 그대로 늘어난다.
 
-Chapter 5의 $\alpha$-$\beta$ 모델과 비교하면 고정 지연 $\alpha$의 단위도 다르다. GPU 간 통신에서 $\alpha$는 마이크로초 단위지만, Agent 메시지 한 번은 LLM 호출 한 번이므로 $\alpha$가 수 초에 이른다. 따라서 Agent 통신에서는 메시지 크기 $\beta M$보다 호출 횟수에 비례하는 항이 먼저 지배적이 되는 경우가 많다.
+[@sec-distributed-basics]의 $\alpha$-$\beta$ 모델과 비교하면 고정 지연 $\alpha$의 단위도 다르다. GPU 간 통신에서 $\alpha$는 마이크로초 단위지만, Agent 메시지 한 번은 LLM 호출 한 번이므로 $\alpha$가 수 초에 이른다. 따라서 Agent 통신에서는 메시지 크기 $\beta M$보다 호출 횟수에 비례하는 항이 먼저 지배적이 되는 경우가 많다.
 
-### 7.2 Agent Message Protocol
+### 7.2 Agent Message Protocol {#sec-mas-agent-message-protocol}
 
 실무에서는 Agent끼리 자유로운 자연어만 주고받게 하는 것보다 구조화된 메시지를 사용하는 것이 좋다.
 
@@ -1085,7 +1085,7 @@ asyncio.run(main())
 
 공식 자료: [LangGraph Documentation](https://docs.langchain.com/oss/python/langgraph/overview)
 
-### 12.2 AutoGen
+### 12.2 AutoGen {#sec-mas-autogen}
 
 AutoGen은 Agent 간 메시지 교환과 대화 기반 협력을 중요한 추상화로 사용한다.
 
@@ -1178,9 +1178,9 @@ asyncio.run(main())
 
 공식 자료: [AutoGen Documentation](https://microsoft.github.io/autogen/stable/)
 
-2026년 12월 기준으로 [microsoft/autogen 저장소](https://github.com/microsoft/autogen)는 새 기능을 추가하지 않는 유지보수 모드이며, Microsoft는 새 프로젝트에 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 안내한다. Microsoft Agent Framework는 AutoGen의 Agent 추상화와 Semantic Kernel의 상태·Telemetry 기능을 합친 후속 프레임워크로, 2026년 4월 초에 1.0이 정식 출시되었다([Microsoft 발표](https://devblogs.microsoft.com/agent-framework/microsoft-agent-framework-version-1-0/)). 이 장의 AutoGen 예시는 Group Chat과 Agent 간 메시지 교환 개념을 배우는 용도로 유효하지만, 실무 도구로는 12.4절의 비교표에서 Microsoft Agent Framework를 기준으로 판단한다.
+2026년 12월 기준으로 [microsoft/autogen 저장소](https://github.com/microsoft/autogen)는 새 기능을 추가하지 않는 유지보수 모드이며, Microsoft는 새 프로젝트에 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework)를 안내한다. Microsoft Agent Framework는 AutoGen의 Agent 추상화와 Semantic Kernel의 상태·Telemetry 기능을 합친 후속 프레임워크로, 2026년 4월 초에 1.0이 정식 출시되었다([Microsoft 발표](https://devblogs.microsoft.com/agent-framework/microsoft-agent-framework-version-1-0/)). 이 장의 AutoGen 예시는 Group Chat과 Agent 간 메시지 교환 개념을 배우는 용도로 유효하지만, 실무 도구로는 [@sec-mas-framework-comparison]의 비교표에서 Microsoft Agent Framework를 기준으로 판단한다.
 
-### 12.3 OpenAI Agents SDK
+### 12.3 OpenAI Agents SDK {#sec-mas-openai-agents-sdk}
 
 OpenAI Agents SDK는 Agent, Tools, Handoff, Guardrails, Tracing 등의 구성 요소를 중심으로 Agent 시스템을 구현한다.
 
@@ -1295,7 +1295,7 @@ manager = Agent(
 
 공식 자료: [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/)
 
-### 12.4 프레임워크 비교
+### 12.4 프레임워크 비교 {#sec-mas-framework-comparison}
 
 | 항목     | LangGraph            | AutoGen → Microsoft Agent Framework | OpenAI Agents SDK         | CrewAI                    | Google ADK                |
 | ------ | -------------------- | ------------------- | ------------------------- | ------------------------- | ------------------------- |
@@ -1306,7 +1306,7 @@ manager = Agent(
 | 적합한 연구 | Workflow, Scheduling | Agent Communication | Lightweight Orchestration | 역할 기반 Pipeline, 빠른 Prototype | Google Cloud 환경, A2A 연동 |
 | 대표 활용  | 장기 작업, 복잡한 Workflow  | Debate, Agent 협력, .NET 기반 기업 시스템    | Tool Agent, Routing       | 업무 자동화, 조사·보고서 Crew | A2A로 연결되는 Multi-Agent |
 
-CrewAI는 Agent에 Role, Goal, Backstory를 부여하고 Task를 할당해 Crew로 묶는 역할 중심 추상화를 사용한다. 2026년 12월 기준으로 1.x 계열이 계속 출시되고 있으며([CrewAI Changelog](https://docs.crewai.com/edge/en/changelog)), 이벤트 기반으로 Crew를 조합하는 Flow를 함께 제공한다. Google ADK는 Agent Development Kit의 약자로 A2A 프로토콜(7.3절)과 함께 공개되었고, 2.0이 2026년 5월 Python에서 정식 출시되면서 Graph 기반 Workflow 실행을 지원한다([Google 개발자 블로그](https://developers.googleblog.com/en/agents-adk-agent-engine-a2a-enhancements-google-io/)). 두 프레임워크 모두 이 장의 Agent Loop, Supervisor, Handoff, Group Chat 같은 개념의 변형이므로 한 프레임워크를 익히면 나머지로 옮기기 쉽다. 이 표의 내용은 2026년 12월 시점의 공개 자료를 기준으로 하며, 프레임워크의 버전은 빠르게 바뀐다.
+CrewAI는 Agent에 Role, Goal, Backstory를 부여하고 Task를 할당해 Crew로 묶는 역할 중심 추상화를 사용한다. 2026년 12월 기준으로 1.x 계열이 계속 출시되고 있으며([CrewAI Changelog](https://docs.crewai.com/edge/en/changelog)), 이벤트 기반으로 Crew를 조합하는 Flow를 함께 제공한다. Google ADK는 Agent Development Kit의 약자로 A2A 프로토콜([@sec-agent-mcp-a2a])과 함께 공개되었고, 2.0이 2026년 5월 Python에서 정식 출시되면서 Graph 기반 Workflow 실행을 지원한다([Google 개발자 블로그](https://developers.googleblog.com/en/agents-adk-agent-engine-a2a-enhancements-google-io/)). 두 프레임워크 모두 이 장의 Agent Loop, Supervisor, Handoff, Group Chat 같은 개념의 변형이므로 한 프레임워크를 익히면 나머지로 옮기기 쉽다. 이 표의 내용은 2026년 12월 시점의 공개 자료를 기준으로 하며, 프레임워크의 버전은 빠르게 바뀐다.
 
 프레임워크가 다르면 동일한 Agent 구성에서도 실행 방식, 지연 시간, Token 사용량, 정확도가 달라질 수 있다. 이를 비교하는 연구도 진행되고 있다.
 
@@ -1348,7 +1348,7 @@ Agent Runtime, Model Serving, Tool Execution을 별도의 계층으로 분리하
 
 Agent가 어떤 모델을 사용하는지 변경하더라도 나머지 Workflow를 유지할 수 있어야 한다.
 
-### 14.4 Agent State Machine
+### 14.4 Agent State Machine {#sec-mas-agent-state-machine}
 
 ```{mermaid}
 stateDiagram-v2
@@ -1445,7 +1445,7 @@ viewof multi_p = Inputs.range([1, 100], {value: 85, step: 1, label: "성공률 (
 
 Multi-Agent의 정확도가 높더라도 비용 대비 효율이 반드시 높은 것은 아니다.
 
-### 15.3 공정한 Ablation Study
+### 15.3 공정한 Ablation Study {#sec-mas-ablation-study}
 
 Multi-Agent가 Single-Agent보다 우수하다는 것을 증명하려면 동일한 조건에서 비교해야 한다.
 
@@ -1461,7 +1461,7 @@ Multi-Agent가 Single-Agent보다 우수하다는 것을 증명하려면 동일�
 
 특히 실험 B가 중요하다.
 
-Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋아진 것인지, 실제로 Agent 사이의 협력이 효과가 있었는지 구분해야 하기 때문이다. 3.4절에서 본 Anthropic의 보고에서도 BrowseComp 성능 분산의 80%를 Token 사용량 하나가 설명했다. 실험 B 없이 A와 D만 비교하면 Token을 더 쓴 효과를 협력의 효과로 잘못 해석하게 된다.
+Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋아진 것인지, 실제로 Agent 사이의 협력이 효과가 있었는지 구분해야 하기 때문이다. [@sec-mas-multi-agent]에서 본 Anthropic의 보고에서도 BrowseComp 성능 분산의 80%를 Token 사용량 하나가 설명했다. 실험 B 없이 A와 D만 비교하면 Token을 더 쓴 효과를 협력의 효과로 잘못 해석하게 된다.
 
 ### 15.4 Pareto Frontier
 
@@ -1498,7 +1498,7 @@ Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋�
 
 가상의 실험 결과다. 비용은 낮고 성공률은 높은 방향이 좋다. 실제 성능은 반드시 동일한 평가 환경에서 측정해야 한다.
 
-회색 막대는 각 구성을 작업 100개로 평가했다고 가정한 95% 신뢰 구간이다. D(72%)와 E(74%)의 구간은 대부분 겹치므로, 이 정도 평가 규모로는 Shared Memory가 성공률을 올렸다고 말할 수 없다. Frontier 위의 점이라도 바로 옆 점과 구간이 겹치면, 15.3절의 Paired 비교와 반복 실행으로 차이를 다시 확인해야 한다.
+회색 막대는 각 구성을 작업 100개로 평가했다고 가정한 95% 신뢰 구간이다. D(72%)와 E(74%)의 구간은 대부분 겹치므로, 이 정도 평가 규모로는 Shared Memory가 성공률을 올렸다고 말할 수 없다. Frontier 위의 점이라도 바로 옆 점과 구간이 겹치면, [@sec-mas-ablation-study]의 Paired 비교와 반복 실행으로 차이를 다시 확인해야 한다.
 
 ### 15.5 주요 Agent Benchmark
 
@@ -1540,7 +1540,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: MoE는 모델 내부, Multi-Agent는 주로 시스템 수준에서 Routing한다.
 
-해설(3.3절): MoE는 Neural Network 내부에서 Token Hidden State 단위로, Multi-Agent는 Application Layer에서 Task·Message 단위로 Routing한다.
+해설([@sec-mas-moe-multi-agent-system]): MoE는 Neural Network 내부에서 Token Hidden State 단위로, Multi-Agent는 Application Layer에서 Task·Message 단위로 Routing한다.
 
 :::
 
@@ -1553,7 +1553,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 30초
 
-해설: 5.1절의 $T_P\ge\max(W/P,L)$에 따라 $\max(100/10,30)=30$초다. Worker를 늘려도 Critical Path보다 빠를 수 없다.
+해설: [@sec-mas-graph]의 $T_P\ge\max(W/P,L)$에 따라 $\max(100/10,30)=30$초다. Worker를 늘려도 Critical Path보다 빠를 수 없다.
 
 :::
 
@@ -1566,7 +1566,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: O(N²)
 
-해설(7.1절): Full Mesh의 메시지 전달 횟수는 $N(N-1)$이므로 Agent 수의 제곱에 비례한다.
+해설([@sec-mas-communication-topology]): Full Mesh의 메시지 전달 횟수는 $N(N-1)$이므로 Agent 수의 제곱에 비례한다.
 
 :::
 
@@ -1579,7 +1579,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 공유 상태를 중심으로 작업하고 협력한다.
 
-해설(4.7절): Blackboard Architecture는 Agent끼리 모든 메시지를 직접 주고받는 대신 공유 상태를 읽고 수정하면서 협력한다.
+해설([@sec-mas-blackboard-architecture]): Blackboard Architecture는 Agent끼리 모든 메시지를 직접 주고받는 대신 공유 상태를 읽고 수정하면서 협력한다.
 
 :::
 
@@ -1592,7 +1592,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 오히려 정확도를 떨어뜨릴 수 있다.
 
-해설(10.1절): 개별 Agent의 정확도가 50%보다 낮으면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다.
+해설([@sec-mas-agent]): 개별 Agent의 정확도가 50%보다 낮으면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다.
 
 :::
 
@@ -1605,7 +1605,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 상관된 오류로 Ensemble 효과가 제한될 수 있다.
 
-해설(10.2절): 같은 LLM·Prompt·검색 자료를 쓰는 Agent들은 오류가 상관되어 Effective Sample Size가 실제 Agent 수보다 작아진다.
+해설([@sec-mas-correlated-errors]): 같은 LLM·Prompt·검색 자료를 쓰는 Agent들은 오류가 상관되어 Effective Sample Size가 실제 Agent 수보다 작아진다.
 
 :::
 
@@ -1618,7 +1618,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: Handoff는 제어권을 이전하고 Agents-as-Tools는 결과를 Manager에게 반환한다.
 
-해설(12.3절): Handoff는 다른 Agent에게 실행 제어권을 넘기고, Agents-as-Tools는 Manager가 결과를 받아 최종 결정을 내린다.
+해설([@sec-mas-openai-agents-sdk]): Handoff는 다른 Agent에게 실행 제어권을 넘기고, Agents-as-Tools는 Manager가 결과를 받아 최종 결정을 내린다.
 
 :::
 
@@ -1631,7 +1631,7 @@ Multi-Agent 시스템은 같은 비용과 연산량으로 더 높은 작업 성�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 컴파일러, 테스트 등 외부 검증 수단을 활용한다.
 
-해설(10.3절): 코딩 문제라면 Agent의 투표보다 컴파일러, Unit Test, Integration Test가 더 강력한 검증 수단이 될 수 있다.
+해설([@sec-mas-debate-evaluator-optimizer]): 코딩 문제라면 Agent의 투표보다 컴파일러, Unit Test, Integration Test가 더 강력한 검증 수단이 될 수 있다.
 
 :::
 
@@ -1762,7 +1762,7 @@ flowchart TB
 - [ ] Cost-matched Ablation Study
 - [ ] Task Success와 Pareto Frontier 평가
 
-## 참고 자료
+## 참고 자료 {#sec-mas-references}
 
 - [Building Effective Agents (Anthropic)](https://www.anthropic.com/research/building-effective-agents): Workflow와 Agent의 차이, 대표적인 Orchestration 패턴
 - [How we built our multi-agent research system (Anthropic, 2025)](https://www.anthropic.com/engineering/multi-agent-research-system): 병렬 하위 Agent 연구 시스템, Token 사용량과 성능의 관계
