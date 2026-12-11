@@ -5,7 +5,26 @@ execute:
 
 # Chapter 4. 학습과 모델 적응의 기초 {#sec-training-basics}
 
-## 1. Single GPU Training의 내부 구조
+사전 학습된 모델을 쓰기만 하던 단계에서 한 걸음 나아가면 곧바로 학습 비용이라는 문제를 만난다. 같은 7B 모델이라도 추론에는 BF16 Weight 14 GB면 충분하지만 학습에는 Gradient와 Optimizer State까지 더해 수십 배의 연산과 100 GB가 넘는 메모리가 필요하다. 그래서 모델을 새로 학습할지, 기존 모델을 조정할지, 아예 학습 없이 Prompt와 검색으로 풀지를 가르는 기준은 학습 과정에서 연산량과 메모리가 어디에 쓰이는지를 계산할 수 있어야 세울 수 있다.
+
+이 장은 GPU 한 장에서 일어나는 학습의 내부 구조(Backpropagation, Loss Function, Optimizer, Mixed Precision)에서 출발한다. 이어서 Pretraining의 데이터 구성과 Scaling Law로 학습 예산을 계산하고, Pretraining된 모델을 SFT와 Preference Optimization으로 후학습하는 방법을 다룬다. 그다음 적은 Parameter만 학습하는 LoRA와 QLoRA, 여러 Adapter를 운용하는 Adapter Routing, Fine-tuning 데이터를 만드는 방법, Distillation과 다른 최적화 기법의 비교, 적응 방법을 고르는 기준을 설명한다. 마지막으로 이 모든 실험을 비교하고 다시 재현하기 위한 실험 관리를 다룬다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: Tensor Core와 저정밀도 연산, 연산량과 메모리 대역폭의 관계
+- [@sec-transformer]: Linear Layer의 Tensor Shape, Decoder-only Transformer의 구조
+- [@sec-llm-inference]: Dense LLM의 FLOPs와 Parameter 메모리 계산
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- Linear Layer의 학습 연산량은 추론의 몇 배이고, 7B 모델을 Mixed Precision Adam으로 학습할 때 Model State는 몇 GB인가?
+- 주어진 연산 예산에서 Chinchilla Scaling Law가 정하는 Parameter 수와 학습 Token 수는 얼마이고, 왜 이보다 더 오래 학습한 모델이 많은가?
+- SFT는 왜 응답 Token에만 Loss를 계산하고, DPO는 Reward Model 없이 어떻게 선호 데이터를 학습하는가?
+- LoRA는 학습 Parameter를 얼마나 줄이며, 일반 능력의 보존을 보장하는가?
+- Fine-tuning 데이터는 어떻게 거르고 만들며, 합성 데이터에서 무엇을 조심해야 하는가?
+- 실험 결과가 Seed 변동 안의 차이인지 실제 개선인지 어떻게 판단하는가?
+
+## 1. Single GPU Training의 내부 구조 {#sec-train-dl-basics}
 
 ### 1.1 Forward, Backward, Optimizer Step
 
@@ -324,9 +343,322 @@ BF16은 FP32와 같은 8bit Exponent를 가지므로 Gradient가 Underflow하는
 
 Autocast는 모든 연산을 저정밀도로 바꾸지 않는다. Matmul과 Convolution처럼 Tensor Core에서 이득이 큰 연산은 BF16이나 FP16으로 실행하고, Softmax, LayerNorm, Cross-Entropy처럼 많은 값을 합산하거나 지수·로그를 취하는 Reduction 연산은 FP32로 실행한다. 합산 항이 많을수록 반올림 오차가 누적되고, BF16의 상대 정밀도($2^{-8}$)에서는 합이 커질수록 작은 항이 사라지기 때문이다. 같은 이유로 N개 Rank의 Gradient를 합산하는 Reduction도 FP32로 하는 것이 안전하다. [@sec-dp-training-script] 코드의 `reduce_dtype=torch.float32`와 `logits.float()`가 이 두 경우에 해당한다.
 
-## 2. LoRA와 QLoRA {#sec-train-lora-qlora}
+### 1.4 Loss Function과 Cross-Entropy {#sec-train-loss-function}
 
-### 2.1 LoRA의 수학적 원리 {#sec-train-lora-math}
+Backward가 시작하는 곳은 Loss다. 어떤 Loss를 쓰느냐가 출력 Gradient $G_Y$의 모양을 정하고, 이후의 모든 Gradient는 이 값에서 Chain Rule로 계산된다.
+
+| 과제 | 대표 Loss | 출력 |
+| --- | --- | --- |
+| 다음 Token 예측 (Pretraining, SFT) | Cross-Entropy | Vocabulary 전체에 대한 확률 분포 |
+| 분류 | Cross-Entropy | Class별 확률 |
+| 회귀 | Mean Squared Error | 실수 값 |
+| 선호 학습 | 선호 쌍에 대한 Logistic Loss | 두 응답의 점수 차 ([@sec-train-sft-preference]) |
+
+LLM은 앞 Token들이 주어졌을 때 다음 Token의 확률 분포를 출력한다. 마지막 Layer가 Vocabulary 크기 $V$의 Logit $z\in\mathbb R^{V}$를 내고, Softmax로 확률 $p$를 구한다.
+
+$$ p_i=\frac{e^{z_i}}{\sum_{j=1}^{V}e^{z_j}} $$
+
+정답 Token이 $y$일 때 Token 하나의 Cross-Entropy는 정답 Token에 부여한 확률의 음의 로그다.
+
+$$ \ell=-\log p_y $$
+
+한 Sequence에서는 Loss를 계산하는 Token 위치 $N_{\text{tok}}$개의 평균을 쓴다.
+
+$$ \mathcal L=-\frac{1}{N_{\text{tok}}}\sum_{t}\log p_\theta\left(x_t\mid x_{<t}\right) $$
+
+Softmax와 Cross-Entropy를 합친 식은 Logit에 대한 Gradient가 매우 단순하다.
+
+$$ \frac{\partial\ell}{\partial z_i}=p_i-\mathbb 1[i=y] $$
+
+정답 Token의 Logit은 $p_y-1$만큼(음수이므로 커지는 방향으로), 나머지 Token의 Logit은 $p_i$만큼(작아지는 방향으로) 갱신된다. 이 값이 $G_Y$의 출발점이며, [@sec-train-loss-scaling-fp32]에서 Softmax와 Cross-Entropy를 FP32로 계산하는 이유도 이 합산과 로그가 반올림 오차에 민감하기 때문이다.
+
+#### Perplexity로 읽는 Loss
+
+Loss를 지수로 올린 값을 Perplexity라 한다.
+
+$$ \text{PPL}=e^{\mathcal L} $$
+
+모델이 매 위치에서 평균 몇 개의 Token 중 하나를 고르는 정도로 불확실한지를 뜻한다. 학습을 시작할 때 Logit이 거의 같다면 확률은 $1/V$에 가깝다. $V=128{,}256$이면 초기 Loss는 $\ln128{,}256\approx11.76$이고 Perplexity는 $V$ 자체인 128,256이다. 학습 후 Loss가 2.0으로 내려가면 Perplexity는 $e^{2.0}\approx7.4$이므로 매 위치에서 약 7개의 후보 중 하나를 고르는 수준이다. 처음 몇 Step 안에 Loss가 $\ln V$ 근처에서 시작하지 않으면 Label이나 Loss Mask, 데이터 처리에 오류가 있다는 신호다.
+
+Loss의 절대값은 Tokenizer와 평가 데이터가 다르면 비교할 수 없다. Vocabulary가 크면 Token 하나가 더 많은 글자를 담으므로 Token당 Loss가 커진다. 같은 Tokenizer와 같은 검증 데이터로 측정한 값끼리만 비교한다.
+
+#### Logit 메모리
+
+Loss 계산에서 가장 큰 Tensor는 Logit $[B,S,V]$다. $B=8$, $S=4096$, $V=128{,}256$이고 FP32로 저장하면 다음과 같다.
+
+$$ 8\times4096\times128{,}256\times4\ \text{Bytes}\approx16.8\ \text{GB} $$
+
+구현에 따라 Softmax 결과와 Gradient가 같은 크기로 더해지므로 Loss 계산 한 번에 이 값의 몇 배가 필요하다. Vocabulary가 큰 모델에서 Logit을 Chunk 단위로 나눠 Loss를 계산하는 이유다.
+
+#### Label 이동과 Loss Mask
+
+Next-token 학습에서 Logit의 위치 $t$는 Token $t+1$을 예측한다. 그래서 Logit은 마지막 위치를 빼고, Label은 첫 위치를 빼서 맞춘다. Loss를 계산하지 않을 위치에는 Label에 `-100`을 넣는다. PyTorch `F.cross_entropy`의 `ignore_index` 기본값이 `-100`이다.
+
+```python
+import torch.nn.functional as F
+
+
+def lm_loss(logits, input_ids, loss_mask):
+    shift_logits = logits[:, :-1].float()
+    labels = input_ids[:, 1:].masked_fill(loss_mask[:, 1:] == 0, -100)
+    return F.cross_entropy(
+        shift_logits.reshape(-1, shift_logits.size(-1)),
+        labels.reshape(-1),
+        ignore_index=-100,
+    )
+```
+
+`loss_mask`가 1인 위치의 평균이 Loss가 된다. Pretraining은 모든 위치가 1이고, SFT는 응답 위치만 1이다([@sec-train-sft-preference]).
+
+### 1.5 Learning Rate, Gradient Clipping, Gradient Accumulation {#sec-train-optimizer-practice}
+
+앞에서 본 Adam의 업데이트 식에서 Learning Rate $\eta$는 Step마다 바뀌는 값이다. LLM 학습은 보통 짧은 Warmup 뒤에 Decay를 적용한다.
+
+$$ \eta_t=\begin{cases}\eta_{\max}\dfrac{t}{t_{w}} & t<t_{w}\\[2mm]\eta_{\min}+\dfrac{1}{2}\left(\eta_{\max}-\eta_{\min}\right)\left(1+\cos\dfrac{\pi\,(t-t_{w})}{t_{\text{total}}-t_{w}}\right) & t\ge t_{w}\end{cases} $$
+
+$t_w$는 Warmup Step 수, $t_{\text{total}}$은 전체 Step 수, $\eta_{\max}$는 최대 Learning Rate, $\eta_{\min}$은 마지막 값이다. Warmup은 학습 초기에 Optimizer State가 충분히 쌓이기 전의 큰 갱신을 피하려고 작은 값에서 서서히 올리는 구간이다. Hugging Face TRL `SFTConfig`의 기본값은 `lr_scheduler_type="linear"`이고 Learning Rate 기본값은 SFT가 `2e-5`, DPO가 `1e-6`이다(TRL 문서, 2026년 12월 기준). 같은 Optimizer라도 Fine-tuning의 Learning Rate는 Pretraining보다 훨씬 작게 쓴다.
+
+#### Gradient Clipping
+
+Gradient가 한 번 폭주하면 Weight가 크게 망가진다. Gradient Clipping은 전체 Parameter의 Gradient를 하나의 벡터로 보고 L2 Norm이 기준 $c$를 넘으면 방향은 두고 크기만 줄인다.
+
+$$ g\leftarrow g\cdot\min\left(1,\frac{c}{\lVert g\rVert_2}\right) $$
+
+TRL과 Hugging Face `Trainer`의 `max_grad_norm` 기본값은 1.0이다(2026년 12월 기준). Clipping이 자주 발동하면 Learning Rate가 너무 크거나 데이터에 이상치가 있다는 뜻이므로, 로그에서 Clipping 전 Gradient Norm을 함께 본다.
+
+#### Gradient Accumulation
+
+GPU 메모리가 작아 원하는 Batch를 한 번에 올릴 수 없으면 Microbatch 여러 개의 Gradient를 더한 뒤 Optimizer Step을 한 번만 수행한다. Microbatch 크기 $B_\mu$, 누적 횟수 $K$, Sequence 길이 $S$일 때 한 Step이 보는 Token 수는 다음과 같다.
+
+$$ N_{\text{step}}=B_\mu\cdot K\cdot S $$
+
+$B_\mu=4$, $K=8$, $S=4096$(가정값)이면 $4\times8\times4096=131{,}072$ Token이다. Activation 메모리는 $B_\mu$에 비례하고 $K$와는 무관하므로, $K$를 늘리면 시간은 늘지만 메모리는 늘지 않는다.
+
+```python
+optimizer.zero_grad(set_to_none=True)
+for k, batch in enumerate(micro_batches):
+    loss = model(**batch).loss / accum_steps
+    loss.backward()
+    if (k + 1) % accum_steps == 0:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        optimizer.step()
+        scheduler.step()
+        optimizer.zero_grad(set_to_none=True)
+```
+
+Loss를 $K$로 나누는 것은 $K$개 Gradient의 평균을 만들기 위해서다. 다만 Microbatch마다 Loss를 계산하는 Token 수가 다르면(SFT에서 응답 길이가 제각각일 때) 이 방식은 Token이 아니라 Microbatch에 같은 가중치를 준다. 정확히 Token 평균을 내려면 Step 전체의 유효 Token 수로 나눈다.
+
+## 2. Pretraining과 Scaling Law {#sec-train-pretraining-scaling}
+
+Pretraining은 모델이 Token 사이의 통계와 세계에 대한 지식을 처음 얻는 단계이고, 이후의 SFT나 LoRA는 이 단계에서 얻은 능력을 꺼내거나 조정한다. 이 절은 Pretraining에 어떤 데이터를 얼마나 넣는지, 정해진 연산 예산에서 Parameter 수와 Token 수를 어떻게 나누는지를 계산한다.
+
+### 2.1 Pretraining의 목표와 데이터 구성
+
+Pretraining의 목표는 앞 절의 Next-token Cross-Entropy를 대량의 Text에서 최소화하는 것이다. 정답 Label이 따로 없고 Text 자체가 정답이라서 데이터를 사람이 일일이 달지 않아도 되며, 그만큼 데이터의 양과 품질이 능력을 좌우한다.
+
+원본 Text(웹 크롤링, 코드 저장소, 책, 논문 등)는 그대로 쓰지 않는다. 일반적으로 다음 단계를 거친다.
+
+1. 추출과 정제: HTML에서 본문을 뽑고 언어를 식별하며 깨진 Text를 거른다.
+2. 중복 제거: 같은 문서나 거의 같은 문서가 여러 번 학습에 들어가지 않게 한다.
+3. 품질 필터링: 규칙이나 분류 Model로 품질이 낮은 문서를 제외한다.
+4. 혼합 비율 결정: 도메인(일반 지식, 수학과 추론, 코드, 다국어)별로 Token 비율을 정한다.
+
+혼합 비율은 공개된 사례가 드물다. Llama 3 논문의 저자들은 약 15T Token의 Multilingual Corpus로 사전 학습했고, 최종 혼합 비율이 대략 일반 지식 50%, 수학과 추론 25%, 코드 17%, 다국어 8%라고 보고했다. 이 비율을 15T에 곱하면 도메인별 Token 수를 가늠할 수 있다(비율이 "대략"이므로 근사값이다).
+
+| 도메인 | 비율 | 15T 기준 Token 수 |
+| --- | --- | --- |
+| 일반 지식 | 약 50% | 약 7.5T |
+| 수학과 추론 | 약 25% | 약 3.75T |
+| 코드 | 약 17% | 약 2.6T |
+| 다국어 | 약 8% | 약 1.2T |
+
+Llama 3 논문 기준이며, 다른 모델의 혼합 비율은 다를 수 있다.
+
+고품질 Text의 총량은 유한하다. 같은 데이터를 여러 번 반복해서 학습하면 어떻게 되는지는 Muennighoff et al.(2023)이 연구했다. 저자들은 고정된 연산 예산에서 데이터를 최대 4 Epoch까지 반복해도 새 데이터를 쓸 때와 Loss 차이가 미미하다고 보고했다. 그 이상 반복하면 추가 연산의 이득이 점차 줄어 결국 0이 된다.
+
+### 2.2 Scaling Law
+
+Parameter 수 $P_m$, 학습 Token 수 $N_{\text{tok}}$, 학습 연산량 $C$를 키울 때 Loss가 어떻게 줄어드는지를 경험적으로 맞춘 식을 Scaling Law라고 한다. Kaplan et al.(2020)은 Cross-Entropy Loss가 모델 크기, 데이터 크기, 연산량에 대해 일곱 자릿수가 넘는 범위에서 Power Law를 따른다고 보고했다. 그러나 이 연구는 고정된 연산 예산에서 큰 모델을 적은 데이터로 학습하는 쪽이 효율적이라고 결론지었다.
+
+Hoffmann et al.(2022, Chinchilla)은 이 결론을 다시 검증했다. 저자들은 모델 크기와 학습 Token 수를 같은 비율로 키워야 한다고 보고했다. 모델 크기를 두 배로 키우면 학습 Token도 두 배로 늘려야 한다는 뜻이다. 이 논문의 Parametric Loss는 다음과 같다.
+
+$$ L(P_m,N_{\text{tok}})=E+\frac{A}{P_m^{\alpha}}+\frac{B}{N_{\text{tok}}^{\beta}} $$
+
+$E$는 데이터 자체의 불확실성에서 오는 줄일 수 없는 Loss이고, 두 번째 항은 모델이 작아서 생기는 Loss, 세 번째 항은 데이터가 적어서 생기는 Loss다. 저자들이 세 번째 방법(Approach 3)으로 맞춘 값은 $E=1.69$, $A=406.4$, $B=410.7$, $\alpha=0.34$, $\beta=0.28$이다. 이 값은 논문이 사용한 데이터와 Tokenizer에서 맞춘 것이므로, 다른 데이터로 학습하는 모델의 Loss를 이 식으로 예측하는 용도로 쓸 수 없다.
+
+식에 $P_m=7\times10^9$, $N_{\text{tok}}=1.4\times10^{11}$을 넣으면 다음과 같다.
+
+$$ L=1.69+\frac{406.4}{(7\times10^9)^{0.34}}+\frac{410.7}{(1.4\times10^{11})^{0.28}}\approx1.69+0.183+0.311=2.18 $$
+
+모델 항(0.183)보다 데이터 항(0.311)이 크다. 이 크기에서는 Token을 늘리는 쪽이 Loss를 더 줄인다.
+
+#### 연산 예산과 Compute-optimal 배분
+
+Dense Transformer의 학습 연산량은 [@sec-train-training-vs-inference-flops]의 근사식이다.
+
+$$ C\approx6P_mN_{\text{tok}} $$
+
+Chinchilla 논문도 학습 FLOPs를 이 근사로 쓴다. 이 제약 아래 위의 Loss를 최소로 만드는 $P_m$과 $N_{\text{tok}}$를 구하면 둘이 모두 $C$의 제곱근에 가깝게 늘어난다. 논문의 Chinchilla는 70B Parameter를 1.4T Token으로 학습했고(Gopher는 280B Parameter, 300B Token) 이 비율이 약 20 Token/Parameter다. 아래에서는 이 비율을 $N_{\text{tok}}\approx20P_m$의 경험칙으로 쓴다. 정확한 비율은 데이터와 맞춘 방법에 따라 달라지는 값이다.
+
+경험칙을 $C=6P_mN_{\text{tok}}$에 넣으면 다음을 얻는다.
+
+$$ C=6P_m\cdot20P_m=120P_m^2,\qquad P_m=\sqrt{\frac{C}{120}},\qquad N_{\text{tok}}=20P_m $$
+
+연산 예산 $C=10^{23}$ FLOPs(가정값)라면 $P_m=\sqrt{10^{23}/120}\approx2.9\times10^{10}$, 즉 약 29B Parameter이고 $N_{\text{tok}}\approx5.8\times10^{11}$, 즉 약 580B Token이다. 검산하면 $6\times2.89\times10^{10}\times5.78\times10^{11}\approx10^{23}$이다.
+
+이 식은 실제 모델에서도 크게 어긋나지 않는다. Llama 3 논문은 405B 모델을 15.6T Token으로 학습했고 연산량이 약 $3.8\times10^{25}$ FLOPs라고 보고했다. $6\times405\times10^9\times15.6\times10^{12}\approx3.79\times10^{25}$이므로 $6P_mN_{\text{tok}}$ 근사와 일치한다. 이 모델의 비율은 $15.6\times10^{12}/405\times10^9\approx38$ Token/Parameter로 20보다 크다. 저자들은 이 규모를 자신들의 예산에서 대략 Compute-optimal이라고 설명했다.
+
+### 2.3 학습 예산 계산
+
+연산량을 GPU 시간으로 바꾸려면 GPU의 실제 처리 속도가 필요하다. 이론 최고 FLOPS 가운데 실제로 학습에 쓰는 비율을 MFU(Model FLOPs Utilization)라고 한다.
+
+$$ \text{GPU-hours}=\frac{C}{\text{FLOPS}_{\text{peak}}\times\text{MFU}\times3600} $$
+
+7B 모델을 20 Token/Parameter(140B Token)로 학습하는 경우를 계산하자. H100 SXM의 BF16 Dense 이론 최고 성능을 989 TFLOPS, MFU를 40%(가정값)로 둔다.
+
+$$ C=6\times7\times10^9\times1.4\times10^{11}=5.88\times10^{21}\ \text{FLOPs} $$
+
+$$ \text{GPU-hours}=\frac{5.88\times10^{21}}{989\times10^{12}\times0.4\times3600}\approx4{,}130 $$
+
+GPU 1,024장으로 나누면 이상적으로 약 4시간이다. 같은 모델을 2T Token(가정값)으로 학습하면 $C=8.4\times10^{22}$이고 약 59,000 GPU-hours로 14배 이상 늘어난다.
+
+```{ojs}
+viewof pt_params = Inputs.range([1, 70], {value: 7, step: 1, label: "Parameter (B)"})
+viewof pt_tpp = Inputs.range([5, 300], {value: 20, step: 5, label: "Token / Parameter"})
+viewof pt_mfu = Inputs.range([0.1, 0.7], {value: 0.4, step: 0.05, label: "MFU"})
+```
+
+```{ojs}
+{
+  const p = pt_params * 1e9;
+  const d = pt_tpp * p;
+  const c = 6 * p * d;
+  const hours = c / (989e12 * pt_mfu * 3600);
+  const loss = 1.69 + 406.4 / Math.pow(p, 0.34) + 410.7 / Math.pow(d, 0.28);
+  return simCards([
+    ["학습 Token", `${(d / 1e9).toFixed(0)}B`],
+    ["학습 연산량", `${(c / 1e21).toFixed(2)}e21 FLOPs`],
+    ["H100 GPU-hours (BF16 Dense 989 TFLOPS)", `${hours.toFixed(0)}`],
+    ["Chinchilla 식의 Loss", loss.toFixed(2)]
+  ]);
+}
+```
+
+기본값(7B, 20 Token/Parameter, MFU 0.4)은 위 계산과 같다. Token/Parameter를 100으로 올리면 연산량이 5배가 되지만 Loss 식의 값은 2.18에서 약 2.07로 0.11 줄어드는 데 그친다. Token을 늘릴수록 같은 크기의 모델로 얻는 개선이 점점 작아진다.
+
+### 2.4 경험칙보다 오래 학습하는 이유
+
+Chinchilla 비율은 학습 비용만 최소로 만드는 배분이다. 모델을 배포하면 요청마다 추론 비용이 들고, 이 비용은 모델 크기에 비례한다. Sardana et al.(2024)은 Chinchilla Scaling Law에 추론 비용을 포함해 수정했고, 추론 요청이 약 10억 건처럼 많을 것으로 예상되면 Chinchilla-optimal보다 작은 모델을 더 오래 학습해야 한다고 보고했다. 이들은 Token/Parameter 비율이 10,000에 이르는 범위까지 모델 품질이 계속 개선됨을 보였다고 한다.
+
+그래서 서빙할 모델은 20 Token/Parameter보다 훨씬 오래 학습하는 경우가 많다. 7B 모델에 2T Token을 쓰면 약 286 Token/Parameter이고, 학습 비용은 늘지만 같은 품질을 더 작은 모델로 내므로 서빙 비용은 줄어든다. 학습 예산은 위의 식으로 계산하고, 얼마나 오래 학습할지는 예상 서빙 규모와 함께 정한다.
+
+## 3. SFT와 Preference Optimization {#sec-train-sft-preference}
+
+Pretraining을 마친 Base Model은 Text를 이어 쓰는 데 능숙하지만 질문에 답하거나 지시를 따르도록 학습되지 않았다. 이 능력은 후학습(Post-training)에서 만든다. Ouyang et al.(2022)의 InstructGPT는 사람이 쓴 시연 데이터로 지도 학습한 뒤, 사람이 매긴 응답 순위로 강화학습을 하는 두 단계를 썼다. 저자들은 사람의 평가에서 Parameter가 100배 적은 1.3B InstructGPT의 출력이 175B GPT-3의 출력보다 선호되었다고 보고했다. Llama 3 논문의 저자들은 후학습을 여러 Round 반복하며 Round마다 SFT를 하고 그 뒤에 DPO를 한다고 설명한다.
+
+```{mermaid}
+%%| fig-cap: "후학습의 일반적인 단계"
+flowchart LR
+  B["<b>Base Model</b><br/>Pretraining 결과"] --> S["<b>SFT</b><br/>지시와 응답 쌍"]
+  S --> P["<b>Preference Optimization</b><br/>좋은 응답과 나쁜 응답 쌍"]
+  P --> M["<b>Instruct Model</b>"]
+```
+
+### 3.1 SFT
+
+SFT(Supervised Fine-Tuning)는 (지시, 응답) 쌍으로 응답의 Negative Log-Likelihood를 줄이는 학습이다. Loss 식은 Pretraining과 같은 Token 단위 Cross-Entropy이고, 달라지는 것은 어느 Token에 Loss를 거는가다.
+
+$$ \mathcal L_{\text{SFT}}=-\sum_{t\in\text{response}}\log p_\theta\left(y_t\mid x,\,y_{<t}\right) $$
+
+지시 $x$는 조건으로만 쓰고 Loss에서 뺀다. 모델이 지시 Token을 생성할 일은 없으므로, 지시 Token의 Loss까지 줄이면 학습 신호 일부가 응답과 무관한 Token에 쓰이기 때문이다. 이 Loss Mask 방식은 Hugging Face TRL의 `SFTTrainer`도 제공한다. Prompt-completion 형식의 데이터셋에서는 기본으로 Completion Token에만 Loss를 계산하고(`completion_only_loss`), Conversational 데이터에서는 `assistant_only_loss=True`로 Assistant 응답에만 Loss를 건다(TRL 문서, 2026년 12월 기준).
+
+Loss를 거는 범위에 따라 학습 신호의 평균이 달라진다. 지시 200 Token과 응답 300 Token으로 이루어진 예시에서 지시 Token의 평균 Loss가 3.0, 응답 Token의 평균 Loss가 1.0(가정값)이라면 다음과 같다.
+
+| 평균 범위 | 계산 | Loss |
+| --- | --- | --- |
+| 전체 500 Token | $(200\times3.0+300\times1.0)/500$ | 1.8 |
+| 응답 300 Token만 | $300\times1.0/300$ | 1.0 |
+
+전체 평균에는 학습 대상이 아닌 지시 Token의 값이 섞여 Loss가 1.8로 보인다. 같은 데이터로 두 설정을 비교하려면 어느 Token의 평균인지 먼저 맞춰야 한다.
+
+직접 만들 때는 앞 절의 Label 규칙을 그대로 쓴다. 지시 위치의 Label을 `-100`으로 두면 `F.cross_entropy`가 그 위치를 건너뛴다.
+
+```python
+def build_example(tokenizer, prompt, response):
+    prompt_ids = tokenizer(prompt, add_special_tokens=False).input_ids
+    response_ids = tokenizer(response, add_special_tokens=False).input_ids
+    response_ids = response_ids + [tokenizer.eos_token_id]
+    return {
+        "input_ids": prompt_ids + response_ids,
+        "labels": [-100] * len(prompt_ids) + response_ids,
+    }
+```
+
+응답 끝에 `eos_token_id`를 붙여야 모델이 답을 언제 끝내는지 배운다. 대화 형식의 데이터는 모델마다 정해진 Chat Template으로 역할 표시와 Special Token을 붙이며, 학습 때 쓴 Template을 추론 때도 똑같이 써야 한다.
+
+짧은 Sequence가 많으면 Batch 안의 Padding 낭비가 커진다. 여러 예시를 하나의 Sequence로 이어 붙이는 Packing으로 이 낭비를 줄일 수 있고, TRL에서는 `packing=True`로 켠다. Learning Rate는 Pretraining보다 작게 쓴다. Llama 3 논문의 저자들은 가장 큰 모델의 SFT에 $10^{-5}$ Learning Rate로 약 8,500~9,000 Step을 썼다고 보고했다. 데이터 양과 품질의 관계는 [@sec-train-finetune-data]에서 다룬다.
+
+### 3.2 RLHF에서 DPO까지
+
+SFT는 정답 응답 하나를 모방할 뿐, "A 응답이 B 응답보다 낫다"는 비교 정보를 쓰지 못한다. 사람에게 응답 두 개를 보여 주고 더 나은 쪽을 고르게 하는 것이 응답을 새로 쓰는 것보다 쉬운 경우가 많고, 이 비교 데이터가 선호 데이터(Preference Data)다. 한 예시는 지시 $x$, 선호된 응답 $y^+$, 선호되지 않은 응답 $y^-$로 이루어진다.
+
+전통적인 RLHF는 두 단계다. 먼저 선호 데이터로 Reward Model $r(x,y)$를 학습한다. Bradley-Terry 모델은 $y^+$가 $y^-$보다 선호될 확률을 Reward의 차이로 둔다.
+
+$$ P(y^+\succ y^-\mid x)=\sigma\left(r(x,y^+)-r(x,y^-)\right) $$
+
+그다음 이 Reward를 높이면서 SFT 모델(Reference Model $\pi_{\text{ref}}$)에서 너무 멀어지지 않도록 KL 항으로 제한하며 강화학습으로 Policy $\pi_\theta$를 학습한다. 이 과정은 Reward Model, Policy, Reference Model을 동시에 다루고 Policy에서 응답을 계속 샘플링해야 해서 복잡하고 불안정하다.
+
+Rafailov et al.(2023)의 DPO(Direct Preference Optimization)는 이 KL 제약 문제의 최적 Policy가 Reward와 닫힌 형태로 연결되는 것을 이용한다. Reward를 Policy의 로그 확률 비로 바꿔 쓸 수 있으므로 별도의 Reward Model과 강화학습 없이 간단한 분류 Loss 하나로 같은 문제를 푼다. 저자들은 감정 조절 실험에서 DPO가 PPO 기반 RLHF보다 낫고, 요약과 단일 턴 대화에서는 비슷하거나 더 좋은 응답 품질을 보였다고 보고했다. DPO의 Loss는 다음과 같다.
+
+$$ \mathcal L_{\text{DPO}}=-\log\sigma\left(\beta\left[\log\frac{\pi_\theta(y^+\mid x)}{\pi_{\text{ref}}(y^+\mid x)}-\log\frac{\pi_\theta(y^-\mid x)}{\pi_{\text{ref}}(y^-\mid x)}\right]\right) $$
+
+$\sigma$는 Sigmoid이고 $\beta>0$은 Reference Model에서 벗어나는 정도를 조절하는 값이다. 대괄호 안은 선호된 응답의 확률이 Reference 대비 얼마나 올랐는지에서 선호되지 않은 응답의 확률이 얼마나 올랐는지를 뺀 값이며, DPO는 이 차이를 키운다. 확률이 아니라 확률의 비를 쓰기 때문에 Reference Model에서 많이 벗어나지 않는 방향으로 학습이 묶인다.
+
+수치 하나로 확인하자. Sequence 로그 확률의 Reference 대비 증가량이 선호된 응답에서 $+2.0$, 선호되지 않은 응답에서 $-1.0$(가정값)이고 $\beta=0.1$이면 다음과 같다.
+
+$$ \beta\times(2.0-(-1.0))=0.3,\qquad \mathcal L=-\log\sigma(0.3)=-\log0.574\approx0.554 $$
+
+학습이 진행되어 증가량이 선호된 응답에서 $+3.0$, 선호되지 않은 응답에서 $-3.0$이 되면 $\beta\times6.0=0.6$이고 Loss는 $-\log\sigma(0.6)\approx0.437$로 줄어든다. 차이가 0이면 Loss는 $-\log\sigma(0)=\log2\approx0.693$이다.
+
+로그 확률 합이 준비되면 Loss는 한 줄이다. 입력은 모두 응답 Token의 로그 확률을 합한 Sequence 단위 값이다.
+
+```python
+import torch.nn.functional as F
+
+
+def dpo_loss(policy_chosen, policy_rejected, ref_chosen, ref_rejected, beta=0.1):
+    margin = beta * ((policy_chosen - ref_chosen) - (policy_rejected - ref_rejected))
+    return -F.logsigmoid(margin).mean()
+```
+
+#### 메모리와 실제 구성
+
+DPO는 학습 중인 Policy 외에 Reference Model의 로그 확률이 필요하다. Reference Model을 BF16으로 따로 올리면 전체 Fine-tuning에서 Policy가 $16P_m$ Bytes([@sec-train-parameter])이고 Reference가 $2P_m$이므로 합이 $18P_m$이다. 7B 모델이면 $18\times7\times10^9=126$ GB다. Reference 로그 확률은 Policy가 갱신되기 전의 값이라 학습 전에 한 번 계산해 저장해 둘 수 있으며, TRL은 `precompute_ref_log_probs=True`로 이를 지원해 학습 중에는 Reference Model을 메모리에 두지 않아도 된다(TRL 문서, 2026년 12월 기준).
+
+TRL `DPOTrainer`가 받는 데이터는 `prompt`, `chosen`, `rejected` 세 필드를 가진 선호 데이터셋이다. `beta`의 기본값은 0.1이고 Learning Rate 기본값은 `1e-6`이다. Llama 3 논문의 저자들은 DPO에서 Learning Rate $10^{-5}$와 $\beta=0.1$을 쓰고, 선호된 응답에 대한 Negative Log-Likelihood 항을 가중치 0.2로 더해 학습을 안정시켰다고 보고했다.
+
+SFT와 DPO는 같은 선호 데이터를 쓰는 경우에도 역할이 다르다. SFT가 응답의 형식과 기본 능력을 만들고, DPO는 이미 가능한 응답들 사이에서 어느 쪽을 더 내도록 할지를 조정한다. Llama 3의 후학습도 Round마다 SFT 뒤에 DPO를 붙이는 순서를 따른다. Reward Model을 쓰는 RLHF와 검증 가능한 보상을 쓰는 강화학습은 이 책의 심화편에서 다룬다.
+
+### 3.3 DPO 계열 방법
+
+DPO의 Loss를 바꿔 데이터 요건이나 메모리 부담을 줄인 방법이 여럿 제안되었다. 아래는 각 논문 저자들이 밝힌 특징이다.
+
+| 방법 | 논문 | 특징 (저자들의 설명) |
+| --- | --- | --- |
+| IPO | Azar et al. (2023) | 일반화한 선호 학습 목적(ΨPO)에서 Logit 변환을 Identity로 둔 특수한 경우다. TRL은 `loss_type="ipo"`로 제공한다 |
+| KTO | Ethayarajh et al. (2024) | 선호 쌍이 아니라 응답 하나가 좋은지 나쁜지 표시한 이진 신호만으로 학습한다 |
+| ORPO | Hong et al. (2024) | 선호되지 않은 응답에 대한 Odds Ratio 기반 벌점을 SFT 과정에 더해 별도의 정렬 단계와 Reference Model을 없앤다 |
+| SimPO | Meng et al. (2024) | Sequence의 평균 로그 확률을 Reward로 써서 Reference Model을 없앤다 |
+
+방법을 고르는 기준은 다음 세 가지다.
+
+- 데이터가 선호 쌍인가, 좋음과 나쁨 표시뿐인가. 선호 쌍은 DPO 계열이고, 표시뿐이면 KTO처럼 쌍이 필요 없는 방법을 검토한다.
+- Reference Model을 메모리에 둘 수 있는가. 부담이 크면 ORPO나 SimPO처럼 Reference가 없는 방법이나 Reference 로그 확률의 사전 계산을 검토한다.
+- 평가를 어떤 지표로 하는가. 각 논문의 성능 수치는 저자들이 고른 모델과 데이터에서 얻은 것이라, 같은 순위가 내 데이터에서도 유지되는지는 직접 측정해 확인한다.
+
+## 4. LoRA와 QLoRA {#sec-train-lora-qlora}
+
+### 4.1 LoRA의 수학적 원리 {#sec-train-lora-math}
 
 Full Fine-tuning에서는 기존 Weight 전체를 변경한다.
 
@@ -352,7 +684,7 @@ $$ Y=XW_0^\top+ \frac{\alpha}{r}XA^\top B^\top $$
 
 $\frac{\alpha}{r}$로 나누는 것은 Rank $r$을 바꿀 때 Adapter 출력 크기가 함께 변하지 않게 하려는 장치다. $\alpha$를 고정하면 Rank를 키워도 $\frac{\alpha}{r}BA$의 크기가 비슷한 규모로 유지되어, Rank마다 Learning Rate를 처음부터 다시 찾지 않아도 된다. 다만 이 스케일이 Rank가 클 때 학습을 둔하게 만든다는 지적도 있다. Kalajdzievski(2023, rsLoRA)는 $\frac{\alpha}{\sqrt r}$ 스케일을 쓰면 큰 Rank에서 학습이 안정적으로 개선된다고 보였다. Biderman et al.(2024)도 Rank 256 같은 큰 Rank에서는 $\alpha=2r$ 설정이 중요했다고 보고했으므로, [@sec-spec-hyperparameter]에서 Rank를 바꾸는 실험을 할 때는 $\alpha$를 함께 정해야 한다.
 
-### 2.2 Gradient 유도
+### 4.2 Gradient 유도
 
 입력과 출력 Gradient를 다음과 같이 정의하자.
 
@@ -380,7 +712,7 @@ Base Weight가 Frozen이라고 해서 해당 Layer의 Backward 연산 전체가 
 
 일반적인 Linear Layer에서 Full Fine-tuning은 Forward, Input Gradient, Weight Gradient에 각각 GEMM을 사용한다. LoRA는 Base Weight Gradient 계산을 생략하지만 나머지 연산과 Adapter 연산은 필요하다.
 
-### 2.3 LoRA 파라미터 계산기 {#sec-train-lora-calculator}
+### 4.3 LoRA 파라미터 계산기 {#sec-train-lora-calculator}
 
 ```{ojs}
 viewof lora_d = Inputs.select([1024, 2048, 4096, 5120, 8192], {value: 4096, label: "Linear Layer Hidden Dimension"})
@@ -410,7 +742,7 @@ $$ r\,(d_{\text{in}}+d_{\text{out}}) $$
 
 GQA의 K·V Projection이나 MLP의 Projection처럼 직사각 행렬에서는 이 식을 써야 한다.
 
-### 2.4 LoRA는 Catastrophic Forgetting을 해결하는가? {#sec-train-lora-catastrophic-forgetting}
+### 4.4 LoRA는 Catastrophic Forgetting을 해결하는가? {#sec-train-lora-catastrophic-forgetting}
 
 정확히 말하면 **LoRA 자체는 망각을 방지한다고 보장하지 않는다.**
 
@@ -443,7 +775,7 @@ Adapter를 끄면 원래 모델을 사용할 수 있다는 것과, Adapter를 �
 
 지속학습에서는 Adapter 사이의 간섭을 직접 막으려는 O-LoRA(Wang et al., 2023, [@sec-spec-references])도 있다. 새 작업의 LoRA 업데이트 방향을 이전 작업 Adapter가 차지한 Subspace와 직교하도록 Loss로 제약한다. [@sec-spec-gradient-surgery]의 Gradient Projection이 Gradient를 이전 작업의 방향에 대해 투영하는 것과 같은 목적을 Adapter의 Subspace에서 달성하는 방법이다.
 
-### 2.5 LoRA 직접 구현
+### 4.5 LoRA 직접 구현
 
 ```python
 import math
@@ -489,7 +821,7 @@ class LoRALinear(nn.Module):
 
 두 Matrix를 모두 0으로 초기화하면 양쪽 Gradient도 0이 되어 학습이 시작되지 않는다.
 
-### 2.6 QLoRA {#sec-train-qlora}
+### 4.6 QLoRA {#sec-train-qlora}
 
 QLoRA는 Base Model을 저정밀도로 저장하면서 LoRA Adapter를 학습하는 방식이다.
 
@@ -507,7 +839,7 @@ QLoRA의 주요 구성 요소는 다음과 같다.
 
 [@sec-gpu-roofline]에서 공부했던 것처럼 메모리 사용량 감소가 반드시 학습 속도 향상을 의미하지는 않는다. Dequantization과 Kernel 효율에 따라 QLoRA가 BF16 LoRA보다 느릴 수도 있다.
 
-### 2.7 Full Fine-tuning vs LoRA vs QLoRA
+### 4.7 Full Fine-tuning vs LoRA vs QLoRA
 
 7B 모델, LoRA 학습 파라미터 약 40M([@sec-train-hugging-face-peft] 설정, 계산은 그 절 끝에 있다), BF16 Weight와 Gradient, FP32 Master Weight 및 Adam State를 가정하자.
 
@@ -546,7 +878,7 @@ QLoRA는 이상적인 4-bit Weight 크기 기준이다. Quantization Metadata, �
 
 Full Fine-tuning의 메모리 계산은 [@sec-train-mixed-precision-training]에서 배웠던 Mixed Precision Adam의 파라미터당 16 bytes 모델을 사용했다. 실제 Optimizer 구현에 따라 Master Weight가 별도로 존재하지 않을 수도 있다.
 
-### 2.8 Hugging Face PEFT 구현 {#sec-train-hugging-face-peft}
+### 4.8 Hugging Face PEFT 구현 {#sec-train-hugging-face-peft}
 
 ```python
 import torch
@@ -611,13 +943,13 @@ model.print_trainable_parameters()
 
 이 방식은 단일 GPU 학습을 가정한다. FSDP나 ZeRO를 함께 사용하려면 Quantized Weight의 Storage Dtype과 Sharding 호환성을 별도로 고려해야 한다.
 
-## 3. Adapter Routing
+## 5. Adapter Routing
 
 지금까지의 방법들은 하나의 파라미터 집합에 여러 능력을 보존하려고 했다.
 
 그렇다면 아예 작업별 파라미터를 분리하면 어떨까?
 
-### 3.1 Multi-Adapter Architecture
+### 5.1 Multi-Adapter Architecture
 
 ```{mermaid}
 flowchart LR
@@ -632,7 +964,7 @@ flowchart LR
 
 이렇게 하면 일반 능력을 보존하기 위해 모든 전문 Adapter를 동일한 파라미터에 통합할 필요가 없다.
 
-### 3.2 Hard Routing과 Soft Routing
+### 5.2 Hard Routing과 Soft Routing
 
 Hard Routing은 하나의 Adapter를 선택한다.
 
@@ -656,7 +988,7 @@ $$ \boxed{ y=W_0x+ \sum_i\pi_i(x)B_iA_ix } $$
 | 학습 방식         | Joint Expert Training | 독립 Fine-tuning도 가능       |
 | 추가 파라미터       | 상대적으로 큼               | 상대적으로 작음                 |
 
-### 3.3 Router Gradient
+### 5.3 Router Gradient
 
 Adapter 출력을 $a_i$, Router Logit을 $r_i$라고 하자.
 
@@ -674,7 +1006,7 @@ $$ \frac{\partial\mathcal L}{\partial r_j} = \pi_j \left\langle \nabla_y\mathcal
 
 Router는 현재 Adapter 조합보다 특정 Adapter가 Loss를 더 감소시키는 방향으로 학습된다.
 
-### 3.4 Soft Adapter Routing 구현
+### 5.4 Soft Adapter Routing 구현
 
 ```python
 import torch
@@ -726,7 +1058,7 @@ class RoutedLoRALinear(nn.Module):
 
 이 구현은 모든 Adapter를 계산하는 Dense Soft Routing이다. 실제 Serving에서는 Top-k Routing, Grouped GEMM, Request 단위 Adapter 선택 등이 더 효율적일 수 있다.
 
-### 3.5 Serving 관점에서의 Multi-LoRA {#sec-train-serving-multi-lora}
+### 5.5 Serving 관점에서의 Multi-LoRA {#sec-train-serving-multi-lora}
 
 [@sec-serving-engine]의 Model Serving Engine과 연결해 보자.
 
@@ -754,7 +1086,93 @@ flowchart TB
 
 또한 Adapter가 다르면 같은 입력 Token이라도 내부 Hidden State와 KV Cache가 달라질 수 있다. Prefix Cache를 재사용할 때 Adapter ID와 Version을 Cache Key에 포함해야 하는 이유다.
 
-## 4. Distillation과 다른 모델 최적화 기법 비교 {#sec-train-distillation}
+## 6. Fine-tuning 데이터 구축 {#sec-train-finetune-data}
+
+LoRA 같은 방법은 학습 비용을 줄여 주지만 무엇을 학습시킬지는 정해 주지 않는다. Fine-tuning 결과를 가장 크게 좌우하는 것은 대체로 데이터다. 이 절은 데이터를 어떻게 거르고 합성하는지를 다룬다.
+
+### 6.1 적은 데이터로도 되는 이유와 한계
+
+Zhou et al.(2023)의 LIMA는 65B LLaMA 모델을 사람이 골라 정리한 1,000개의 (지시, 응답) 쌍으로만 SFT했고 강화학습은 쓰지 않았다. 저자들은 사람 평가에서 이 모델의 응답이 GPT-4의 응답과 같거나 더 낫다고 평가된 비율이 43%였다고 보고했다. 저자들은 이 결과로 모델이 가진 지식의 거의 전부가 Pretraining에서 학습되며, 후학습은 어떤 형식과 스타일로 답할지를 가르치는 데 충분하다고 주장한다.
+
+이 주장에서 이끌어 낼 수 있는 실무 원칙은 데이터의 양보다 품질과 다양성이 먼저라는 것이다. 다만 두 가지 한계가 있다. 첫째, LIMA의 결과는 응답 형식과 스타일을 배우는 경우의 것이다. Pretraining에 없던 새 지식을 넣는 데는 해당하지 않으며, 그런 정보는 [@sec-train-choosing-method]의 표처럼 RAG가 적절한 경우가 많다. 둘째, 1,000개라는 수는 해당 논문의 설정에서 나온 값이지 일반 기준이 아니다. 과제마다 충분한 양을 정하려면 데이터 양을 늘려 가며 검증 성능을 직접 측정해야 한다.
+
+Fine-tuning 데이터는 학습 방법에 따라 형식이 다르다.
+
+| 학습 방법 | 한 예시의 구성 |
+| --- | --- |
+| SFT | 지시와 응답 ([@sec-train-sft-preference]) |
+| 선호 학습(DPO 계열) | 지시, 선호된 응답, 선호되지 않은 응답 |
+| 도메인 적응(Continued Pre-training) | 도메인 Text |
+
+### 6.2 Data Curation {#sec-train-data-curation}
+
+수집한 원본 데이터를 학습 데이터로 바꾸는 과정을 Data Curation이라고 한다. 아래 순서로 처리하며, 단계마다 남은 예시 수를 기록해야 어디서 얼마나 잃었는지 알 수 있다.
+
+1. 형식 검증: 필수 필드가 있고 응답이 비어 있지 않은지 확인한다.
+2. 중복 제거: 같은 지시나 같은 응답이 반복되면 그 예시의 비중이 커져 모델이 외운다.
+3. 품질 필터: 길이, 언어, 규칙, 별도 모델이나 사람의 점수로 낮은 품질을 제외한다.
+4. 평가 데이터 오염 제거: 학습 데이터가 평가 데이터와 겹치지 않는지 확인한다.
+5. 분할: 학습, 검증, 시험 세트로 나눈다.
+
+가장 단순한 중복 제거는 공백과 대소문자를 정규화한 지시의 해시를 비교하는 것이다. 정확히 같은 문장만 찾으므로, 표현만 조금 다른 중복은 남는다.
+
+```python
+import hashlib
+
+
+def normalize(text):
+    return " ".join(text.lower().split())
+
+
+def dedup(examples):
+    seen, kept = set(), []
+    for ex in examples:
+        key = hashlib.sha256(normalize(ex["prompt"]).encode()).hexdigest()
+        if key not in seen:
+            seen.add(key)
+            kept.append(ex)
+    return kept
+```
+
+표현이 비슷한 중복까지 찾으려면 Embedding 유사도나 MinHash 같은 근사 방법이 필요하다. 어느 쪽이든 단계 뒤에 남은 개수를 확인한다. 원본 100,000개(가정값)가 중복 제거 뒤 82,000개, 형식과 길이 필터 뒤 70,000개, 품질 점수 필터 뒤 20,000개가 되었다면 최종 사용 비율은 20%다. 어느 단계에서 가장 많이 잃는지 알아야 수집 과정의 문제인지 필터 기준의 문제인지 구분할 수 있다.
+
+평가 데이터 오염 제거는 학습 데이터에서 평가 세트의 문항과 겹치는 예시를 지우는 일이다. 겹침이 남아 있으면 평가 점수가 실제 일반화 능력보다 높게 나온다. 분할은 행 단위가 아니라 같은 지시나 같은 문서에서 나온 예시를 함께 묶어서 해야 한다. 같은 원문에서 만든 예시가 학습과 시험에 나뉘어 들어가면 같은 효과가 생긴다.
+
+### 6.3 Synthetic Data
+
+사람이 응답을 쓰는 비용이 크기 때문에 모델이 생성한 데이터를 쓰는 방법이 널리 쓰인다. Wang et al.(2022)의 Self-Instruct는 모델이 스스로 지시와 응답을 생성하게 한 뒤 걸러서 같은 모델을 다시 Fine-tuning한다. 저자들은 원래 GPT-3 대비 Super-NaturalInstructions에서 33%의 절대 개선을 보고했고, 사람 평가에서 InstructGPT-001과 5%의 절대 격차까지 따라갔다고 보고했다. Llama 3 논문의 저자들도 후학습 Round마다 사람이 주석한 데이터나 합성 데이터를 함께 썼다고 설명한다.
+
+합성 데이터를 만드는 일반적인 방법은 세 가지다.
+
+- 더 강한 Teacher 모델이 응답을 생성한다. 이는 [@sec-train-distillation]에서 본 Sequence-level Distillation과 같은 방식이다.
+- 지시도 모델이 생성한다. Self-Instruct처럼 소수의 예시 지시를 보여 주고 비슷한 새 지시를 만들게 한다.
+- 같은 지시에 여러 응답을 생성하고 검증기로 거른다. 정답을 자동으로 확인할 수 있는 과제(수학, 코드, 형식 검사)에 쓴다.
+
+세 번째 방법은 Rejection Sampling이다. 지시마다 $n$개의 응답을 만들어 검증을 통과한 것만 남긴다.
+
+```python
+def build_sft_set(prompts, generate, verify, n=4):
+    kept = []
+    for prompt in prompts:
+        candidates = [generate(prompt) for _ in range(n)]
+        passed = [c for c in candidates if verify(prompt, c)]
+        if passed:
+            kept.append({"prompt": prompt, "response": passed[0]})
+    return kept
+```
+
+모델이 한 번에 통과할 확률이 $p$이면 $n$번 시도해 하나라도 통과할 확률은 $1-(1-p)^n$이다. $p=0.3$, $n=4$(가정값)이면 $1-0.7^4=1-0.2401\approx0.76$이므로 지시의 약 76%에서 학습 가능한 응답을 얻는다. 시도 횟수를 8로 늘리면 $1-0.7^8\approx0.94$다. 통과한 응답과 통과하지 못한 응답을 한 쌍으로 묶으면 같은 과정이 선호 데이터도 만든다.
+
+합성 데이터에서 조심할 점은 다음과 같다.
+
+| 위험 | 내용 | 대응 |
+| --- | --- | --- |
+| Teacher의 오류 전파 | 틀린 응답도 그럴듯하게 생성되어 학습에 들어간다 | 검증기를 쓰고, 일부를 사람이 샘플링해 검사한다 |
+| 다양성 부족 | 같은 모델이 만든 지시는 주제와 표현이 쏠린다 | 지시의 주제 분포를 세고 부족한 곳을 따로 생성한다 |
+| 평가 오염 | 생성 모델이 평가 문항을 이미 본 경우 응답에 반영될 수 있다 | 앞 절의 오염 제거를 합성 데이터에도 적용한다 |
+| 사용 조건 | Teacher 모델 제공자가 생성물의 사용 범위를 제한할 수 있다 | Teacher 모델의 이용 약관과 라이선스를 확인한다 |
+
+## 7. Distillation과 다른 모델 최적화 기법 비교 {#sec-train-distillation}
 
 지금까지 배운 내용을 정리하면 모델 최적화에는 서로 다른 축이 존재한다.
 
@@ -768,7 +1186,7 @@ flowchart TB
 | Speculative Decoding   | Target 동일      | 독립적              | Target 호출 감소 가능  | 선택적 |
 | Kernel Fusion          | 동일             | 동일               | Kernel launch 감소 | 불필요 |
 
-### 4.1 모델 추론 비용을 줄이는 서로 다른 축
+### 7.1 모델 추론 비용을 줄이는 서로 다른 축
 
 ```{ojs}
 {
@@ -813,9 +1231,9 @@ Serving optimization
 
 다만 각 단계에서 발생하는 품질 저하와 성능 개선이 독립적이지는 않다.
 
-## 5. 실무 Distillation 전략 선택
+## 8. 실무 Distillation 전략 선택
 
-### 5.1 어떤 Distillation을 사용해야 하는가?
+### 8.1 어떤 Distillation을 사용해야 하는가?
 
 #### Distillation Strategy Planner
 
@@ -863,7 +1281,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 }
 ```
 
-### 5.2 Hyperparameter 선택
+### 8.2 Hyperparameter 선택
 
 처음부터 복잡한 방법을 사용하기보다는 다음과 같은 실험 공간을 설정하는 것이 좋다.
 
@@ -882,7 +1300,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 특히 Teacher의 Temperature와 Student의 초기 성능, Dataset 품질, 모델 크기 차이에 따라 최적 설정이 달라진다.
 
-### 5.3 실패 사례와 해결 방향
+### 8.3 실패 사례와 해결 방향
 
 | 관측된 문제                 | 가능한 원인                         | 해결 방향                               |
 | ---------------------- | ------------------------------ | ----------------------------------- |
@@ -897,7 +1315,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 | Diffusion 품질 저하        | 큰 Step의 근사 오류                  | Progressive schedule, 추가 Loss       |
 | 모델 크기 감소에도 속도 정체       | Kernel/shape 비효율               | Roofline 및 GPU profiling            |
 
-### 5.4 전문화의 목적부터 구분해야 한다
+### 8.4 전문화의 목적부터 구분해야 한다
 
 모델을 특정 분야에 특화한다는 표현에는 여러 가지 다른 목적이 포함된다.
 
@@ -914,7 +1332,7 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 사내 문서가 매일 변경된다면 Fine-tuning으로 모든 정보를 기억시키는 것보다 RAG가 적절할 수 있다. 반대로 특정 분야의 문제 해결 방식이나 추론 패턴을 학습시키려면 Fine-tuning이 필요할 수 있다.
 
-## 6. 실무에서 어떤 방법을 선택해야 하는가? {#sec-train-choosing-method}
+## 9. 실무에서 어떤 방법을 선택해야 하는가? {#sec-train-choosing-method}
 
 | 상황                         | 우선 고려할 방법                                 |
 | -------------------------- | ----------------------------------------- |
@@ -949,16 +1367,189 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 이렇게 해야 어떤 기술이 실제로 성능 향상에 기여했는지 Ablation Study를 통해 구분할 수 있다.
 
+## 10. 실험 관리와 Reproducibility {#sec-train-experiment-tracking}
+
+학습 실험은 한 번으로 끝나지 않는다. Learning Rate, 데이터, LoRA Rank를 바꿔 가며 수십 번 돌리고 결과를 비교한다. 이때 어떤 설정이 어떤 결과를 냈는지 기록하지 않으면 좋은 결과가 나와도 다시 만들 수 없고, 나쁜 결과의 원인도 찾을 수 없다. 이 절은 무엇을 기록하고, 어떻게 재현 가능하게 만들고, 결과의 차이를 어떻게 읽는지를 다룬다.
+
+### 10.1 무엇을 기록하는가
+
+실행 한 번(Run)을 다시 만들려면 결과에 영향을 준 입력을 모두 남겨야 한다.
+
+| 항목 | 기록할 내용 | 빠지면 생기는 문제 |
+| --- | --- | --- |
+| Config | Learning Rate, Batch 크기, Step 수, LoRA Rank 등 모든 Hyperparameter | 어떤 설정의 결과인지 알 수 없다 |
+| 코드 | Git Commit 해시와 변경 여부 | 코드가 바뀌어 같은 Config가 다른 결과를 낸다 |
+| 데이터 | 데이터 Version이나 파일 해시, 분할 방법 | 데이터가 갱신되어도 눈치채지 못한다 |
+| Seed | 초기화, 데이터 순서, Dropout에 쓰는 난수 Seed | 같은 설정에서 결과가 달라지는 원인을 구분할 수 없다 |
+| 환경 | Python, PyTorch, CUDA, 주요 Library 버전, GPU 종류와 개수 | 환경이 달라 결과가 달라진다 |
+| 지표 | Step별 Loss, 검증 지표, Gradient Norm, Learning Rate | 학습 곡선을 비교할 수 없다 |
+| 산출물 | Checkpoint 경로, 평가 결과 파일 | 어느 Checkpoint가 어느 Run의 것인지 알 수 없다 |
+
+### 10.2 Config 관리 {#sec-train-config-manifest}
+
+Config는 코드 안에 흩어 두지 않고 하나의 객체로 모아 실행 시작 때 파일로 저장한다. 명령행 인자나 YAML에서 읽은 값을 하나의 `dataclass`에 넣고, 같은 객체를 로그 도구와 Checkpoint 옆에 저장하면 어느 값이 실제로 쓰였는지 한곳에서 확인된다.
+
+```python
+import json
+import platform
+import subprocess
+from dataclasses import asdict, dataclass
+
+import torch
+
+
+@dataclass
+class TrainConfig:
+    lr: float = 2e-5
+    batch_size: int = 8
+    max_steps: int = 1000
+    lora_rank: int = 16
+    seed: int = 42
+    data_path: str = "data/train.jsonl"
+
+
+def run_manifest(cfg):
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    return {
+        "config": asdict(cfg),
+        "git_commit": commit,
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+    }
+
+
+cfg = TrainConfig()
+with open("run_manifest.json", "w") as f:
+    json.dump(run_manifest(cfg), f, indent=2)
+```
+
+이 파일 하나만 있으면 Run을 같은 Commit, 같은 설정, 같은 환경에서 다시 시작할 수 있다. 작업 트리에 커밋하지 않은 변경이 있으면 Commit 해시만으로는 코드를 복원할 수 없으므로 변경 여부(`git status --porcelain`의 결과)도 함께 남긴다.
+
+### 10.3 Experiment Tracking 도구
+
+Step별 지표를 저장하고 Run끼리 비교하는 화면을 제공하는 도구가 Experiment Tracking 도구다. 대표적으로 Weights & Biases와 MLflow가 있고, 둘 다 몇 줄로 쓸 수 있다.
+
+```python
+import wandb
+
+with wandb.init(project="finetune-demo", config=asdict(cfg)) as run:
+    run.log({"train/loss": 1.83, "train/lr": 2e-5})
+```
+
+```python
+import mlflow
+
+mlflow.set_experiment("finetune-demo")
+with mlflow.start_run():
+    mlflow.log_params(asdict(cfg))
+    mlflow.log_metric("train_loss", 1.83)
+```
+
+Weights & Biases는 `wandb.init`의 `project`와 `config`로 Run을 만들고 `run.log`로 지표를 기록한다. MLflow는 `set_experiment`로 묶음을 정하고 `start_run` 안에서 `log_params`와 `log_metric`을 호출한다(각 도구의 공식 Quickstart 기준, 2026년 12월). Hugging Face `Trainer`와 TRL은 설정 인자 `report_to`로 이런 도구에 지표를 보내며 `run_name`으로 Run 이름을 정한다. TRL 설정의 `report_to` 기본값은 `"none"`이므로 명시하지 않으면 외부 도구에 기록하지 않는다.
+
+도구를 고를 때는 기능 목록보다 다음 기준이 먼저다.
+
+- 데이터를 외부 서비스에 보내도 되는가. 학습 데이터나 Prompt가 지표 옆에 저장될 수 있다면 사내 서버에 직접 설치할 수 있는 도구를 우선한다.
+- 이미 쓰는 Training Framework가 연동을 제공하는가.
+- 팀이 Run을 함께 보고 비교하는 방식이 필요한가.
+
+도구가 정해져 있지 않아도 [@sec-train-config-manifest]의 `run_manifest.json`과 지표 파일을 Run마다 폴더 하나에 저장하면 최소한의 기록은 확보된다.
+
+### 10.4 Seed와 환경 고정
+
+난수가 쓰이는 곳은 여러 곳이다. Parameter 초기화, 데이터 Shuffle, Dropout, 샘플링이 각각 다른 난수 Generator를 쓸 수 있어서 한 곳만 고정해서는 재현되지 않는다. PyTorch 문서가 안내하는 기본 설정은 다음과 같다.
+
+```python
+import random
+
+import numpy as np
+import torch
+
+
+def set_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def seed_worker(worker_id):
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
+g = torch.Generator()
+g.manual_seed(0)
+loader = torch.utils.data.DataLoader(
+    train_dataset,
+    batch_size=8,
+    shuffle=True,
+    num_workers=4,
+    worker_init_fn=seed_worker,
+    generator=g,
+)
+```
+
+`DataLoader`의 Worker Process는 별도의 난수 상태를 가지므로 `worker_init_fn`과 `generator`로 데이터 순서를 고정한다. Hugging Face TRL의 설정에는 `seed`(기본값 42)와 데이터 순서용 `data_seed`가 따로 있어 초기화와 데이터 순서의 Seed를 분리할 수 있다.
+
+연산 자체의 비결정성도 막아야 한다. `torch.use_deterministic_algorithms(True)`는 결정적 구현이 있는 연산에서는 그것을 쓰게 하고, 비결정적인 연산은 오류를 낸다. `torch.backends.cudnn.benchmark = False`는 cuDNN이 실행 시간 측정으로 알고리즘을 고르지 않게 해, 매번 같은 알고리즘이 선택되도록 한다. 두 설정 모두 속도를 희생할 수 있다.
+
+그러나 완전한 재현에는 한계가 있다. PyTorch 문서는 PyTorch 릴리스, 개별 Commit, 플랫폼이 다르면 완전히 같은 결과를 보장하지 않으며, 같은 Seed에서도 CPU와 GPU의 결과가 다를 수 있다고 밝힌다. 그래서 재현의 단위를 "같은 환경에서 같은 Run을 다시 하면 같은 곡선이 나온다"와 "환경이 달라도 결론이 같다"로 나눠 생각하는 것이 현실적이다. 앞의 것은 [@sec-train-config-manifest]의 기록으로 확인하고, 뒤의 것은 [@sec-train-seed-variance]의 Seed 반복으로 확인한다.
+
+### 10.5 Seed 변동과 결과 비교 {#sec-train-seed-variance}
+
+Seed를 고정해도 Seed를 바꾸면 결과가 달라진다. 설정 A와 B의 차이가 Seed 변동 안인지 확인하려면 같은 설정을 Seed만 바꿔 여러 번 실행해 평균과 표준편차를 낸다. 검증 정확도가 Seed 3개에서 71.2, 72.0, 70.6(가정값)으로 나왔다고 하자.
+
+$$ \bar x=\frac{71.2+72.0+70.6}{3}\approx71.27,\qquad s=\sqrt{\frac{\sum(x_i-\bar x)^2}{n-1}}\approx0.70 $$
+
+$71.3\pm0.7$이다. 새 설정 B가 한 Seed에서 71.8을 얻었다면 A보다 0.5 높지만 이는 A의 Seed 변동(표준편차 0.7) 안이므로 개선이라고 말할 수 없다. B도 Seed를 여러 개 돌려 두 평균의 차이가 표준편차보다 충분히 클 때 개선으로 본다. Seed를 많이 돌릴 예산이 없다면 최소 3개 Seed를 돌리고, 차이가 작은 비교는 결론을 보류한다. 재현 가능한 Seed 하나로 얻은 한 번의 좋은 점수는 개선의 증거가 되지 않는다.
+
 ## 핵심 정리
 
-| 개념                  | 핵심 공식                                         |
-| ------------------- | --------------------------------------------- |
-| Break-even          | $C_{KD}/(C_T-C_S)$                       |
+**① 학습 연산량과 Model State 메모리**
 
-| 개념                    | 핵심 수식                                                        |
-| --------------------- | ------------------------------------------------------------ |
-| LoRA                  | $W'=W_0+\frac{\alpha}{r}BA$                              |
-| Adapter Routing       | $y=W_0x+\sum_i\pi_iB_iA_ix$                              |
+$$ C_{\text{train}}\approx6P_mN_{\text{tok}},\qquad M_{\text{state}}=16P_m $$
+
+학습은 Forward의 3배 연산이 들고, BF16 Mixed Precision Adam은 Parameter 하나당 Weight, Gradient, Master Weight, Adam $m$, $v$로 16 Bytes를 쓴다.
+
+**② Cross-Entropy와 Perplexity**
+
+$$ \mathcal L=-\frac{1}{N_{\text{tok}}}\sum_{t}\log p_\theta\left(x_t\mid x_{<t}\right),\qquad \text{PPL}=e^{\mathcal L} $$
+
+Loss는 정답 Token에 부여한 확률의 음의 로그 평균이고, Logit에 대한 Gradient는 $p-\mathbb 1[\text{정답}]$이다. 초기 Loss가 $\ln V$ 근처가 아니면 Label이나 Loss Mask를 의심한다.
+
+**③ Compute-optimal 배분**
+
+$$ P_m=\sqrt{\frac{C}{120}},\qquad N_{\text{tok}}\approx20P_m $$
+
+학습 연산량 예산이 정해지면 Chinchilla의 경험칙(약 20 Token/Parameter)이 Parameter 수와 학습 Token 수를 정한다. 서빙 비용까지 고려하면 이보다 작은 모델을 오래 학습한다.
+
+**④ DPO Loss**
+
+$$ \mathcal L_{\text{DPO}}=-\log\sigma\left(\beta\left[\log\frac{\pi_\theta(y^+\mid x)}{\pi_{\text{ref}}(y^+\mid x)}-\log\frac{\pi_\theta(y^-\mid x)}{\pi_{\text{ref}}(y^-\mid x)}\right]\right) $$
+
+Reward Model 없이 선호 쌍의 로그 확률 비 차이를 키운다. SFT는 같은 Cross-Entropy를 응답 Token에만 건다.
+
+**⑤ LoRA와 Adapter Routing**
+
+$$ W'=W_0+\frac{\alpha}{r}BA,\qquad y=W_0x+\sum_i\pi_iB_iA_ix $$
+
+Base Weight를 고정하고 Rank $r$의 두 행렬만 학습하며, Adapter Routing은 여러 Adapter를 가중치 $\pi_i$로 섞는다. 망각 방지는 보장되지 않는다.
+
+**⑥ Rejection Sampling의 통과 확률**
+
+$$ P(\text{하나 이상 통과})=1-(1-p)^n $$
+
+한 번에 통과할 확률이 $p$인 응답을 $n$번 생성하면 지시마다 학습 가능한 응답을 얻을 확률이 이만큼 올라간다.
+
+**⑦ Seed 변동과 결과 비교**
+
+$$ \bar x\pm s,\qquad s=\sqrt{\frac{\sum(x_i-\bar x)^2}{n-1}} $$
+
+같은 설정을 Seed만 바꿔 반복해 평균과 표준편차를 구하고, 두 설정의 평균 차이가 표준편차보다 충분히 클 때 개선으로 본다.
 
 ## 이해도 확인
 
@@ -1014,19 +1605,216 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 
 :::
 
+**5. Vocabulary 크기가 128,256인 LLM의 학습을 막 시작했다. Logit이 거의 균일하다면 Token당 Cross-Entropy Loss는 약 얼마인가?**
+
+- 약 0.69
+- 약 2.0
+- 약 11.8
+- 약 128,256
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 11.8
+
+해설([@sec-train-loss-function]): 확률이 모든 Token에서 $1/V$이므로 Loss는 $-\log(1/V)=\ln128{,}256\approx11.76$이다. 128,256은 이때의 Perplexity다.
+
+:::
+
+**6. 7B Parameter 모델을 140B Token으로 학습할 때 학습 연산량 $C\approx6P_mN_{\text{tok}}$는?**
+
+- 약 $5.9\times10^{20}$ FLOPs
+- 약 $5.9\times10^{21}$ FLOPs
+- 약 $1.5\times10^{22}$ FLOPs
+- 약 $9.8\times10^{22}$ FLOPs
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 $5.9\times10^{21}$ FLOPs
+
+해설([@sec-train-pretraining-scaling]): $6\times7\times10^9\times1.4\times10^{11}=5.88\times10^{21}$이다. 이는 20 Token/Parameter 경험칙에 해당하며, H100 SXM(BF16 Dense 989 TFLOPS)에서 MFU 40%(가정값)이면 약 4,130 GPU-hours다.
+
+:::
+
+**7. DPO가 RLHF와 비교해 없애는 것과 여전히 필요한 것을 바르게 짝지은 것은?**
+
+- 없앤다: Reference Model, 필요하다: Reward Model
+- 없앤다: Reward Model과 강화학습 단계, 필요하다: Reference Model의 로그 확률
+- 없앤다: 선호 데이터, 필요하다: SFT 데이터
+- 없앤다: Reference Model과 Reward Model, 필요하다: 강화학습
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 없앤다: Reward Model과 강화학습 단계, 필요하다: Reference Model의 로그 확률
+
+해설([@sec-train-sft-preference]): DPO는 Reward를 Policy와 Reference의 로그 확률 비로 바꿔 쓰므로 Reward Model과 강화학습 없이 분류 Loss 하나로 학습한다. 다만 Loss가 Reference Model의 로그 확률을 쓰므로 모델을 올려 두거나 미리 계산해 저장해야 한다.
+
+:::
+
+**8. 한 번 생성해 검증을 통과할 확률이 0.3인 과제에서 지시마다 응답을 4개씩 생성해 통과한 것을 남긴다. 학습 가능한 응답을 얻는 지시의 비율은 약 얼마인가?**
+
+- 약 30%
+- 약 76%
+- 약 94%
+- 약 120%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 76%
+
+해설([@sec-train-finetune-data]): 4개 모두 실패할 확률이 $0.7^4=0.2401$이므로 하나 이상 통과할 확률은 $1-0.2401\approx0.76$이다. 확률은 120%가 될 수 없고, 94%는 시도를 8번 했을 때의 값이다.
+
+:::
+
+**9. 설정 A를 Seed 3개로 돌린 검증 정확도가 71.2, 72.0, 70.6이다. 설정 B를 Seed 하나로 돌렸더니 71.8이 나왔다. 올바른 판단은?**
+
+- B가 A보다 0.5 높으므로 개선이다.
+- A의 Seed 변동(표준편차 약 0.7) 안의 차이이므로 개선이라고 말할 수 없다.
+- Seed를 고정했으므로 B의 결과는 항상 재현되어 개선이다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: A의 Seed 변동(표준편차 약 0.7) 안의 차이이므로 개선이라고 말할 수 없다.
+
+해설([@sec-train-seed-variance]): A의 평균은 약 71.27, 표준편차는 약 0.70이다. B의 71.8은 평균보다 0.5 높을 뿐 Seed 변동 안에 있다. B도 Seed를 여러 개 돌려 평균을 비교해야 한다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. 학습 메모리와 초기 Loss 확인
+
+- 목표: 작은 Causal LM의 학습 Step에서 측정한 GPU 메모리를 $16P_m$ 추정과 비교하고, 학습 시작 Loss가 $\ln V$ 근처인지 확인한다.
+- 준비물: 1B Parameter 이하의 Hugging Face Causal LM, GPU 1장, PyTorch
+- 단계: 모델을 FP32 Parameter와 BF16 autocast로 올리고 AdamW로 몇 Step 학습한다. `torch.cuda.max_memory_allocated()`로 Step 뒤의 최대 메모리를 기록한다. $P_m$으로 [@sec-train-parameter]의 Model State를 계산해 측정값과 나란히 적는다. 첫 Step의 Loss를 $\ln V$와 비교하고, Microbatch 크기를 바꿔 Activation 메모리가 어떻게 달라지는지 측정한다.
+- 확인할 결과: 추정값과 측정값의 차이와 그 원인(Activation, Logit, CUDA Context), 초기 Loss와 $\ln V$의 비교, Microbatch 크기별 최대 메모리
+
+### 과제 2. SFT 뒤에 DPO 적용하기
+
+- 목표: 작은 Base Model에 LoRA로 SFT를 하고 이어서 DPO를 적용해 응답 형식과 선호 지표의 변화를 관찰한다.
+- 준비물: Hugging Face TRL, PEFT, 1B Parameter 이하의 Base Model, 대화 형식 SFT 데이터셋(`trl-lib/Capybara`), 선호 데이터셋(`trl-lib/ultrafeedback_binarized`)
+- 단계: `SFTTrainer`에 `peft_config=LoraConfig()`를 넘겨 SFT하고 `assistant_only_loss`를 켠 경우와 끈 경우의 학습 Loss를 비교한다. SFT 결과로 `DPOTrainer`를 실행해 `rewards/margins`와 `rewards/accuracies`를 기록한다. `beta`를 0.1과 0.5로 바꿔 두 번 실행한다.
+- 확인할 결과: Loss 범위에 따른 Loss 값의 차이, DPO 중 `rewards/margins`와 `rewards/accuracies`의 변화, `beta`에 따라 달라지는 응답의 차이
+
+### 과제 3. Seed 변동과 재현성 측정
+
+- 목표: 같은 설정을 Seed만 바꿔 반복해 변동 크기를 측정하고, 같은 Seed로 두 번 실행해 곡선이 일치하는지 확인한다.
+- 준비물: 과제 2의 SFT 설정, Weights & Biases 또는 MLflow, [@sec-train-config-manifest]의 `run_manifest.json`을 쓰는 코드
+- 단계: 같은 Config를 Seed 3개로 실행하고 검증 지표의 평균과 표준편차를 계산한다. Seed 하나를 골라 두 번 더 실행해 학습 곡선을 겹쳐 그린다. `torch.use_deterministic_algorithms(True)`와 `torch.backends.cudnn.benchmark = False`를 켠 경우와 끈 경우를 비교한다.
+- 확인할 결과: Seed별 지표와 평균·표준편차, 같은 Seed 두 실행의 곡선 차이, 결정적 설정을 켰을 때의 속도 차이
+
 ## 참고 자료
 
-### Parameter-Efficient Fine-tuning
+### 핵심 논문
 
-| 연도   | 논문                                                                                                                            | 핵심 내용                          |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| 2019 | [Parameter-Efficient Transfer Learning for NLP](https://arxiv.org/abs/1902.00751)                      | Adapter                        |
-| 2021 | [LoRA](https://arxiv.org/abs/2106.09685)                                                               | Low-rank Adaptation            |
-| 2023 | [QLoRA](https://arxiv.org/abs/2305.14314)                                                              | 4-bit Base Model Fine-tuning   |
-| 2024 | [DoRA](https://arxiv.org/abs/2402.09353)                                                               | Weight Magnitude와 Direction 분리 |
+**[Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556)**
 
-### Gradient 및 Domain Adaptation
+2022 · Hoffmann et al.
 
-| 연도   | 논문                                                                                                  | 핵심 내용                     |
-| ---- | --------------------------------------------------------------------------------------------------- | ------------------------- |
-| 2021 | [AdapterFusion](https://arxiv.org/abs/2005.00247)                            | 여러 Adapter의 능력 결합         |
+모델 크기와 학습 Token 수를 같은 비율로 키워야 한다는 Chinchilla Scaling Law를 제시했다.
+
+**[Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361)**
+
+2020 · Kaplan et al.
+
+Cross-Entropy Loss가 모델 크기, 데이터 크기, 연산량에 대해 Power Law를 따른다는 것을 보였다.
+
+**[Scaling Data-Constrained Language Models](https://arxiv.org/abs/2305.16264)**
+
+2023 · Muennighoff et al.
+
+데이터가 제한된 상황에서 같은 데이터를 최대 4 Epoch 반복해도 Loss 손실이 미미함을 보였다.
+
+**[Beyond Chinchilla-Optimal: Accounting for Inference in Language Model Scaling Laws](https://arxiv.org/abs/2401.00448)**
+
+2023 · Sardana et al.
+
+Scaling Law에 추론 비용을 넣으면 더 작은 모델을 더 오래 학습하는 쪽이 유리해질 수 있음을 보였다.
+
+**[The Llama 3 Herd of Models](https://arxiv.org/abs/2407.21783)**
+
+2024 · Grattafiori et al.
+
+사전 학습 데이터 혼합, Scaling Law 기반 규모 결정, SFT와 DPO를 반복하는 후학습 과정을 설명한다.
+
+**[Training language models to follow instructions with human feedback](https://arxiv.org/abs/2203.02155)**
+
+2022 · Ouyang et al.
+
+사람의 시연 데이터 SFT와 선호 기반 강화학습으로 지시를 따르는 InstructGPT를 만든 과정을 보였다.
+
+**[Direct Preference Optimization: Your Language Model is Secretly a Reward Model](https://arxiv.org/abs/2305.18290)**
+
+2023 · Rafailov et al.
+
+Reward Model과 강화학습 없이 선호 데이터를 간단한 분류 Loss로 학습하는 DPO를 제안했다.
+
+**[A General Theoretical Paradigm to Understand Learning from Human Preferences](https://arxiv.org/abs/2310.12036)**
+
+2023 · Azar et al.
+
+선호 학습을 일반화한 목적 함수를 제시하고 Identity 변환의 특수한 경우를 분석했다.
+
+**[KTO: Model Alignment as Prospect Theoretic Optimization](https://arxiv.org/abs/2402.01306)**
+
+2024 · Ethayarajh et al.
+
+선호 쌍 없이 좋음과 나쁨을 나타내는 이진 신호만으로 모델을 정렬한다.
+
+**[ORPO: Monolithic Preference Optimization without Reference Model](https://arxiv.org/abs/2403.07691)**
+
+2024 · Hong et al.
+
+Odds Ratio 벌점을 SFT에 더해 Reference Model과 별도의 정렬 단계를 없앴다.
+
+**[SimPO: Simple Preference Optimization with a Reference-Free Reward](https://arxiv.org/abs/2405.14734)**
+
+2024 · Meng et al.
+
+Sequence의 평균 로그 확률을 Reward로 써서 Reference Model 없이 선호 학습을 한다.
+
+**[Self-Instruct: Aligning Language Models with Self-Generated Instructions](https://arxiv.org/abs/2212.10560)**
+
+2022 · Wang et al.
+
+모델이 스스로 생성한 지시 데이터로 같은 모델을 Fine-tuning하는 방법을 제안했다.
+
+**[LIMA: Less Is More for Alignment](https://arxiv.org/abs/2305.11206)**
+
+2023 · Zhou et al.
+
+엄선한 1,000개 예시만으로 SFT한 모델이 강한 응답 품질을 보였음을 보고했다.
+
+**[Parameter-Efficient Transfer Learning for NLP](https://arxiv.org/abs/1902.00751)**
+
+2019 · Houlsby et al.
+
+Transformer Layer 사이에 작은 Adapter Module을 넣어 Parameter 일부만 학습하는 방법이다.
+
+**[LoRA: Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685)**
+
+2021 · Hu et al.
+
+Weight 변화량을 Low-rank 행렬의 곱으로 제한해 학습 Parameter를 줄이는 방법이다.
+
+**[QLoRA: Efficient Finetuning of Quantized LLMs](https://arxiv.org/abs/2305.14314)**
+
+2023 · Dettmers et al.
+
+4-bit로 양자화한 Base Model 위에서 LoRA를 학습하는 방법이다.
+
+**[DoRA: Weight-Decomposed Low-Rank Adaptation](https://arxiv.org/abs/2402.09353)**
+
+2024 · Liu et al.
+
+Weight를 크기(Magnitude)와 방향(Direction)으로 나누어 LoRA를 적용하는 방법이다.
+
+**[AdapterFusion: Non-Destructive Task Composition for Transfer Learning](https://arxiv.org/abs/2005.00247)**
+
+2020 · Pfeiffer et al.
+
+여러 Task의 Adapter를 합쳐 능력을 결합하는 방법이다. EACL 2021에 게재되었다.
+
+### 공식 문서와 코드
+
+| 자료 | 내용 |
+|---|---|
+| [TRL SFT Trainer](https://huggingface.co/docs/trl/sft_trainer) | `SFTTrainer`의 데이터 형식, `completion_only_loss`, `assistant_only_loss`, Packing, PEFT 연동 |
+| [TRL DPO Trainer](https://huggingface.co/docs/trl/dpo_trainer) | `DPOTrainer`의 선호 데이터 형식, `beta`, `loss_type`, `precompute_ref_log_probs` |
+| [PyTorch Reproducibility](https://docs.pytorch.org/docs/stable/notes/randomness.html) | Seed 설정, 결정적 알고리즘, `DataLoader` Seed 고정 |
+| [MLflow Tracking Quickstart](https://mlflow.org/docs/latest/ml/tracking/quickstart/) | `set_experiment`, `start_run`, `log_params`, `log_metric` |
+| [Weights & Biases Quickstart](https://docs.coreweave.com/quickstart) | `wandb.init`과 `run.log` 사용법 |
