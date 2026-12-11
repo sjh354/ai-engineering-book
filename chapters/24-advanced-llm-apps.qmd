@@ -1,0 +1,8 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 24. LLM 애플리케이션 심화: 검색, Multimodal, Voice {#sec-advanced-llm-apps}
+
+이 장은 작성 중이다.

@@ -1,0 +1,8 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 14. 분산 계산의 기초: Network, Collective, NCCL {#sec-distributed-basics}
+
+이 장은 작성 중이다.

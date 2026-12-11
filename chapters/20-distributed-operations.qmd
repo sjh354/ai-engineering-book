@@ -1,0 +1,8 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 20. 분산 학습 운영과 성능 분석 {#sec-distributed-operations}
+
+이 장은 작성 중이다.

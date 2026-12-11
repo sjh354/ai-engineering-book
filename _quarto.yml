@@ -5,20 +5,36 @@ book:
   title: "AI Engineer 학습 노트"
   chapters:
     - index.qmd
-    - chapters/00-overview.qmd
-    - chapters/01-gpu-roofline.qmd
-    - chapters/02-cuda-triton.qmd
-    - chapters/03-transformer.qmd
-    - chapters/04-model-serving.qmd
-    - chapters/05-distributed.qmd
-    - chapters/06-data-parallelism.qmd
-    - chapters/07-tensor-parallelism.qmd
-    - chapters/08-pipeline-parallelism.qmd
-    - chapters/09-expert-parallelism.qmd
-    - chapters/10-multidimensional-parallelism.qmd
-    - chapters/11-knowledge-distillation.qmd
-    - chapters/12-model-specialization.qmd
-    - chapters/13-multi-agent-systems.qmd
+    - part: "기초편"
+      chapters:
+        - chapters/01-gpu-roofline.qmd
+        - chapters/02-transformer.qmd
+        - chapters/03-llm-inference.qmd
+        - chapters/04-training-basics.qmd
+        - chapters/05-llm-api-rag.qmd
+        - chapters/06-tools-agents.qmd
+        - chapters/07-software-basics.qmd
+        - chapters/08-coding-agents.qmd
+        - chapters/09-evaluation.qmd
+        - chapters/10-product.qmd
+    - part: "심화편"
+      chapters:
+        - chapters/11-cuda-triton.qmd
+        - chapters/12-extended-architectures.qmd
+        - chapters/13-serving-engine.qmd
+        - chapters/14-distributed-basics.qmd
+        - chapters/15-data-parallelism.qmd
+        - chapters/16-tensor-parallelism.qmd
+        - chapters/17-pipeline-parallelism.qmd
+        - chapters/18-expert-parallelism.qmd
+        - chapters/19-multidimensional-parallelism.qmd
+        - chapters/20-distributed-operations.qmd
+        - chapters/21-cluster-serving.qmd
+        - chapters/22-knowledge-distillation.qmd
+        - chapters/23-model-specialization.qmd
+        - chapters/24-advanced-llm-apps.qmd
+        - chapters/25-multi-agent.qmd
+        - chapters/26-agent-operations.qmd
 
 lang: ko
 number-sections: false
