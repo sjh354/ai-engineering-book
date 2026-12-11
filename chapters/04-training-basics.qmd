@@ -5,4 +5,1028 @@ execute:
 
 # Chapter 4. 학습과 모델 적응의 기초 {#sec-training-basics}
 
-이 장은 작성 중이다.
+## Part 1. Single GPU Training의 내부 구조
+
+### 1. Forward, Backward, Optimizer Step
+
+분산 학습을 이해하기 전에 GPU 한 개에서 학습이 어떻게 이루어지는지 정확히 이해해야 한다.
+
+가장 단순한 Linear Layer를 생각해 보자.
+
+$$ Y=XW^T+b $$
+
+Tensor Shape은 다음과 같다.
+
+| Tensor  | Shape  | 의미     |
+| ------- | ------ | ------ |
+| $X$ | [B, D] | 입력 데이터 |
+| $W$ | [H, D] | Weight |
+| $b$ | [H]    | Bias   |
+| $Y$ | [B, H] | 출력     |
+
+여기서 B는 Batch Size, D는 Input Dimension, H는 Output Dimension이다.
+
+#### 1.1 Forward Pass
+
+Forward는 입력과 Parameter를 사용해 예측값을 계산한다. 그리고 예측값과 정답을 비교해 Loss를 계산한다.
+
+$$ \mathcal L=\operatorname{Loss}(Y,Y_{\text{target}}) $$
+
+이때 PyTorch Autograd는 Backward에 필요한 중간 결과를 저장한다. 이것이 Activation Memory가 발생하는 이유다.
+
+#### 1.2 Backward Pass
+
+Loss를 줄이기 위해 Weight를 어느 방향으로 얼마나 변경해야 하는지 계산한다.
+
+출력 Gradient를 다음과 같이 정의하자.
+
+$$ G_Y=\frac{\partial\mathcal L}{\partial Y} $$
+
+Chain Rule을 적용하면,
+
+$$ \boxed{G_W=G_Y^TX} $$
+
+$$ \boxed{G_X=G_YW} $$
+
+$$ G_b=\sum_{i=1}^{B}G_{Y_i} $$
+
+Tensor Shape을 추적해 보면 다음과 같다.
+
+| 연산           | Shape         | 결과    |
+| ------------ | ------------- | ----- |
+| $G_Y^TX$ | [H,B] × [B,D] | [H,D] |
+| $G_YW$   | [B,H] × [H,D] | [B,D] |
+| $G_b$    | Batch 차원 합산   | [H]   |
+
+**Parameter Gradient의 Shape은 원래 Parameter의 Shape과 동일하다.**
+
+따라서 70억 개의 Parameter가 존재한다면 일반적으로 70억 개의 Parameter Gradient도 필요하다.
+
+#### 1.3 학습은 추론보다 연산량이 얼마나 많은가?
+
+Linear Layer의 GEMM 기준으로 계산하면 다음과 같다.
+
+| 단계              | FLOPs      |
+| --------------- | ---------- |
+| Forward         | $2BDH$ |
+| Weight Gradient | $2BDH$ |
+| Input Gradient  | $2BDH$ |
+| 합계              | $6BDH$ |
+
+즉, Linear Layer의 학습 연산량은 Forward-only 추론의 약 3배다.
+
+LLM의 Dense Parameter 연산량을 근사할 때 자주 사용하는 식도 여기에서 나온다.
+
+$$ \boxed{C_{\text{train}}\approx6PT} $$
+
+- $P$: Parameter 수
+- $T$: 학습에 사용한 Token 수
+- $C$: 전체 Training FLOPs
+
+Attention의 Sequence Length 의존 연산, 재계산, Optimizer 연산 등은 생략한 근사식이다.
+
+### 2. Adam Optimizer는 왜 메모리를 많이 사용하는가?
+
+SGD는 기본적으로 다음과 같이 Parameter를 업데이트한다.
+
+$$ \theta_{t+1}=\theta_t-\eta g_t $$
+
+반면 Adam은 Gradient의 1차 모멘트와 2차 모멘트를 유지한다.
+
+$$ m_t=\beta_1m_{t-1}+(1-\beta_1)g_t $$
+
+$$ v_t=\beta_2v_{t-1}+(1-\beta_2)g_t^2 $$
+
+Bias Correction을 적용하면,
+
+$$ \hat m_t=\frac{m_t}{1-\beta_1^t} $$
+
+$$ \hat v_t=\frac{v_t}{1-\beta_2^t} $$
+
+최종 업데이트는 다음과 같다.
+
+$$ \theta_{t+1}=\theta_t- \eta\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon} $$
+
+AdamW는 여기에 분리된 Weight Decay를 적용한다.
+
+$m$과 $v$는 모두 Parameter와 동일한 Shape을 가진다.
+
+예를 들어 Weight가 `[4096, 4096]`이라면:
+
+::::: {.ratio-bar}
+::: {.seg}
+**Parameter W**
+
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
+:::
+
+::: {.seg}
+**Gradient G**
+
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
+:::
+
+::: {.seg}
+**Adam First Moment m**
+
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
+:::
+
+::: {.seg}
+**Adam Second Moment v**
+
+[\[4096, 4096\] · 16,777,216 elements]{.desc}
+:::
+:::::
+
+Parameter뿐 아니라 Gradient와 Optimizer State까지 GPU 메모리를 차지한다.
+
+이것이 추론과 학습의 GPU 메모리 요구량이 크게 다른 첫 번째 이유다.
+
+### 3. Mixed Precision Training과 학습 메모리
+
+#### 3.1 FP32, FP16, BF16의 차이
+
+Chapter 1에서 Tensor Core와 저정밀도 연산을 공부했다. 학습에서는 연산 속도뿐 아니라 수치적 안정성까지 고려해야 한다.
+
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+```{ojs}
+{
+  const fmts = [
+    {name: "FP32", bits: "32 bits", fields: [["Sign", 1], ["Exponent", 8], ["Mantissa", 23]]},
+    {name: "FP16", bits: "16 bits", fields: [["Sign", 1], ["Exponent", 5], ["Mantissa", 10]]},
+    {name: "BF16", bits: "16 bits", fields: [["Sign", 1], ["Exponent", 8], ["Mantissa", 7]]}
+  ];
+  const rows = fmts.flatMap((f) => {
+    let x = 0;
+    return f.fields.map(([field, n]) => {
+      const r = {fmt: f.name, field, n, x1: x, x2: x + n};
+      x += n;
+      return r;
+    });
+  });
+  return Plot.plot({
+    height: 200,
+    marginLeft: 50,
+    marginRight: 70,
+    x: {label: "bit", domain: [0, 32], ticks: [0, 8, 16, 24, 32]},
+    y: {label: null, domain: ["FP32", "FP16", "BF16"]},
+    color: {legend: true, domain: ["Sign", "Exponent", "Mantissa"], range: ["#e45756", "#4c78a8", "#f2b447"]},
+    marks: [
+      Plot.barX(rows, {y: "fmt", x1: "x1", x2: "x2", fill: "field", stroke: "white"}),
+      Plot.text(rows.filter((d) => d.n >= 3), {y: "fmt", x: (d) => (d.x1 + d.x2) / 2, text: (d) => `${d.n}`, fill: (d) => d.field === "Mantissa" ? "black" : "white", fontWeight: "bold"}),
+      Plot.text(fmts, {y: "name", x: (d) => d3.sum(d.fields, (f) => f[1]), text: "bits", dx: 6, textAnchor: "start"})
+    ]
+  });
+}
+```
+
+| 항목           | FP32       | FP16      | BF16       |
+| ------------ | ---------- | --------- | ---------- |
+| 메모리          | 4B         | 2B        | 2B         |
+| Exponent     | 8bit       | 5bit      | 8bit       |
+| Mantissa     | 23bit      | 10bit     | 7bit       |
+| 최대 유한값       | 3.4×10³⁸   | 65,504    | 3.39×10³⁸  |
+| 최소 양의 정규값    | 1.18×10⁻³⁸ | 6.10×10⁻⁵ | 1.18×10⁻³⁸ |
+| Loss Scaling | 불필요        | 주로 필요     | 일반적으로 불필요  |
+
+BF16은 FP16보다 정밀도가 낮지만 표현 가능한 수의 범위가 훨씬 넓다. 따라서 Gradient의 Overflow와 Underflow 문제를 줄일 수 있다.
+
+이 때문에 BF16을 지원하는 GPU에서는 대규모 Transformer 학습에 BF16을 많이 사용한다.
+
+#### 3.2 왜 모든 것을 BF16으로 저장하지 않는가?
+
+다음과 같은 Parameter Update를 생각해 보자.
+
+$$ w=1.0,\quad \Delta w=0.0001 $$
+
+$$ w_{\text{new}}=0.9999 $$
+
+BF16과 FP16에서는 이 변화가 반올림되어 사라진다. $w=1.0$ 바로 아래에서 BF16이 표현하는 값의 간격은 $2^{-8}\approx0.0039$이고, FP16은 $2^{-11}\approx0.00049$다. 0.9999는 이웃한 값인 1.0과의 거리가 이 간격의 절반보다 작으므로 1.0으로 반올림된다. PyTorch에서 `w = torch.tensor(1.0, dtype=...)`에 `w -= 0.0001`을 적용하면 BF16과 FP16은 1.0을 그대로 유지하고 FP32만 0.9999를 얻는다.
+
+값 $w$의 한 칸 간격을 ULP(Unit in the Last Place)라고 한다. 갱신량이 ULP의 절반보다 작으면 갱신은 반올림에서 사라진다.
+
+$$ |\Delta w|<\tfrac12\,\text{ulp}(w)\;\Longrightarrow\;w+\Delta w\text{가 }w\text{로 반올림된다} $$
+
+ULP는 대략 $|w|\cdot2^{-m}$ 안팎이다($m$은 Mantissa bit 수). 상대 정밀도는 BF16이 $2^{-8}$, FP16이 $2^{-11}$, FP32가 $2^{-24}$ 수준이다.
+
+| 자료형 | Mantissa | $w=1.0$ 부근의 ULP | $\lvert\Delta w\rvert=10^{-4}$ 갱신 |
+| --- | --- | --- | --- |
+| BF16 | 7bit | $2^{-8}\approx3.9\times10^{-3}$ (아래쪽), $2^{-7}$ (위쪽) | 사라짐 |
+| FP16 | 10bit | $2^{-11}\approx4.9\times10^{-4}$ (아래쪽), $2^{-10}$ (위쪽) | 사라짐 |
+| FP32 | 23bit | $2^{-24}\approx6.0\times10^{-8}$ (아래쪽), $2^{-23}$ (위쪽) | 반영됨 |
+
+따라서 이 문제는 BF16만의 문제가 아니라 16bit 자료형 전반의 문제다. Learning Rate가 작아져 $\Delta w$가 줄거나 Parameter 크기 $|w|$가 커지면(ULP도 함께 커진다) 갱신이 사라지는 Parameter의 비율이 늘어난다.
+
+그래서 전통적인 Mixed Precision Training에서는 FP32 Master Weight를 유지한다. 대안으로 BF16 Parameter를 그대로 두되 반올림 방향을 확률적으로 정하는 Stochastic Rounding이나, 반올림 오차를 별도 변수에 누적하는 Kahan Summation을 쓰는 Optimizer도 있다. 이런 방식은 3.3절의 표에서 Master Weight 4 Bytes를 없앨 수 있지만, 수렴 특성이 달라질 수 있어 검증이 필요하다.
+
+```{mermaid}
+flowchart TB
+  M["<b>FP32 Master Weight</b><br/>정밀한 Parameter Update"]
+  W["<b>BF16 Weight → Forward → Backward</b><br/>Tensor Core를 이용한 저정밀도 연산"]
+  O["<b>FP32 Adam Optimizer</b><br/>First Moment · Second Moment · Weight Update"]
+  M -->|Cast to BF16| W
+  W -->|Gradient| O
+  O -->|Master Weight 갱신 후 다음 Step| M
+```
+
+#### 3.3 Parameter 하나당 필요한 메모리
+
+전통적인 Mixed Precision Adam 학습을 기준으로 계산하자.
+
+| 구성 요소              | 자료형  | Bytes/Param |
+| ------------------ | ---- | ----------- |
+| Model Weight       | BF16 | 2           |
+| Gradient           | BF16 | 2           |
+| Master Weight      | FP32 | 4           |
+| Adam First Moment  | FP32 | 4           |
+| Adam Second Moment | FP32 | 4           |
+| **합계**             |      | **16**      |
+
+따라서 Model State Memory는 다음과 같다.
+
+$$ \boxed{M_{\text{state}}=16P} $$
+
+7B 모델이라면:
+
+$$ 16\times7\times10^9=112\text{ GB} $$
+
+**7B 모델 · Mixed Precision Adam 기준**
+
+```{ojs}
+{
+  const mem_p = 7;
+  const parts = [
+    {name: "Weight", bytes: 2},
+    {name: "Gradient", bytes: 2},
+    {name: "Master Weight", bytes: 4},
+    {name: "Adam m", bytes: 4},
+    {name: "Adam v", bytes: 4}
+  ].map((d) => ({...d, gb: d.bytes * mem_p}));
+  const total = d3.sum(parts, (d) => d.gb);
+  const chart = Plot.plot({
+    height: 130,
+    marginLeft: 20,
+    marginRight: 20,
+    x: {label: "GB", domain: [0, total]},
+    y: {axis: null},
+    color: {legend: true, domain: parts.map((d) => d.name), scheme: "tableau10"},
+    marks: [
+      Plot.barX(parts, {x: "gb", fill: "name", stroke: "white", y: () => "state"}),
+      Plot.text(parts, Plot.stackX({x: "gb", y: () => "state", z: "name", text: (d) => `${d.gb} GB`, fill: "white", fontWeight: "bold", fontSize: 11}))
+    ]
+  });
+  return html`${simCards([
+    ["BF16 추론 Weight", `${2 * mem_p} GB`],
+    ["학습 Model State", `${total} GB`]
+  ])}${chart}`;
+}
+```
+
+Activation, CUDA Context, 통신 버퍼, 임시 Tensor는 포함하지 않은 값이다.
+
+단, 16 Bytes/Param은 모든 구현에 적용되는 절대적인 공식은 아니다.
+
+PyTorch Native AMP는 FP32 Parameter를 유지하면서 필요한 연산을 저정밀도로 실행할 수 있다. FSDP2 역시 원본 Parameter와 연산용 Parameter의 자료형을 구분할 수 있다. Gradient와 Optimizer State의 자료형에 따라 실제 메모리 사용량은 달라진다.
+
+따라서 정확한 일반식은 다음과 같다.
+
+$$ M_{\text{state}}=P(b_w+b_g+b_o) $$
+
+여기서 $b_o$는 Master Weight를 별도로 유지한다면 그것까지 포함한 Optimizer 관련 Bytes/Param이다.
+
+구현에 따른 대표적인 구성을 비교하면 다음과 같다. Weight, Gradient 열은 영구 보관하는 값이고 $b_o$ 열은 Master Weight와 Optimizer State의 합이다.
+
+| 구성 | Weight | Gradient | $b_o$ | 합계 (Bytes/Param) |
+| --- | --- | --- | --- | --- |
+| 전통적 방식 (ZeRO 논문) | BF16 2 | BF16 2 | FP32 Master 4 + $m$, $v$ 8 | 16 |
+| PyTorch AMP (FP32 Parameter + autocast) | FP32 4 | FP32 4 | $m$, $v$ 8 | 16 (Forward 중 BF16 Weight 사본이 임시로 추가) |
+| Megatron 방식 (BF16 Parameter, FP32 `main_grad` 누적) | BF16 2 | FP32 4 | FP32 Master 4 + $m$, $v$ 8 | 18 |
+| FSDP2 `MixedPrecisionPolicy` (FP32 Shard, BF16 연산) | FP32 4 | FP32 4 | $m$, $v$ 8 | $16/N$ (Shard 기준, 층마다 All-Gather한 BF16 Parameter 임시 Buffer가 추가) |
+| 8-bit Adam + FP32 Master | BF16 2 | BF16 2 | FP32 Master 4 + 8-bit $m$, $v$ 2 | 10 |
+| 순수 BF16 (Master 없음, Adam $m$, $v$도 BF16) | BF16 2 | BF16 2 | $m$, $v$ 4 | 8 |
+
+FSDP2 행은 `reduce_dtype=torch.float32`일 때 Reduce-Scatter 결과가 원본 Parameter 자료형(FP32)으로 Shard에 저장된다는 가정이다. Megatron 행과 8-bit Adam 행의 세부는 설정과 버전에 따라 다를 수 있다. 순수 BF16 행은 3.2절의 이유로 Stochastic Rounding이나 Kahan Summation 같은 보정이 없으면 수렴이 나빠질 수 있다. 실습 코드(27절)의 DDP 모드는 FP32 Parameter에 autocast를 쓰므로 AMP 행에 해당한다.
+
+#### 3.4 Loss Scaling과 FP32로 유지하는 연산
+
+FP16은 Exponent가 5bit뿐이어서 최소 정규값이 $6.1\times10^{-5}$이고, Subnormal까지 내려가도 $2^{-24}\approx5.96\times10^{-8}$ 아래는 0이 된다. 활성화 Gradient는 이보다 작은 값이 흔하다. 예를 들어 FP16으로 변환한 $10^{-8}$은 0이 되지만, 먼저 65,536배 한 $6.55\times10^{-4}$는 표현된다. Loss Scaling은 이 성질을 이용한다. Loss에 Scale $S$를 곱한 뒤 Backward하면 연쇄 법칙에 따라 모든 Gradient가 $S$배가 되어 FP16 범위 안에 들어오고, Optimizer Step 직전에 $S$로 나누어 원래 크기로 되돌린다.
+
+$$ \tilde{L}=S\cdot L,\qquad g=\frac{1}{S}\,\nabla_\theta\tilde{L} $$
+
+$S$가 너무 크면 Gradient가 FP16 최대값 65,504를 넘어 Inf나 NaN이 생긴다. Dynamic Loss Scaling은 이 둘을 자동으로 조절한다. Gradient에서 Inf나 NaN을 발견하면 그 Step의 Optimizer 갱신을 건너뛰고 $S$를 절반으로 줄이며, 일정 Step(`torch.amp.GradScaler`의 기본값은 2,000) 동안 문제가 없으면 $S$를 2배로 늘린다. 초기값은 $2^{16}$이다. PyTorch에서는 `torch.amp.GradScaler`가 이 과정을 맡는다.
+
+BF16은 FP32와 같은 8bit Exponent를 가지므로 Gradient가 Underflow하는 일이 드물어 Loss Scaling이 일반적으로 필요 없다. 3.1절 표의 "Loss Scaling" 행이 FP16에서만 "주로 필요"인 이유다.
+
+Autocast는 모든 연산을 저정밀도로 바꾸지 않는다. Matmul과 Convolution처럼 Tensor Core에서 이득이 큰 연산은 BF16이나 FP16으로 실행하고, Softmax, LayerNorm, Cross-Entropy처럼 많은 값을 합산하거나 지수·로그를 취하는 Reduction 연산은 FP32로 실행한다. 합산 항이 많을수록 반올림 오차가 누적되고, BF16의 상대 정밀도($2^{-8}$)에서는 합이 커질수록 작은 항이 사라지기 때문이다. 같은 이유로 N개 Rank의 Gradient를 합산하는 Reduction도 FP32로 하는 것이 안전하다. 27.2절 코드의 `reduce_dtype=torch.float32`와 `logits.float()`가 이 두 경우에 해당한다.
+
+## Part 7. LoRA와 QLoRA
+
+### 7.1 LoRA의 수학적 원리
+
+Full Fine-tuning에서는 기존 Weight 전체를 변경한다.
+
+$$ W'=W_0+\Delta W $$
+
+LoRA는 $\Delta W$를 Low-rank Matrix의 곱으로 제한한다.
+
+$$ \boxed{ W'=W_0+\frac{\alpha}{r}BA } $$
+
+$$ W_0\in\mathbb R^{d_{\text{out}}\times d_{\text{in}}} $$
+
+$$ A\in\mathbb R^{r\times d_{\text{in}}} $$
+
+$$ B\in\mathbb R^{d_{\text{out}}\times r} $$
+
+여기서 $r$은 Rank다.
+
+Forward 연산은 다음과 같다.
+
+$$ Y=XW_0^\top+ \frac{\alpha}{r}XA^\top B^\top $$
+
+기존 Weight는 Freeze하고 $A,B$만 학습한다.
+
+$\frac{\alpha}{r}$로 나누는 것은 Rank $r$을 바꿀 때 Adapter 출력 크기가 함께 변하지 않게 하려는 장치다. $\alpha$를 고정하면 Rank를 키워도 $\frac{\alpha}{r}BA$의 크기가 비슷한 규모로 유지되어, Rank마다 Learning Rate를 처음부터 다시 찾지 않아도 된다. 다만 이 스케일이 Rank가 클 때 학습을 둔하게 만든다는 지적도 있다. Kalajdzievski(2023, rsLoRA)는 $\frac{\alpha}{\sqrt r}$ 스케일을 쓰면 큰 Rank에서 학습이 안정적으로 개선된다고 보였다. Biderman et al.(2024)도 Rank 256 같은 큰 Rank에서는 $\alpha=2r$ 설정이 중요했다고 보고했으므로, 18.2절에서 Rank를 바꾸는 실험을 할 때는 $\alpha$를 함께 정해야 한다.
+
+### 7.2 Gradient 유도
+
+입력과 출력 Gradient를 다음과 같이 정의하자.
+
+$$ X\in\mathbb R^{N\times d_{\text{in}}} $$
+
+$$ G=\frac{\partial\mathcal L}{\partial Y} \in\mathbb R^{N\times d_{\text{out}}} $$
+
+$s=\alpha/r$, $Z=XA^\top$라 하면,
+
+$$ Y=XW_0^\top+sZB^\top $$
+
+Chain Rule을 적용하면,
+
+$$ \boxed{ \nabla_B\mathcal L=sG^\top Z } $$
+
+$$ \boxed{ \nabla_A\mathcal L=sB^\top G^\top X } $$
+
+입력 Gradient는 다음과 같다.
+
+$$ \nabla_X\mathcal L = GW_0+sGBA $$
+
+여기서 중요한 점이 있다.
+
+Base Weight가 Frozen이라고 해서 해당 Layer의 Backward 연산 전체가 사라지는 것은 아니다. 이전 Layer로 Gradient를 전달하기 위한 Input Gradient 계산은 여전히 필요하다.
+
+일반적인 Linear Layer에서 Full Fine-tuning은 Forward, Input Gradient, Weight Gradient에 각각 GEMM을 사용한다. LoRA는 Base Weight Gradient 계산을 생략하지만 나머지 연산과 Adapter 연산은 필요하다.
+
+### 7.3 LoRA 파라미터 계산기
+
+```{ojs}
+viewof lora_d = Inputs.select([1024, 2048, 4096, 5120, 8192], {value: 4096, label: "Linear Layer Hidden Dimension"})
+viewof lora_r = Inputs.range([4, 256], {value: 16, step: 4, label: "LoRA Rank"})
+```
+
+```{ojs}
+{
+  const full = lora_d * lora_d;
+  const lora = 2 * lora_d * lora_r;
+  const mib = 1024 ** 2;
+  return simCards([
+    ["Full Fine-tuning", `${(full / 1e6).toFixed(2)}M`],
+    ["LoRA Parameters", `${(lora / 1e6).toFixed(3)}M`],
+    ["학습 파라미터 비율", `${(100 * lora / full).toFixed(3)}%`],
+    ["Full FP32 Adam States", `${(full * 8 / mib).toFixed(2)} MiB`],
+    ["LoRA FP32 Adam States", `${(lora * 8 / mib).toFixed(2)} MiB`]
+  ]);
+}
+```
+
+Adam의 1차·2차 Moment만 계산한다. Gradient와 Weight는 제외한다.
+
+위 계산기는 정사각 Weight($d\times d$)만 다룬다. 입력 차원이 $d_{\text{in}}$, 출력 차원이 $d_{\text{out}}$인 일반 Linear Layer에서는 $A$가 $r\times d_{\text{in}}$, $B$가 $d_{\text{out}}\times r$이므로 LoRA 파라미터 수가 다음과 같다.
+
+$$ r\,(d_{\text{in}}+d_{\text{out}}) $$
+
+GQA의 K·V Projection이나 MLP의 Projection처럼 직사각 행렬에서는 이 식을 써야 한다.
+
+### 7.4 LoRA는 Catastrophic Forgetting을 해결하는가?
+
+정확히 말하면 **LoRA 자체는 망각을 방지한다고 보장하지 않는다.**
+
+Base Weight가 변경되지 않더라도,
+
+$$ f_{W_0+\Delta W}(x)\neq f_{W_0}(x) $$
+
+이기 때문이다.
+
+다만 LoRA는 다음과 같은 구조적인 장점을 제공한다.
+
+- 업데이트 가능한 파라미터 공간을 제한한다.
+- 기존 Base Model을 그대로 복구할 수 있다.
+- 작업별 Adapter를 독립적으로 관리할 수 있다.
+- Optimizer State와 Gradient 메모리를 크게 줄인다.
+- 여러 전문 모델을 하나의 Base Model 위에서 운영할 수 있다.
+
+Adapter를 끄면 원래 모델을 사용할 수 있다는 것과, Adapter를 켠 상태에서도 일반 능력이 유지된다는 것은 완전히 다른 주장이다.
+
+실험 결과는 "LoRA는 덜 배우고 덜 잊는다"는 쪽이다. Biderman et al.(2024, [*LoRA Learns Less and Forgets Less*](https://arxiv.org/abs/2405.09673))은 Llama-2-7B를 코드 Instruction 데이터(Magicoder-Evol-Instruct-110K)로 4 Epoch 학습한 부록 표에서 다음을 보고했다.
+
+| 방법 | 전문 성능 (HumanEval pass@1) | 원래 영역 능력 (HellaSwag, WinoGrande, ARC-Challenge 평균) |
+| --- | --- | --- |
+| Full Fine-tuning | 0.470 | 0.512 |
+| LoRA (Rank 16) | 0.358 | 0.652 |
+| LoRA (Rank 64) | 0.417 | 0.632 |
+| LoRA (Rank 256) | 0.498 | 0.631 |
+
+낮은 Rank의 LoRA는 전문 성능이 Full Fine-tuning보다 낮은 대신 원래 영역 능력을 더 많이 유지했고, Rank 256에서는 이 설정에서 전문 성능이 Full Fine-tuning과 비슷하면서 원래 영역 능력은 더 높았다. 논문은 Full Fine-tuning의 가중치 변화량 $\Delta W$가 일반적인 LoRA Rank보다 10~100배 높은 Rank를 가진다고 분석했다(분산의 90%를 설명하는 Rank 기준). 이 결과는 Part 16의 가상 그래프(Full Fine-tuning이 전문 성능은 높고 보존 성능은 낮고, LoRA가 그 반대)와 같은 방향이다. 한 모델과 한 데이터셋의 결과이므로 LoRA가 항상 덜 잊는다고 일반화할 수는 없다.
+
+지속학습에서는 Adapter 사이의 간섭을 직접 막으려는 O-LoRA(Wang et al., 2023, 19.2절)도 있다. 새 작업의 LoRA 업데이트 방향을 이전 작업 Adapter가 차지한 Subspace와 직교하도록 Loss로 제약한다. 11장의 Gradient Projection이 Gradient를 이전 작업의 방향에 대해 투영하는 것과 같은 목적을 Adapter의 Subspace에서 달성하는 방법이다.
+
+### 7.5 LoRA 직접 구현
+
+```python
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class LoRALinear(nn.Module):
+    def __init__(self, linear, rank=16, alpha=32):
+        super().__init__()
+
+        self.base = linear
+        self.base.requires_grad_(False)
+
+        self.rank = rank
+        self.scale = alpha / rank
+
+        d_in = linear.in_features
+        d_out = linear.out_features
+
+        self.A = nn.Parameter(
+            linear.weight.new_empty(rank, d_in)
+        )
+        self.B = nn.Parameter(
+            linear.weight.new_zeros(d_out, rank)
+        )
+
+        nn.init.kaiming_uniform_(
+            self.A, a=math.sqrt(5)
+        )
+
+    def forward(self, x):
+        base_output = self.base(x)
+        adapter_output = F.linear(
+            F.linear(x, self.A),
+            self.B,
+        )
+        return base_output + self.scale * adapter_output
+```
+
+초기화에서 $B=0$, $A\neq0$으로 설정하는 이유는 초기 모델의 출력을 변경하지 않으면서 Gradient가 흐를 수 있도록 하기 위해서다.
+
+두 Matrix를 모두 0으로 초기화하면 양쪽 Gradient도 0이 되어 학습이 시작되지 않는다.
+
+### 7.6 QLoRA
+
+QLoRA는 Base Model을 저정밀도로 저장하면서 LoRA Adapter를 학습하는 방식이다.
+
+4-bit는 주로 Base Weight의 저장 정밀도다. 실제 Matrix Multiplication이 모두 4-bit로 실행된다는 의미는 아니다.
+
+QLoRA의 주요 구성 요소는 다음과 같다.
+
+| 기술                  | 역할                                  |
+| ------------------- | ----------------------------------- |
+| NF4                 | 정규분포 형태의 Weight에 적합하도록 설계된 4-bit 표현 |
+| Double Quantization | Quantization Scale 등의 메타데이터도 양자화    |
+| BF16 Compute        | Dequantization 이후 연산 정밀도            |
+| LoRA                | 저정밀 Base Weight 대신 Adapter 학습       |
+| Paged Optimizer     | 메모리 급증에 대응하는 Optimizer 메모리 관리       |
+
+Chapter 1에서 공부했던 것처럼 메모리 사용량 감소가 반드시 학습 속도 향상을 의미하지는 않는다. Dequantization과 Kernel 효율에 따라 QLoRA가 BF16 LoRA보다 느릴 수도 있다.
+
+### 7.7 Full Fine-tuning vs LoRA vs QLoRA
+
+7B 모델, LoRA 학습 파라미터 약 40M(7.8절 설정, 계산은 그 절 끝에 있다), BF16 Weight와 Gradient, FP32 Master Weight 및 Adam State를 가정하자.
+
+**모델 및 Optimizer 관련 메모리 — GB, Activation 제외**
+
+```{ojs}
+{
+  const P = 7e9, L = 40.4e6, GB = 1e9;
+  const setups = [
+    {method: "Full Fine-tuning", w: 2 * P, g: 2 * P, m: 4 * P, a: 8 * P},
+    {method: "LoRA", w: 2 * P + 2 * L, g: 2 * L, m: 4 * L, a: 8 * L},
+    {method: "QLoRA", w: 0.5 * P + 2 * L, g: 2 * L, m: 4 * L, a: 8 * L}
+  ];
+  const parts = [["w", "Weights"], ["g", "Gradients"], ["m", "Master Weights"], ["a", "Adam States"]];
+  const rows = setups.flatMap((s) => parts.map(([k, name]) => ({method: s.method, part: name, gb: s[k] / GB})));
+  const totals = setups.map((s) => ({method: s.method, gb: (s.w + s.g + s.m + s.a) / GB}));
+  return Plot.plot({
+    width: 600,
+    style: {fontSize: "12px"},
+    marginBottom: 44,
+    height: 200,
+    marginLeft: 120,
+    marginRight: 70,
+    x: {labelAnchor: "center", labelOffset: 34, label: "메모리 (GB)", grid: true},
+    y: {label: null, domain: setups.map((s) => s.method)},
+    color: {legend: true, domain: parts.map((p) => p[1])},
+    marks: [
+      Plot.barX(rows, Plot.stackX({y: "method", x: "gb", fill: "part", order: parts.map((p) => p[1])})),
+      Plot.text(totals, {y: "method", x: "gb", text: (d) => `${d.gb.toFixed(2)} GB`, dx: 34, fontWeight: "bold"})
+    ]
+  });
+}
+```
+
+QLoRA는 이상적인 4-bit Weight 크기 기준이다. Quantization Metadata, 비양자화 Layer, Activation, CUDA Workspace 등은 제외한다.
+
+Full Fine-tuning의 메모리 계산은 Chapter 6에서 배웠던 Mixed Precision Adam의 파라미터당 16 bytes 모델을 사용했다. 실제 Optimizer 구현에 따라 Master Weight가 별도로 존재하지 않을 수도 있다.
+
+### 7.8 Hugging Face PEFT 구현
+
+```python
+import torch
+from transformers import (
+    AutoModelForCausalLM,
+    BitsAndBytesConfig,
+)
+from peft import (
+    LoraConfig,
+    get_peft_model,
+    prepare_model_for_kbit_training,
+)
+
+model_id = "Qwen/Qwen2.5-7B-Instruct"
+
+quant_config = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",
+    bnb_4bit_use_double_quant=True,
+    bnb_4bit_compute_dtype=torch.bfloat16,
+)
+
+model = AutoModelForCausalLM.from_pretrained(
+    model_id,
+    quantization_config=quant_config,
+    device_map={"": 0},
+    torch_dtype=torch.bfloat16,
+)
+
+model = prepare_model_for_kbit_training(
+    model,
+    use_gradient_checkpointing=True,
+)
+model.config.use_cache = False
+
+lora_config = LoraConfig(
+    r=16,
+    lora_alpha=32,
+    lora_dropout=0.05,
+    target_modules=[
+        "q_proj", "k_proj", "v_proj", "o_proj",
+        "gate_proj", "up_proj", "down_proj",
+    ],
+    bias="none",
+    task_type="CAUSAL_LM",
+)
+
+model = get_peft_model(model, lora_config)
+model.print_trainable_parameters()
+```
+
+`print_trainable_parameters()`가 출력할 값은 모델 구성에서 직접 계산할 수 있다. Qwen2.5-7B의 구성은 hidden 3584, MLP 중간 차원 18944, Layer 28개, KV Head 4개와 Head 차원 128이다. K·V Projection의 출력 차원은 $4\times128=512$다. 이 값은 Hugging Face 모델 카드의 `config.json`에서 가져온 것이므로 실행하는 체크포인트의 값과 다르면 아래 계산도 달라진다. Rank 16, 7개 Projection 전체에 LoRA를 붙이면 Layer당 파라미터 수가 다음과 같다.
+
+| Projection | $d_{\text{in}}\to d_{\text{out}}$ | $r(d_{\text{in}}+d_{\text{out}})$ |
+| --- | --- | --- |
+| q_proj, o_proj (각 1개) | 3584 → 3584 | 114,688 |
+| k_proj, v_proj (각 1개) | 3584 → 512 | 65,536 |
+| gate_proj, up_proj (각 1개) | 3584 → 18944 | 360,448 |
+| down_proj | 18944 → 3584 | 360,448 |
+
+합계는 $2\times114{,}688+2\times65{,}536+3\times360{,}448=1{,}441{,}792$이고, 28개 Layer를 곱하면 40,370,176개(약 40.4M)다. BF16으로 저장하면 약 80.7MB다. `q_proj`와 `v_proj`에만 적용하면 Layer당 $114{,}688+65{,}536=180{,}224$개, 전체 5,046,272개(약 5.0M)이므로 어떤 모듈에 붙이느냐에 따라 8배 차이가 난다. 참고로 Qwen2.5-7B의 전체 파라미터 수는 약 7.6B이며, 이 책에서 쓰는 "7B"는 근사값이다.
+
+이 방식은 단일 GPU 학습을 가정한다. FSDP나 ZeRO를 함께 사용하려면 Quantized Weight의 Storage Dtype과 Sharding 호환성을 별도로 고려해야 한다.
+
+## Part 12. Adapter Routing
+
+지금까지의 방법들은 하나의 파라미터 집합에 여러 능력을 보존하려고 했다.
+
+그렇다면 아예 작업별 파라미터를 분리하면 어떨까?
+
+### 12.1 Multi-Adapter Architecture
+
+```{mermaid}
+flowchart LR
+  Q["요청"] --> R{"Router"}
+  R -->|일반 요청| B0["Base Model"]
+  R -->|코딩 요청| B1["Base Model + Code Adapter"]
+  R -->|수학 요청| B2["Base Model + Math Adapter"]
+  R -->|의료 요청| B3["Base Model + Medical Adapter"]
+```
+
+일반 요청에는 Base Model을 그대로 사용하고, 전문 요청에는 해당 Adapter를 활성화한다.
+
+이렇게 하면 일반 능력을 보존하기 위해 모든 전문 Adapter를 동일한 파라미터에 통합할 필요가 없다.
+
+### 12.2 Hard Routing과 Soft Routing
+
+Hard Routing은 하나의 Adapter를 선택한다.
+
+$$ i^*=\arg\max_i R_i(x) $$
+
+$$ y=W_0x+\Delta W_{i^*}x $$
+
+Soft Routing은 여러 Adapter의 출력을 가중합한다.
+
+$$ \pi(x)=\operatorname{softmax}(R(x)) $$
+
+$$ \boxed{ y=W_0x+ \sum_i\pi_i(x)B_iA_ix } $$
+
+Chapter 9에서 공부한 MoE와 구조적으로 유사하다.
+
+| 구분            | MoE                   | Adapter Routing          |
+| ------------- | --------------------- | ------------------------ |
+| Expert        | 주로 FFN 전체             | Low-rank Adapter         |
+| Shared Weight | Attention 등           | Base Model 대부분           |
+| Routing 단위    | 일반적으로 Token           | Request, Sequence, Token |
+| 학습 방식         | Joint Expert Training | 독립 Fine-tuning도 가능       |
+| 추가 파라미터       | 상대적으로 큼               | 상대적으로 작음                 |
+
+### 12.3 Router Gradient
+
+Adapter 출력을 $a_i$, Router Logit을 $r_i$라고 하자.
+
+$$ y=y_0+\sum_i\pi_i a_i $$
+
+$$ \pi_i=\operatorname{softmax}(r)_i $$
+
+Softmax 미분을 적용하면,
+
+$$ \frac{\partial y}{\partial r_j} = \pi_j \left( a_j-\sum_i\pi_i a_i \right) $$
+
+따라서,
+
+$$ \frac{\partial\mathcal L}{\partial r_j} = \pi_j \left\langle \nabla_y\mathcal L, a_j-\sum_i\pi_i a_i \right\rangle $$
+
+Router는 현재 Adapter 조합보다 특정 Adapter가 Loss를 더 감소시키는 방향으로 학습된다.
+
+### 12.4 Soft Adapter Routing 구현
+
+```python
+import torch
+import torch.nn as nn
+
+
+class RoutedLoRALinear(nn.Module):
+    def __init__(
+        self,
+        base,
+        rank=16,
+        num_adapters=4
+    ):
+        super().__init__()
+
+        self.base = base
+        self.base.requires_grad_(False)
+
+        d_in = base.in_features
+        d_out = base.out_features
+
+        self.router = nn.Linear(
+            d_in, num_adapters
+        )
+
+        self.A = nn.Parameter(
+            torch.randn(
+                num_adapters, rank, d_in
+            ) * 0.01
+        )
+        self.B = nn.Parameter(
+            torch.zeros(
+                num_adapters, d_out, rank
+            )
+        )
+
+    def forward(self, x):
+        base_output = self.base(x)
+
+        gate = torch.softmax(self.router(x), dim=-1)
+
+        z = torch.einsum("...i,eri->...er", x, self.A)
+        adapter_outputs = torch.einsum("...er,eor->...eo", z, self.B)
+
+        mixed = (gate.unsqueeze(-1) * adapter_outputs).sum(dim=-2)
+
+        return base_output + mixed
+```
+
+이 구현은 모든 Adapter를 계산하는 Dense Soft Routing이다. 실제 Serving에서는 Top-k Routing, Grouped GEMM, Request 단위 Adapter 선택 등이 더 효율적일 수 있다.
+
+### 12.5 Serving 관점에서의 Multi-LoRA
+
+Chapter 4의 Model Serving Engine과 연결해 보자.
+
+Base Model 하나를 GPU에 올리고 여러 요청이 각기 다른 Adapter를 사용하도록 만들 수 있다.
+
+```{mermaid}
+flowchart TB
+  subgraph REQ["동시에 처리되는 요청"]
+    direction LR
+    R1["Request 1<br/>Code LoRA"]
+    R2["Request 2<br/>Math LoRA"]
+    R3["Request 3<br/>Base Model"]
+    R4["Request 4<br/>Code LoRA"]
+  end
+  K["<b>Continuous Batching + Multi-LoRA Kernel</b><br/>공유 Base GEMM + 요청별 Low-rank 연산"]
+  R1 --> K
+  R2 --> K
+  R3 --> K
+  R4 --> K
+```
+
+예를 들어 7B BF16 모델의 Weight가 14GB이고 각 Adapter가 약 80MB(7.8절 설정의 40.4M 파라미터를 BF16으로 저장)라면, 10개의 전문 모델을 별도로 저장할 경우 140GB가 필요하지만 공유 Base와 Adapter 방식은 약 14.8GB로 Weight를 표현할 수 있다.
+
+물론 KV Cache, Activation, Adapter Kernel Workspace는 별도다.
+
+또한 Adapter가 다르면 같은 입력 Token이라도 내부 Hidden State와 KV Cache가 달라질 수 있다. Prefix Cache를 재사용할 때 Adapter ID와 Version을 Cache Key에 포함해야 하는 이유다.
+
+## Part 16. Distillation과 다른 모델 최적화 기법 비교
+
+지금까지 배운 내용을 정리하면 모델 최적화에는 서로 다른 축이 존재한다.
+
+| 기법                     | Weight 수       | Weight precision | 실행 횟수            | 재학습 |
+| ---------------------- | -------------- | ---------------- | ---------------- | --- |
+| Quantization           | 동일             | 감소               | 동일               | 선택적 |
+| Pruning                | 유효 Weight 감소   | 대체로 동일           | 구조에 따라 다름        | 선택적 |
+| Knowledge Distillation | 감소 가능          | 독립적              | 감소 가능            | 필요  |
+| Step Distillation      | 동일 가능          | 독립적              | 감소               | 필요  |
+| LoRA                   | Base Weight 동일 | 독립적              | 대체로 동일           | 필요  |
+| Speculative Decoding   | Target 동일      | 독립적              | Target 호출 감소 가능  | 선택적 |
+| Kernel Fusion          | 동일             | 동일               | Kernel launch 감소 | 불필요 |
+
+### 16.1 모델 추론 비용을 줄이는 서로 다른 축
+
+```{ojs}
+{
+  const rows = [
+    {axis: "Model size", tech: "Distillation · Pruning", v: 3},
+    {axis: "Bytes per weight", tech: "Quantization", v: 3},
+    {axis: "Model evaluations", tech: "Step Distillation · Speculative Decoding", v: 3},
+    {axis: "Memory traffic / overhead", tech: "FlashAttention · Fusion · CUDA Graph", v: 3}
+  ];
+  return Plot.plot({
+    height: 210,
+    marginLeft: 170,
+    x: {axis: null, domain: [0, 3]},
+    y: {label: null, domain: rows.map((d) => d.axis)},
+    marks: [
+      Plot.barX(rows, {y: "axis", x: "v", fill: "#dbe7f3"}),
+      Plot.text(rows, {y: "axis", x: 0, text: "tech", textAnchor: "start", dx: 8, fontSize: 12})
+    ]
+  });
+}
+```
+
+각 기법이 주로 최적화하는 자원을 나타낸 개념도다. 막대 길이는 실제 성능 개선 수치가 아니다.
+
+예를 들어 70B Teacher에서 7B Student를 Distillation한 후 Student를 INT4로 Quantization하고 vLLM으로 Serving할 수 있다.
+
+Diffusion 모델이라면:
+
+```text
+Base diffusion model
+    ↓
+Step distillation
+    ↓
+Weight quantization
+    ↓
+Attention / GEMM kernel optimization
+    ↓
+Serving optimization
+```
+
+서로 다른 병목을 해결하므로 여러 기법을 결합할 수 있다.
+
+다만 각 단계에서 발생하는 품질 저하와 성능 개선이 독립적이지는 않다.
+
+## Part 17. 실무 Distillation 전략 선택
+
+### 17.1 어떤 Distillation을 사용해야 하는가?
+
+#### Distillation Strategy Planner
+
+```{ojs}
+viewof plan_access = Inputs.radio(
+  ["Weight와 전체 Logit에 접근 가능", "생성된 응답에만 접근 가능", "외부 Teacher 없이 기존 모델만 보유"],
+  {value: "Weight와 전체 Logit에 접근 가능", label: "Teacher 접근 권한"}
+)
+viewof plan_goal = Inputs.radio(
+  ["작은 LLM으로 모델 압축", "Reasoning 및 Coding 능력 이전", "특정 Domain에 특화", "이미지 생성 Sampling step 감소"],
+  {value: "Reasoning 및 Coding 능력 이전", label: "주요 목적"}
+)
+viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단일 GPU", label: "학습 자원"})
+```
+
+```{ojs}
+{
+  const W = "Weight와 전체 Logit에 접근 가능";
+  const R = "생성된 응답에만 접근 가능";
+  const strategies = {
+    [W]: {
+      "작은 LLM으로 모델 압축": "Hard-label CE와 Forward KL Logit Distillation을 함께 사용하고, 필요하면 Feature distillation을 추가한다.",
+      "Reasoning 및 Coding 능력 이전": "검증된 Reasoning 데이터로 Student를 초기 SFT한 후 Forward KL과 On-policy KD를 비교한다.",
+      "특정 Domain에 특화": "Domain 데이터에서 Logit KD를 수행하고, 기존 모델 KL과 Replay data로 일반 능력을 보존한다.",
+      "이미지 생성 Sampling step 감소": "Teacher의 여러 Solver step을 Student의 한 step으로 근사하는 Progressive 또는 Consistency Distillation부터 시작한다."
+    },
+    [R]: {
+      "작은 LLM으로 모델 압축": "Teacher 응답을 생성해 Sequence-level KD(SFT)로 학습한다. Tokenizer가 달라도 적용할 수 있다.",
+      "Reasoning 및 Coding 능력 이전": "Teacher 풀이를 여러 번 생성하고 Verifier를 통과한 풀이만 남기는 Rejection sampling 데이터로 SFT한다.",
+      "특정 Domain에 특화": "Domain Prompt에 대한 Teacher 응답으로 Sequence-level KD를 수행하고, Replay data로 일반 능력을 보존한다.",
+      "이미지 생성 Sampling step 감소": "Teacher가 생성한 이미지 분포를 맞추는 Distribution Matching 또는 Adversarial Distillation을 검토한다."
+    },
+    other: {
+      "작은 LLM으로 모델 압축": "기존 모델을 Teacher로 고정하고 더 작은 Student에 Logit KD를 적용한다.",
+      "Reasoning 및 Coding 능력 이전": "기존 모델의 여러 Sampling 결과 중 검증을 통과한 풀이로 Self-Distillation을 수행한다.",
+      "특정 Domain에 특화": "기존 모델을 Teacher로 고정하고 새 Task loss에 KL Regularization을 더해 Catastrophic Forgetting을 줄인다.",
+      "이미지 생성 Sampling step 감소": "기존 모델 자신을 Teacher로 삼아 Progressive 또는 Consistency Distillation으로 Step 수를 줄인다."
+    }
+  };
+  const table = strategies[plan_access] ?? strategies.other;
+  const resource = plan_res === "단일 GPU"
+    ? "단일 GPU에서는 작은 Teacher, LoRA, Quantized teacher 또는 Offline cache부터 시작하는 것이 현실적이다."
+    : "Multi-GPU Cluster에서는 Rollout, Teacher scoring, Student training을 별도 Pool로 나누는 구성을 검토한다.";
+  return html`<div class="sim-card"><div class="sim-label">초기 실험 전략</div><p style="margin:0.3rem 0">${table[plan_goal]}</p><p style="margin:0.3rem 0">${resource}</p></div>`;
+}
+```
+
+### 17.2 Hyperparameter 선택
+
+처음부터 복잡한 방법을 사용하기보다는 다음과 같은 실험 공간을 설정하는 것이 좋다.
+
+| Hyperparameter        | 초기 탐색 후보                    |
+| --------------------- | --------------------------- |
+| Temperature           | 1, 2, 4                     |
+| KD loss weight        | 0.25, 0.5, 0.75, 1          |
+| Divergence            | Forward KL, Reverse KL, JSD |
+| Student rollout ratio | 0, 0.25, 0.5, 1             |
+| Feature loss weight   | 0, 0.01, 0.1                |
+| Top-K cache           | 32, 64, 128                 |
+| Teacher precision     | BF16, INT8, INT4            |
+| Training method       | Full FT, LoRA               |
+
+이 값들은 보편적인 최적값이 아니라 Ablation study를 위한 시작점이다.
+
+특히 Teacher의 Temperature와 Student의 초기 성능, Dataset 품질, 모델 크기 차이에 따라 최적 설정이 달라진다.
+
+### 17.3 실패 사례와 해결 방향
+
+| 관측된 문제                 | 가능한 원인                         | 해결 방향                               |
+| ---------------------- | ------------------------------ | ----------------------------------- |
+| KD loss 감소, Task 성능 정체 | Teacher imitation과 Task 목표 불일치 | Hard-label loss 및 평가 개선             |
+| Student가 획일적인 답변 생성    | Mode collapse                  | Forward KL, JSD, 다양성 데이터            |
+| Reasoning 답변이 길어지기만 함  | 풀이 형식 모방                       | 정답 검증, 길이별 평가                       |
+| 일반 능력 하락               | Domain 편향                      | Replay, 기존 모델 KL                    |
+| 학습 OOM                 | Vocabulary Logits              | Chunked/fused KL, TP                |
+| Teacher GPU가 병목        | Teacher Forward 비용             | Offline cache, batching             |
+| Rollout이 느림            | Decode memory bandwidth        | Continuous batching, Serving engine |
+| On-policy 학습 불안정       | 낮은 초기 Student 품질               | SFT warm start                      |
+| Diffusion 품질 저하        | 큰 Step의 근사 오류                  | Progressive schedule, 추가 Loss       |
+| 모델 크기 감소에도 속도 정체       | Kernel/shape 비효율               | Roofline 및 GPU profiling            |
+
+### 13.1 전문화의 목적부터 구분해야 한다
+
+모델을 특정 분야에 특화한다는 표현에는 여러 가지 다른 목적이 포함된다.
+
+| 목적        | 예시              | 적합한 접근                  |
+| --------- | --------------- | ----------------------- |
+| 새로운 사실 제공 | 사내 문서, 최신 제품 정보 | RAG                     |
+| 전문 용어 이해  | 의료·법률 문서        | Continued Pre-training  |
+| 작업 능력 향상  | 코드 작성, 수학 풀이    | SFT, RL, Distillation   |
+| 출력 형식 변경  | JSON, 보고서       | SFT, LoRA               |
+| 특정 선호 학습  | 응답 스타일          | Preference Optimization |
+| 여러 분야 분리  | 의료·법률·코딩 서비스    | Adapter Routing         |
+
+특히 새로운 정보를 기억하게 만드는 것과 새로운 능력을 학습시키는 것은 구분해야 한다.
+
+사내 문서가 매일 변경된다면 Fine-tuning으로 모든 정보를 기억시키는 것보다 RAG가 적절할 수 있다. 반대로 특정 분야의 문제 해결 방식이나 추론 패턴을 학습시키려면 Fine-tuning이 필요할 수 있다.
+
+## Part 17. 실무에서 어떤 방법을 선택해야 하는가?
+
+| 상황                         | 우선 고려할 방법                                 |
+| -------------------------- | ----------------------------------------- |
+| GPU 메모리가 부족함               | QLoRA                                     |
+| 기존 일반 데이터를 확보할 수 있음        | Replay + LoRA                             |
+| 기존 데이터는 없지만 Base Model은 있음 | KL Regularization, LwF                    |
+| 작업별 독립적인 모델 운영 가능          | Adapter Routing                           |
+| 이미 학습된 여러 전문 모델이 있음        | Task Arithmetic, TIES, DARE               |
+| 학습을 마친 모델의 망각이 큼            | Weight Interpolation(WiSE-FT), LoRA Scale 축소 |
+| Instruct Model을 DAPT로 전문화함      | Base → DAPT → SFT, Chat Vector            |
+| Gradient 충돌이 직접 관찰됨        | PCGrad, A-GEM                             |
+| 작은 모델의 순차적 학습              | EWC                                       |
+| 최신 사실을 지속적으로 반영해야 함        | RAG                                       |
+| 하나의 모델에 여러 능력이 필요함         | Multi-task Learning, Replay, Distillation |
+
+실제 LLM 전문화 프로젝트에서 처음부터 EWC, PCGrad, TIES 등을 전부 적용할 필요는 없다. 다음 순서로 실험하는 것이 합리적이다.
+
+- 01 **Base Model Evaluation**  
+  기존 능력과 전문 분야 성능 측정
+- 02 **Vanilla LoRA / QLoRA**  
+  가장 단순한 전문화 Baseline 확보, Learning Rate·학습 길이·Early Stopping과 Weight Interpolation부터 조정
+- 03 **LoRA + Experience Replay**  
+  일반 데이터 비율에 따른 망각 비교
+- 04 **LoRA + Replay + KL**  
+  Teacher 분포 보존의 추가 효과 확인
+- 05 **Gradient / Fisher Analysis**  
+  어떤 Layer와 작업에서 충돌하는지 분석
+- 06 **Merging 또는 Adapter Routing**  
+  여러 전문 능력의 결합 및 분리 실험
+- 07 **Pareto-based Model Selection**  
+  일반 능력, 전문 능력, Serving 비용을 함께 평가
+
+이렇게 해야 어떤 기술이 실제로 성능 향상에 기여했는지 Ablation Study를 통해 구분할 수 있다.
+
+## 핵심 정리
+
+| 개념                  | 핵심 공식                                         |
+| ------------------- | --------------------------------------------- |
+| Break-even          | $C_{KD}/(C_T-C_S)$                       |
+
+| 개념                    | 핵심 수식                                                        |
+| --------------------- | ------------------------------------------------------------ |
+| LoRA                  | $W'=W_0+\frac{\alpha}{r}BA$                              |
+| Adapter Routing       | $y=W_0x+\sum_i\pi_iB_iA_ix$                              |
+
+## 이해도 확인
+
+**6. LoRA를 적용하면 일반 능력이 반드시 보존되는가?**
+
+- 그렇다. Base Weight가 Frozen이기 때문이다.
+- 그렇다. Rank가 작기 때문이다.
+- 아니다. Adapter가 모델의 출력 함수를 변경할 수 있다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 아니다. Adapter가 모델의 출력 함수를 변경할 수 있다.
+
+해설(7.4절): Base Weight가 변하지 않아도 $f_{W_0+\Delta W}(x)\neq f_{W_0}(x)$이므로 LoRA 자체는 망각 방지를 보장하지 않는다.
+
+:::
+
+**7. 4096×4096 Weight에 Rank 16 LoRA를 적용하면 학습 파라미터는?**
+
+- 131,072개
+- 65,536개
+- 16,777,216개
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 131,072개
+
+해설(7.3절): LoRA 파라미터는 $A$($16\times4096$)와 $B$($4096\times16$)를 합친 $2\times4096\times16=131{,}072$개다. 16,777,216개는 Full Fine-tuning의 파라미터 수다.
+
+:::
+
+**8. QLoRA의 4-bit Weight는 무엇을 의미하는가?**
+
+- 모든 학습 연산이 4-bit다.
+- 주로 Base Weight의 저장 정밀도를 줄인다.
+- LoRA Gradient도 반드시 4-bit다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 주로 Base Weight의 저장 정밀도를 줄인다.
+
+해설(7.6절): 4-bit는 주로 Base Weight의 저장 정밀도이며, 실제 연산은 Dequantization 이후 BF16 등으로 수행된다.
+
+:::
+
+**12. Adapter Routing이 활성화된 Serving에서 Prefix Cache를 관리할 때 중요한 것은?**
+
+- 모든 Adapter가 KV Cache를 무조건 공유한다.
+- Tokenizer만 같으면 모든 Cache를 공유할 수 있다.
+- Adapter ID 및 Version에 따른 Cache 분리가 필요하다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Adapter ID 및 Version에 따른 Cache 분리가 필요하다.
+
+해설(12.5절): Adapter가 다르면 같은 입력 Token이라도 Hidden State와 KV Cache가 달라질 수 있으므로 Prefix Cache의 Key에 Adapter ID와 Version을 포함해야 한다.
+
+:::
+
+## 참고 자료
+
+### 19.2 Parameter-Efficient Fine-tuning
+
+| 연도   | 논문                                                                                                                            | 핵심 내용                          |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| 2019 | [Parameter-Efficient Transfer Learning for NLP](https://arxiv.org/abs/1902.00751)                      | Adapter                        |
+| 2021 | [LoRA](https://arxiv.org/abs/2106.09685)                                                               | Low-rank Adaptation            |
+| 2023 | [QLoRA](https://arxiv.org/abs/2305.14314)                                                              | 4-bit Base Model Fine-tuning   |
+| 2024 | [DoRA](https://arxiv.org/abs/2402.09353)                                                               | Weight Magnitude와 Direction 분리 |
+
+### 19.4 Gradient 및 Domain Adaptation
+
+| 연도   | 논문                                                                                                  | 핵심 내용                     |
+| ---- | --------------------------------------------------------------------------------------------------- | ------------------------- |
+| 2021 | [AdapterFusion](https://arxiv.org/abs/2005.00247)                            | 여러 Adapter의 능력 결합         |

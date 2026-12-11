@@ -5,4 +5,713 @@ execute:
 
 # Chapter 6. Tool과 단일 Agent {#sec-tools-agents}
 
-이 장은 작성 중이다.
+### 2.3 Tool Calling의 내부 원리
+
+Tool Calling은 특별한 하드웨어 기능이 아니다.
+
+결국 Transformer가 생성하는 Token을 구조화된 함수 호출 형태로 해석하는 것이다.
+
+```json
+{
+  "name": "get_container_status",
+  "arguments": {
+    "container": "api-server"
+  }
+}
+```
+
+모델은 호출할 도구와 인자를 생성한다.
+
+실제 함수 실행은 Agent Runtime의 책임이다.
+
+$$ p_\theta(a|h) = p_\theta(\text{tool name},\text{arguments}|h) $$
+
+모델이 Tool의 존재를 아는 방식은 단순하다. Chat Template이 Tool Schema를 System 영역에 텍스트로 이어 붙이고, 모델은 Fine-tuning 단계에서 이 형식과 호출 특수 Token을 학습해 둔 상태다. 아래는 모델마다 다른 Template을 단순화한 예시다.
+
+```text
+<|system|>
+사용할 수 있는 Tool 목록이다. 호출할 때는 JSON으로 답한다.
+[{"name": "get_container_status", "description": "컨테이너 상태 조회",
+  "parameters": {"type": "object",
+                 "properties": {"container": {"type": "string"}},
+                 "required": ["container"]}}]
+<|user|>
+api-server 상태를 알려줘.
+<|assistant|>
+```
+
+따라서 Tool Schema도 Context의 일부이고, Tool이 많을수록 매 호출의 Prefill Token이 늘어난다. 9.1절 그래프의 "Tool Schemas" 비중과 7.3절에서 MCP Tool이 많을 때의 Context 비용이 여기서 나온다.
+
+Tool Schema를 제공하고 Constrained Decoding을 사용하면 출력 형식을 제한할 수 있다.
+
+Chapter 3에서 공부한 Vocabulary Logits가 다음과 같다면,
+
+$$ z_t\in\mathbb R^V $$
+
+현재 JSON Grammar 상태에서 허용되는 Token 집합을 $A_t$라고 할 때,
+
+$$ z'_{t,i}= \begin{cases} z_{t,i}&i\in A_t\\ -\infty&i\notin A_t \end{cases} $$
+
+이후 Softmax와 Sampling을 수행한다.
+
+$A_t$를 매 Step 계산하는 일은 생각보다 어렵다. 첫째, Grammar는 문자 단위로 정의되지만 BPE Token 하나가 `{"` 처럼 여러 문자와 여러 Grammar 기호에 걸치므로, Token을 문자열로 풀어서 현재 Grammar 상태에서 끝까지 유효한지 검사해야 한다. 둘째, Vocabulary가 10만 개 이상이므로 매 Step 모든 Token을 검사하면 Decode가 느려진다. 이를 줄이는 방법이 Outlines의 FSM 기반 Index(Grammar 상태별로 허용 Token 집합을 미리 만들어 둔다)와 XGrammar의 사전 계산 Mask(문맥과 무관하게 판정되는 Token은 Mask를 미리 계산하고 일부 Token만 실행 중에 검사한다)이며, 둘 다 vLLM과 SGLang 같은 Serving Engine에 통합되어 있다. 2.4절 코드의 `"strict": True`가 이 기능을 요청하는 설정이다.
+
+다만 JSON Schema를 만족한다는 것과 올바른 도구를 선택했다는 것은 별개의 문제다.
+
+형식 검증, 의미 검증, 권한 검증이 모두 필요하다.
+
+## Part 1. AI Agent의 본질
+
+### 1.1 LLM과 Agent는 무엇이 다른가?
+
+LLM 자체는 기본적으로 조건부 확률 분포를 계산하는 함수다.
+
+$$ p_\theta(y_t|x,y_{<t}) $$
+
+입력 Token을 받아 다음 Token의 확률을 계산한다.
+
+반면 Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
+
+**일반 LLM**
+
+```{mermaid}
+flowchart LR
+  I[Input] --> L[LLM] --> O[Output]
+```
+
+**AI Agent**
+
+```{mermaid}
+flowchart LR
+  G[Goal / Input] --> L[LLM<br/>의사결정]
+  L -->|Action| T[Tool 실행]
+  T --> E[External Environment]
+  E -->|Observation| L
+  L -->|완료| O[Output]
+```
+
+Agent는 한 번의 추론으로 끝나는 것이 아니라 행동의 결과를 관찰하고 다음 행동을 결정할 수 있다.
+
+예를 들어 Codex 같은 코딩 Agent가 작업을 수행한다고 생각해 보자.
+
+단순한 LLM이라면 코드를 생성하고 끝난다. 코딩 Agent는 파일을 읽고, 코드를 수정하고, 터미널 명령을 실행하고, 테스트 결과를 확인하고, 오류를 수정하는 과정을 반복할 수 있다.
+
+LLM은 Agent의 구성 요소이지 Agent 전체가 아니다.
+
+### 1.2 Agent의 수학적 모델링
+
+Agent는 강화학습에서 사용하는 MDP 또는 POMDP의 관점으로 해석할 수 있다.
+
+MDP는 다음과 같이 정의한다.
+
+$$ \mathcal M=(\mathcal S,\mathcal A,P,R,\gamma) $$
+
+| 기호           | 의미                | 코딩 Agent 예시           |
+| ------------ | ----------------- | --------------------- |
+| $s_t$    | Environment State | Repository, 파일, 실행 환경 |
+| $a_t$    | Action            | 파일 수정, 명령 실행          |
+| $P$      | State Transition  | 명령 실행 후 상태 변화         |
+| $R$      | Reward            | 테스트 통과, 작업 완료         |
+| $\gamma$ | Discount Factor   | 미래 보상의 할인율            |
+| $\pi$    | Policy            | 다음 행동을 결정하는 LLM       |
+
+Agent는 Policy에 따라 행동한다.
+
+$$ a_t\sim\pi_\theta(a|s_t) $$
+
+환경은 행동에 따라 변화한다.
+
+$$ s_{t+1}\sim P(s'|s_t,a_t) $$
+
+최적화 목표는 다음과 같이 표현할 수 있다.
+
+$$ \boxed{ J(\pi)= \mathbb E_\pi \left[ \sum_{t=0}^{T}\gamma^t r_t \right] } $$
+
+하지만 실제 Agent는 환경의 전체 상태를 알 수 없다. Repository 전체를 항상 Context에 넣을 수 없고 외부 시스템의 내부 상태도 알 수 없기 때문이다.
+
+따라서 POMDP(Partially Observable Markov Decision Process)가 더 적합한 모델인 경우가 많다.
+
+$$ o_t\sim O(o|s_t) $$
+
+Agent는 실제 상태 $s_t$ 대신 관측값 $o_t$와 이전 행동 기록을 바탕으로 다음 행동을 선택한다.
+
+$$ a_t\sim\pi_\theta(a|h_t) $$
+
+$$ h_t=(o_0,a_0,o_1,\ldots,o_t) $$
+
+여기서 History를 어떻게 압축하고 관리할 것인지가 뒤에서 공부할 Context Engineering 문제로 이어진다.
+
+### 1.3 Agent의 내부 구성 요소
+
+```{mermaid}
+flowchart TB
+  U["User Goal"] --> RT
+  subgraph RT["Agent Runtime"]
+    direction TB
+    LLM["<b>LLM / Decision Policy</b><br/>Planning · Reasoning · Action Selection"]
+    CM["<b>Context Manager</b><br/>입력 정보 구성"]
+    MEM["<b>Memory</b><br/>작업 및 장기 기억"]
+    TR["<b>Tool Registry</b><br/>사용 가능한 도구"]
+    EX["<b>Executor</b><br/>실제 행동 수행"]
+    EV["<b>Evaluator</b><br/>결과 검증"]
+    GR["<b>Guardrails</b><br/>권한 및 안전 제어"]
+    CM --> LLM
+    MEM --> CM
+    TR --> LLM
+    LLM --> GR --> EX
+    EX --> EV
+    EV --> MEM
+  end
+  EX <--> ENV["<b>External Environment</b><br/>Filesystem · Browser · API · Database · Terminal"]
+```
+
+Planning, Memory, Tool Execution, 권한 관리가 모두 LLM 내부에서 이루어지지는 않는다. 상당 부분은 일반적인 Python, Rust, TypeScript 프로그램과 데이터베이스, Queue, State Machine으로 구현한다.
+
+## Part 2. Agent의 내부 실행 알고리즘
+
+### 2.1 Agent Loop
+
+대부분의 LLM Agent는 다음과 같은 반복 실행 구조로 설명할 수 있다.
+
+$$ \text{Observe} \rightarrow \text{Decide} \rightarrow \text{Act} \rightarrow \text{Observe} $$
+
+```{mermaid}
+flowchart LR
+  S([Task 시작]) --> O["Observe<br/>Context 구성"]
+  O --> D["Decide<br/>LLM이 다음 행동 선택"]
+  D --> A["Act<br/>Tool 실행"]
+  A -->|Observation| O
+  D -->|작업 완료| F([최종 결과])
+  A -->|최대 실행 횟수 · Timeout 초과| X([중단])
+```
+
+일반적인 프로그램에서는 개발자가 다음에 실행할 함수를 결정한다. Agent에서는 LLM이 실행할 함수를 동적으로 선택할 수 있다.
+
+실제 Runtime에는 최대 실행 횟수, Timeout, 권한 검증, 오류 복구 등의 종료 조건도 필요하다.
+
+### 2.2 ReAct
+
+2022년에 공개된 ReAct 논문은 Reasoning과 Acting을 결합하는 Agent 패턴을 제안했다.
+
+- Reasoning: 현재 상황을 분석하고 다음 행동을 결정한다.
+- Action: 외부 도구를 실행한다.
+- Observation: 실행 결과를 받아 다음 의사결정에 반영한다.
+
+예를 들어 서버 장애를 해결하는 Agent라면 다음과 같이 행동할 수 있다.
+
+| Step | Action         | Observation      |
+| ---- | -------------- | ---------------- |
+| 1    | 서버 상태 조회       | HTTP 502         |
+| 2    | 컨테이너 상태 조회     | API Container 종료 |
+| 3    | 로그 조회          | Database 연결 실패   |
+| 4    | DB 상태 조회       | PostgreSQL 정상    |
+| 5    | 환경변수 설정 확인     | 잘못된 DB Host 발견   |
+| 6    | 수정안 생성 및 승인 요청 | 사용자 승인 대기        |
+| 7    | 수정 및 검증        | HTTP 200         |
+
+이 과정은 하나의 긴 답변을 생성하는 것과 다르다. 실제 환경에서 얻은 새로운 정보가 다음 추론의 입력으로 들어간다.
+
+ReAct를 구현하기 위해 모델의 비공개 내부 Chain of Thought를 추출할 필요는 없다. 구조화된 행동 결정, 도구 호출 및 관측 기록만으로도 Agent Loop를 구현할 수 있다.
+
+### 2.4 Agent Runtime 직접 구현
+
+프레임워크 없이 OpenAI Python SDK를 사용해 최소한의 Tool Calling Loop를 구현해 보자.
+
+```bash
+uv venv
+source .venv/bin/activate
+uv pip install openai pydantic
+```
+
+```python
+import os
+import json
+from openai import OpenAI
+from pydantic import BaseModel
+
+client = OpenAI()
+MODEL = os.environ["AGENT_MODEL"]
+
+
+class CalculatorArgs(BaseModel):
+    a: float
+    b: float
+
+
+def add(a: float, b: float):
+    return a + b
+
+
+tools = [
+    {
+        "type": "function",
+        "name": "add",
+        "description": "Add two numbers.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "a": {"type": "number"},
+                "b": {"type": "number"},
+            },
+            "required": ["a", "b"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    }
+]
+
+
+def run_agent(user_input: str, max_steps: int = 5):
+    messages = [{"role": "user", "content": user_input}]
+
+    for _ in range(max_steps):
+        response = client.responses.create(
+            model=MODEL,
+            input=messages,
+            tools=tools,
+        )
+        messages += response.output
+
+        tool_calls = [
+            item
+            for item in response.output
+            if item.type == "function_call"
+        ]
+        if not tool_calls:
+            return response.output_text
+
+        for call in tool_calls:
+            args = CalculatorArgs.model_validate_json(
+                call.arguments
+            )
+            result = add(args.a, args.b)
+            messages.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": call.call_id,
+                    "output": json.dumps({"result": result}),
+                }
+            )
+
+    raise RuntimeError("Max steps exceeded")
+
+
+print(run_agent("What is 12.5 + 30?"))
+```
+
+이것이 Agent Framework의 가장 기본적인 핵심 구조다.
+
+실제 프레임워크는 여기에 비동기 실행, Streaming, Checkpoint, Handoff, Guardrails, Tracing 등을 추가한다.
+
+### 7.3 MCP와 A2A
+
+| 프로토콜          | 주된 목적                      |
+| ------------- | -------------------------- |
+| MCP           | Agent와 외부 Tool·Resource 연결 |
+| A2A           | 독립적인 Agent 사이의 작업 및 메시지 교환 |
+| HTTP/gRPC     | 일반적인 서비스 간 통신              |
+| Message Queue | 비동기 작업 전달 및 재시도            |
+
+MCP와 A2A는 경쟁 관계라기보다 서로 다른 계층을 담당하는 프로토콜로 볼 수 있다.
+
+```{mermaid}
+flowchart LR
+  A["Agent A"] <-->|A2A| B["Agent B"]
+  A -->|MCP| G["GitHub / Files"]
+  B -->|MCP| D["Database / Search"]
+```
+
+#### MCP: Agent와 Tool의 연결
+
+MCP(Model Context Protocol)는 Anthropic이 2024년 11월에 공개했고, 2025년 12월 Linux Foundation 산하의 [Agentic AI Foundation(AAIF)](https://www.anthropic.com/news/donating-the-model-context-protocol-and-establishing-of-the-agentic-ai-foundation)에 기증되었다. 2026년 12월 기준 현재 사양은 [2026-07-28 버전](https://modelcontextprotocol.io/specification/2026-07-28)이다.
+
+| 구성 요소 | 역할 | 예시 |
+| --- | --- | --- |
+| Host | 사용자와 LLM을 담은 Application | 코딩 Agent, IDE, Chat 앱 |
+| Client | Host 안에서 Server 하나와 연결을 담당하는 Connector | Server마다 하나씩 생성 |
+| Server | Tool·데이터를 제공하는 별도 프로세스나 서비스 | GitHub, Filesystem, Database Server |
+
+메시지는 JSON-RPC 2.0 형식이다. Server는 세 가지 기능을 제공한다.
+
+- **Tools**: 모델이 실행을 결정하는 함수
+- **Resources**: 사용자나 모델이 읽을 데이터 (파일, 문서, DB 조회 결과)
+- **Prompts**: 사용자가 고르는 Prompt Template
+
+Client 쪽에서는 Server가 사용자에게 추가 입력을 요청하는 **Elicitation**을 제공한다. 이전 사양에 있던 Roots와 Sampling은 2026-07-28 사양에서 Deprecated로 분류되었다.
+
+Transport는 두 가지다. **stdio**는 Client가 Server를 하위 프로세스로 띄우고 표준 입출력으로 메시지를 주고받는 방식이고, **Streamable HTTP**는 Server가 하나의 HTTP Endpoint로 여러 Client를 받는 방식이다. Streamable HTTP는 2024-11-05 사양의 HTTP+SSE Transport를 대체했고, 원격 Server의 인가에는 OAuth를 쓴다. 2026-07-28 사양은 `initialize` Handshake와 Protocol 수준의 Session을 없애서, 요청 하나하나가 Protocol 버전과 Client Capability를 스스로 담는 Stateless 구조로 바뀌었다.
+
+Tool을 찾고 실행하는 흐름은 `tools/list`와 `tools/call` 두 요청으로 이루어진다. 아래는 사양에 있는 예시에서 일부 Field를 생략한 것이다(2026-07-28 사양에서는 모든 요청의 `params._meta`에 Protocol 버전과 Client 정보가 들어간다).
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get current weather information for a location",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "location": {"type": "string", "description": "City name or zip code"}
+          },
+          "required": ["location"]
+        }
+      }
+    ]
+  }
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {"name": "get_weather", "arguments": {"location": "New York"}}
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "Current weather in New York:\nTemperature: 72°F\nConditions: Partly cloudy"
+      }
+    ],
+    "isError": false
+  }
+}
+```
+
+MCP는 2.3절의 Tool Calling을 대체하지 않는다. Host는 `tools/list`로 받은 `name`, `description`, `inputSchema`를 2.4절의 `tools` 목록과 같은 형식으로 바꿔 모델의 Context에 넣는다. 모델이 Tool 호출을 생성하면 Host가 그것을 `tools/call` 요청으로 바꿔 Server에 보내고, 결과를 다시 Tool 출력으로 Context에 넣는다. MCP가 표준화하는 것은 **Tool 목록을 얻고 실행을 요청하는 Runtime 쪽 연결**이다.
+
+그래서 MCP Server를 많이 연결할수록 Tool Schema가 Context에서 차지하는 비율이 커진다(9.1절 그래프의 Tool Schemas 항목). Server 수십 개의 Tool을 모두 넣으면 실제 작업 정보가 들어갈 자리가 줄어들고, 모델이 비슷한 Tool 중에서 잘못 고를 가능성도 커진다. 9.4절의 Progressive Disclosure처럼 현재 작업에 필요한 Tool만 로드하는 방식이 필요한 이유다. 또 사양은 Server가 `tools/list` 결과를 같은 순서로 돌려주도록 권하는데, Tool 목록이 바뀌지 않아야 Context 앞부분이 같아져 9.3절의 Prefix Cache가 적중하기 때문이다.
+
+#### A2A: Agent와 Agent의 연결
+
+A2A(Agent2Agent)는 Google이 2025년 4월에 공개했고, 2025년 6월 Linux Foundation 프로젝트가 되었으며, 2026년 8월 [AAIF에 합류](https://aaif.io/blog/a2a-joins-aaif)했다. 첫 안정 버전인 [v1.0 사양](https://a2a-protocol.org/latest/specification/)은 2026년 3월에 나왔다.
+
+MCP Server는 함수 단위의 Tool을 노출하고, 그 Tool을 언제 어떤 인자로 부를지는 호출하는 Agent가 결정한다. A2A의 원격 Agent는 자신의 모델, Tool, Memory를 숨긴 채 **작업 단위**로 요청을 받아 스스로 처리한다.
+
+| 개념 | 의미 |
+| --- | --- |
+| Agent Card | Agent의 이름, 능력(Skill), Endpoint, 인증 방식을 담은 JSON 문서. `https://{domain}/.well-known/agent-card.json`에 공개 |
+| Task | 작업의 기본 단위. 상태(사양의 `TASK_STATE_*` 값)가 SUBMITTED → WORKING → COMPLETED·FAILED·CANCELED·REJECTED 중 하나로 전이하고, 중간에 INPUT_REQUIRED·AUTH_REQUIRED로 멈춰 Client의 응답을 기다릴 수 있음 |
+| Message / Part | 대화의 한 Turn이 Message이고, 그 안의 텍스트·파일·데이터 조각이 Part |
+| Artifact | Task가 만든 결과물 (문서, 이미지, 구조화된 데이터) |
+
+Protocol Binding은 JSON-RPC, gRPC, HTTP+JSON(REST) 세 가지이고, 오래 걸리는 Task의 진행 상황은 Server-Sent Events로 Streaming하거나 Client의 Webhook으로 Push Notification을 보낸다.
+
+| 항목 | MCP | A2A |
+| --- | --- | --- |
+| 연결 대상 | Agent ↔ Tool·데이터 | Agent ↔ 독립적인 원격 Agent |
+| 노출 단위 | Tool 이름과 Input Schema | Agent Card의 Skill 설명 |
+| 상대의 내부 | 함수 하나 단위로 드러남 | 드러나지 않음 (Opaque) |
+| 상태 | 요청 단위 Stateless | Task 상태 기계 |
+| 결과 | Tool 출력 (`content`) | Message와 Artifact |
+
+A2A Task의 상태 전이는 14.4절의 Agent State Machine과 같은 생각이다. 조직 경계를 넘는 Agent끼리도 Runtime이 허용된 상태 전이만 따르도록 Protocol 수준에서 정해 둔 것이다.
+
+공식 자료는 [Model Context Protocol](https://modelcontextprotocol.io/)과 [A2A Protocol](https://a2a-protocol.org/)에서 확인할 수 있다.
+
+## Part 8. Shared Memory와 Blackboard 구현
+
+### 8.1 Memory는 실제로 무엇인가?
+
+Agent의 Memory는 하나의 단일한 기술이 아니다.
+
+| 종류                | 내용           | 구현 방식                           |
+| ----------------- | ------------ | ------------------------------- |
+| Working Memory    | 현재 작업 상태     | Python State, Redis             |
+| Episodic Memory   | 이전 실행 및 경험   | Event Log, PostgreSQL           |
+| Semantic Memory   | 지식과 개념       | Vector DB, 검색 인덱스               |
+| Procedural Memory | 작업 수행 방법     | Skills, Instructions            |
+| Artifact Memory   | 생성한 코드·문서·파일 | Filesystem, Git, Object Storage |
+
+Memory와 KV Cache도 구분해야 한다.
+
+KV Cache는 Transformer의 추론 연산을 재사용하기 위한 Tensor다. Agent Memory는 이후 작업에 필요한 정보를 보존하는 Application State다.
+
+KV Cache가 사라져도 Agent Memory가 데이터베이스에 남아 있다면 Agent는 다시 작업을 시작할 수 있다.
+
+### 8.2 Shared State의 Race Condition
+
+두 Agent가 동일한 State를 읽었다고 하자.
+
+```{mermaid}
+sequenceDiagram
+  participant A as Agent A
+  participant S as Shared State
+  participant B as Agent B
+  A->>S: 읽기 (version 7)
+  B->>S: 읽기 (version 7)
+  A->>S: 수정 결과 쓰기
+  B->>S: 다른 수정 결과 쓰기
+  Note over S: Agent A의 변경이 덮어써짐 (Lost Update)
+```
+
+이것은 AI 모델의 문제가 아니라 분산 시스템의 동시성 문제다.
+
+Optimistic Concurrency Control을 사용하면 해결할 수 있다.
+
+```sql
+UPDATE agent_tasks
+SET
+    status = 'completed',
+    version = version + 1
+WHERE
+    id = $1
+    AND version = $2;
+```
+
+영향을 받은 Row가 0개라면 다른 Agent가 이미 State를 변경했다는 뜻이다.
+
+최신 상태를 읽고 다시 판단해야 한다.
+
+### 8.3 Blackboard 데이터베이스 설계
+
+```sql
+CREATE TABLE agent_tasks (
+    id UUID PRIMARY KEY,
+    run_id UUID NOT NULL,
+    parent_id UUID,
+    assigned_agent TEXT,
+    status TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    result JSONB,
+    version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE agent_events (
+    id BIGSERIAL PRIMARY KEY,
+    run_id UUID NOT NULL,
+    task_id UUID,
+    agent_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE agent_artifacts (
+    id UUID PRIMARY KEY,
+    task_id UUID NOT NULL,
+    uri TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    metadata JSONB
+);
+```
+
+Agent는 작업을 수행하면서 Event를 기록하고 Artifact를 생성한다.
+
+Supervisor는 모든 자연어 대화를 다시 읽지 않고 구조화된 State를 조회할 수 있다.
+
+여러 Worker가 `pending` 작업을 동시에 가져가는 경쟁은 8.2절의 Version 검사 대신 행 잠금으로 해결하는 편이 낫다. `FOR UPDATE SKIP LOCKED`는 다른 Worker가 잠근 행을 건너뛰고 다음 `pending` 행을 가져온다. Worker가 작업을 잡은 채 죽으면 그 작업이 `running`에 영원히 남으므로, 선점할 때 `lease_until` 칼럼(`TIMESTAMPTZ`, 위 테이블에 추가한다)에 만료 시각을 기록하고 Worker는 작업 중 주기적으로 갱신(Heartbeat)한다.
+
+```sql
+UPDATE agent_tasks
+SET status = 'running', assigned_agent = $1,
+    lease_until = now() + interval '60 seconds', version = version + 1
+WHERE id = (
+    SELECT id FROM agent_tasks
+    WHERE status = 'pending'
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+RETURNING *;
+
+UPDATE agent_tasks
+SET status = 'pending', assigned_agent = NULL, version = version + 1
+WHERE status = 'running' AND lease_until < now();
+```
+
+첫 번째 쿼리가 작업 선점이고, 두 번째 쿼리가 만료된 Lease를 `pending`으로 되돌려 다른 Worker가 재할당받게 한다. 재할당된 작업은 이전 Worker가 일부를 실행했을 수 있으므로 14.3절의 Idempotency가 함께 필요하다.
+
+PostgreSQL을 중심으로 홈서버 인프라를 구성해 왔던 환경이라면, 처음부터 별도의 복잡한 Vector DB와 Message Broker를 도입하지 않고 PostgreSQL 기반 Blackboard부터 구현하는 것도 적절하다.
+
+### 8.4 Event Sourcing
+
+현재 State만 저장하는 대신 모든 상태 변경 Event를 기록한다.
+
+$$ s_t= \operatorname{Reduce}(s_0,e_1,\ldots,e_t) $$
+
+이 방식은 작업 실패 원인 분석, 감사 기록, Checkpoint 복구, 실행 과정 재현에 유용하다.
+
+다만 LLM의 출력과 외부 환경은 비결정적일 수 있으므로 Event를 기록한다고 해서 동일한 추론 결과를 항상 재생성할 수 있는 것은 아니다.
+
+## Part 9. Context Engineering
+
+### 9.1 Prompt Engineering과의 차이
+
+Prompt Engineering은 모델에게 무엇을 어떻게 지시할 것인지에 집중한다.
+
+Context Engineering은 모델의 의사결정에 필요한 정보를 어떤 형태로, 언제, 얼마나 제공할 것인지에 집중한다.
+
+**하나의 Agent Inference에 전달되는 Context**
+
+```{ojs}
+Plot.plot({
+  marginLeft: 150,
+  height: 220,
+  x: {label: "비율 (%)", domain: [0, 35]},
+  y: {label: null, domain: ["System Instructions", "Tool Schemas", "Task State", "Retrieved Documents", "Conversation History", "Output Token Reserve"]},
+  marks: [
+    Plot.barX([
+      {part: "System Instructions", pct: 10},
+      {part: "Tool Schemas", pct: 15},
+      {part: "Task State", pct: 15},
+      {part: "Retrieved Documents", pct: 30},
+      {part: "Conversation History", pct: 20},
+      {part: "Output Token Reserve", pct: 10}
+    ], {y: "part", x: "pct", fill: "steelblue"}),
+    Plot.text([
+      {part: "System Instructions", pct: 10},
+      {part: "Tool Schemas", pct: 15},
+      {part: "Task State", pct: 15},
+      {part: "Retrieved Documents", pct: 30},
+      {part: "Conversation History", pct: 20},
+      {part: "Output Token Reserve", pct: 10}
+    ], {y: "part", x: "pct", text: (d) => `${d.pct}%`, dx: 16}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+비율은 설명을 위한 예시이며 실제 최적 Context 구성은 작업마다 다르다.
+
+### 9.2 Context Selection의 수학적 모델링
+
+사용 가능한 정보가 $N$개 있다고 하자.
+
+각 정보 $i$는 다음과 같은 속성을 가진다.
+
+- $l_i$: Token Length
+- $u_i$: 예상 정보 가치
+- $x_i$: Context 포함 여부
+
+Context Budget이 $B$라면,
+
+$$ \max_x\sum_i u_ix_i $$
+
+subject to
+
+$$ \sum_i l_ix_i\le B $$
+
+$$ x_i\in\{0,1\} $$
+
+이것은 0-1 Knapsack Problem의 형태다.
+
+실제 정보 가치에는 중복성과 정보 사이의 의존 관계가 존재하므로 단순한 합산 모델보다 복잡하다. 중복을 고려한 가치 함수 $f(S)$는 보통 Submodular이다. 이미 선택한 집합이 클수록 새 정보 하나가 더하는 이득이 줄어든다는 뜻이고,
+
+$$ f(S\cup\{i\})-f(S)\ \ge\ f(T\cup\{i\})-f(T)\quad (S\subseteq T) $$
+
+로 쓴다. $f$가 단조 증가하는 Submodular 함수이고 선택 개수에 제한이 있을 때, 현재 집합에 대한 추가 이득이 가장 큰 항목을 하나씩 고르는 Greedy 선택은 최적해의 $(1-1/e)\approx63\%$ 이상을 보장한다. Token 길이가 제각각인 Budget 제약에서는 이득을 길이로 나눈 값으로 고르는 변형을 쓰며 보장 비율은 달라진다.
+
+MMR(Maximal Marginal Relevance) 같은 방법은 관련성과 다양성을 함께 고려한다.
+
+$$ \operatorname{MMR}(d_i)= \lambda\operatorname{sim}(d_i,q) -(1-\lambda) \max_{d_j\in S}\operatorname{sim}(d_i,d_j) $$
+
+이미 선택된 문서와 지나치게 유사한 문서는 우선순위를 낮춘다. MMR은 이 Greedy 선택에서 매번 남은 후보 중 점수가 가장 높은 문서를 고르는 방식이므로 Submodular 이득을 근사하는 한 형태로 볼 수 있다.
+
+### 9.3 Context Explosion
+
+매번 이전 대화 전체를 다시 전달한다고 가정하자.
+
+초기 Context 길이가 $C_0$, Step마다 추가되는 Token이 $m$이라면,
+
+$$ C_t=C_0+tm $$
+
+총 $T$번의 모델 호출에 전달되는 Input Token은,
+
+$$ \boxed{ N_{\text{input}} = TC_0+\frac{mT(T-1)}2 } $$
+
+즉, Context를 관리하지 않으면 누적 입력량이 $O(T^2)$로 증가한다.
+
+#### 긴 Context의 품질 저하
+
+Context를 관리하는 이유는 비용만이 아니다. Context가 길어지면 모델이 앞부분이나 뒷부분보다 중간에 놓인 정보를 덜 활용하는 현상이 보고되었고(Lost in the Middle, Liu et al., 2023), 정답과 관련 없는 내용이 늘어날수록 같은 정보를 두고도 성능이 떨어진다는 관찰도 있다. 이를 흔히 Context Rot이라고 부르지만 정립된 학술 용어는 아니다. 정답 위치에 따른 정확도가 앞쪽과 뒤쪽은 높고 중간에서 낮은 U자 모양이 되는 것이 전형적인 결과이며, 모델과 Context 길이에 따라 정도가 다르다.
+
+이 현상은 Context Isolation(9.4절)과 하위 Agent 분리(Part 4)에 품질 측면의 근거를 준다. Token 비용이 문제가 되지 않아도, 하위 Agent가 필요한 정보만 가진 짧은 Context에서 일하도록 나누면 중요한 정보가 긴 기록 중간에 묻히는 위험이 줄어든다.
+
+### 9.4 Context Engineering의 대표적인 방법
+
+| 방법                     | 핵심 원리                   |
+| ---------------------- | ----------------------- |
+| Context Pruning        | 불필요한 메시지 제거             |
+| Compaction             | 이전 작업 기록 요약             |
+| Retrieval              | 현재 작업과 관련된 정보만 검색       |
+| Context Isolation      | Agent마다 독립적인 Context 유지 |
+| Structured State       | 자연어 대신 상태를 구조화          |
+| Artifact Reference     | 파일 내용 대신 참조 전달          |
+| Progressive Disclosure | 필요한 Tool이나 Skill만 로드    |
+| Prefix Optimization    | 공통 Prefix의 Cache 재사용    |
+
+코딩 Agent의 Context를 관리한다면 전체 Repository를 매번 입력하는 대신 파일 검색, AST, Symbol Index, Git Diff 등을 활용할 수 있다.
+
+Chapter 4의 Prefix Caching과도 직접 연결된다.
+
+공통 System Prompt와 Tool Schema를 안정적인 Prefix로 유지하고 변경되는 Task State를 뒤쪽에 배치하면 Serving Engine이 기존 KV Cache를 재사용하기 쉬워진다.
+
+## 핵심 정리
+
+| 개념                    | 핵심 수식                                |
+| --------------------- | ------------------------------------ |
+| Agent Policy          | $a_t\sim\pi(a\mid h_t)$          |
+| Expected Return       | $J=\mathbb E[\sum_t\gamma^tr_t]$ |
+| Context 누적량           | $TC_0+mT(T-1)/2$                 |
+
+## 이해도 확인
+
+**1. LLM과 Agent의 가장 중요한 차이는?**
+
+- Agent는 반드시 더 큰 모델을 사용한다.
+- Agent는 외부 환경과 반복적으로 상호작용할 수 있다.
+- Agent는 Transformer를 사용하지 않는다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Agent는 외부 환경과 반복적으로 상호작용할 수 있다.
+
+해설(1.1절): Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
+
+:::
+
+**2. Tool Calling에서 실제 함수를 실행하는 것은?**
+
+- Agent Runtime
+- Transformer의 Attention Head
+- Tokenizer
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Agent Runtime
+
+해설(2.3절): 모델은 호출할 도구와 인자를 생성할 뿐이고, 실제 함수 실행은 Agent Runtime의 책임이다.
+
+:::
+
+## 참고 자료
+
+### 17.1 LLM Agent의 기초
+
+| 연도   | 논문                                                                                    | 핵심 내용                        |
+| ---- | ------------------------------------------------------------------------------------- | ---------------------------- |
+| 2022 | [ReAct](https://arxiv.org/abs/2210.03629)                      | Reasoning과 Acting 결합         |
+| 2023 | [Toolformer](https://arxiv.org/abs/2302.04761)                 | Tool 사용 능력 학습                |
+| 2023 | [Reflexion](https://arxiv.org/abs/2303.11366)                  | 언어적 Feedback과 Memory         |
+| 2023 | [Tree of Thoughts](https://arxiv.org/abs/2305.10601)           | 탐색 기반 문제 해결                  |
+| 2023 | [Generative Agents](https://arxiv.org/abs/2304.03442)          | Memory, Reflection, Planning |
+| 2023 | [MemGPT](https://arxiv.org/abs/2310.08560)                     | 계층적인 Context 및 Memory 관리     |
+| 2023 | [Language Agent Tree Search](https://arxiv.org/abs/2310.04406) | Agent와 Tree Search 결합        |

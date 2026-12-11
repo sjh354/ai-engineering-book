@@ -5,4 +5,57 @@ execute:
 
 # Chapter 7. AI 서비스를 만드는 소프트웨어 기본기 {#sec-software-basics}
 
-이 장은 작성 중이다.
+### 14.2 Failure Handling
+
+LLM Agent 시스템에서 발생하는 실패는 다음과 같이 나눌 수 있다.
+
+| 실패 종류                  | 예시                    | 대응                         |
+| ---------------------- | --------------------- | -------------------------- |
+| Infrastructure Failure | Timeout, API 429      | Retry, Backoff             |
+| Semantic Failure       | 잘못된 계획, 잘못된 Tool 선택   | Replan, Verification       |
+| State Failure          | 중복 작업, Race Condition | Transaction, Versioning    |
+| Resource Failure       | Token Budget 초과       | Budget Limit, Fallback     |
+| Security Failure       | Prompt Injection      | Tool Policy, Sandbox       |
+| Coordination Failure   | 무한 Handoff            | Step Limit, Loop Detection |
+
+단순한 Retry는 네트워크 오류에는 유효하지만 잘못된 계획에는 효과가 없을 수 있다.
+
+### 14.3 Idempotency
+
+Agent가 동일한 Tool을 여러 번 호출해도 의도하지 않은 부작용이 중복 발생하지 않도록 해야 한다.
+
+$$ f(f(s))=f(s) $$
+
+예를 들어 배포 작업이나 결제 작업이 Timeout되었다고 해서 무조건 다시 실행하면 위험하다.
+
+Idempotency Key를 사용한다.
+
+```python
+import hashlib
+import json
+
+
+def idempotency_key(
+    run_id,
+    task_id,
+    tool_name,
+    arguments,
+):
+    payload = json.dumps(
+        {
+            "run": run_id,
+            "task": task_id,
+            "tool": tool_name,
+            "args": arguments,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(
+        payload.encode()
+    ).hexdigest()
+```
+
+이 Key의 생성 시점에 주의해야 한다. `arguments`는 LLM이 생성한 값이라서, 재시도할 때 LLM이 인자를 조금 다르게 생성하면 Key가 달라져 중복 실행을 막지 못한다. Key는 행동 의도를 처음 기록할 때 한 번 만들어 저장하고, 재시도에서는 저장된 Key를 재사용해야 한다. 순서는 의도 Event(`tool_name`, `arguments`, Key)를 8.4절의 Event Store에 먼저 기록하고, 그 뒤에 Tool을 실행하며, 결과를 같은 Key로 기록하는 것이다. 상태 변경과 실행 요청을 같은 저장소에 먼저 쓰고 나중에 처리하는 Outbox 패턴과 같은 흐름이다.
+
+실제 시스템에서는 이 Key를 Database의 Unique Constraint 및 외부 API의 Idempotency 기능과 연결해야 한다.
+

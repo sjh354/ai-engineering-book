@@ -5,4 +5,794 @@ execute:
 
 # Chapter 21. 클러스터 Serving과 용량 산정 {#sec-cluster-serving}
 
-이 장은 작성 중이다.
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+```{ojs}
+//| output: false
+rf_profiles = new Map([
+  ["RTX 3090급", {peak: 71, bw: 0.936}],
+  ["H100 SXM급", {peak: 989, bw: 3.35}]
+])
+```
+
+### 9.4 Prefill Pool과 Decode Pool의 크기 결정
+
+요청 도착률을 $\lambda$, 평균 입력 토큰 수를 $E[T_{\text{in}}]$, 평균 출력 토큰 수를 $E[T_{\text{out}}]$이라고 하자.
+
+GPU 하나의 Prefill 처리량이 $C_p$, Decode 처리량이 $C_d$라면 Queue가 쌓이지 않기 위한 최소 조건은 다음과 같다.
+
+$$ N_pC_p\geq\lambda E[T_{\text{in}}] $$
+
+$$ N_dC_d\geq\lambda E[T_{\text{out}}] $$
+
+$C_p$와 $C_d$는 GPU의 고유한 상수가 아니다. 4.3절에서 본 것처럼 Decode 처리량은 Batch Size가 커질수록 올라가지만 그만큼 TPOT가 나빠진다. 따라서 $C_d$는 "TPOT SLO를 만족하는 최대 Batch에서의 처리량" $C_d(\text{SLO}_{\text{TPOT}})$로 정의해야 하고, $C_p$도 TTFT SLO를 만족하는 범위의 처리량 $C_p(\text{SLO}_{\text{TTFT}})$다. 4.3절의 모델(Context 2,048, $T_{\text{step}}=7+0.15B$ ms)에서 TPOT를 20 ms 이하로 제한하면 $B\leq86$이고 이때 처리량은 약 4,300 tokens/s다. SLO를 30 ms로 완화하면 $B\leq153$, 약 5,100 tokens/s까지 올라간다. SLO를 만족하는 범위에서 Goodput(11.3절)을 최대로 하는 Pool 구성과 Parallelism을 탐색하도록 확장한 연구가 Part 15의 DistServe다.
+
+예를 들어 초당 10개의 요청이 들어오고 평균 입력 길이 2,000, 평균 출력 길이 500이라고 하자.
+
+Prefill GPU가 10,000 tokens/s, Decode GPU가 1,000 tokens/s를 처리한다면 이상적인 최소 부하 기준은 각각 GPU 2개와 5개에 해당한다. 여기서 1,000 tokens/s는 파라미터가 큰 모델이나 엄격한 TPOT SLO 때문에 Batch를 작게 유지해야 하는 상황을 가정한 값이다. 앞의 7B 모델·TPOT 20 ms 조건($C_d\approx4{,}300$ tokens/s)이라면 Decode GPU는 $5{,}000/4{,}300\approx1.2$, 즉 2개가 필요하다.
+
+실제 서비스에서는 큐가 계속 증가하지 않도록 이보다 많은 처리 여유가 필요하다.
+
+이렇게 Prefill과 Decode의 자원을 독립적으로 확장할 수 있다는 것이 Disaggregation의 핵심 장점이다.
+
+## Part 11. Serving Performance Metrics
+
+모델을 서빙할 때 GPU Utilization이나 tokens/s 하나만 보면 안 된다.
+
+### 11.1 TTFT, TPOT, ITL
+
+**TTFT (Time To First Token)**
+
+$$ TTFT=t_1-t_{\text{arrival}} $$
+
+Queue 대기 시간, Tokenization, Prefill, 첫 토큰 Sampling, 응답 전달 등의 영향을 받는다.
+
+**ITL (Inter-Token Latency)**
+
+$$ ITL_i=t_i-t_{i-1} $$
+
+개별 토큰 사이의 시간 간격이다. 사용자가 스트리밍 중 갑자기 응답이 멈춘 것처럼 느끼는 현상을 측정하는 데 유용하다.
+
+**TPOT (Time Per Output Token)**
+
+$$ TPOT=\frac{t_N-t_1}{N-1} $$
+
+첫 토큰 이후의 평균 토큰 생성 시간이다.
+
+출력 토큰이 하나뿐인 요청에는 이 정의를 적용할 수 없다.
+
+**End-to-End Latency**
+
+$$ T_{\text{E2E}}\approx TTFT+(N-1)TPOT $$
+
+마지막 토큰 도착을 완료 시점으로 정의한 경우의 관계다.
+
+### 11.2 Throughput
+
+Output Token Throughput은:
+
+$$ Throughput_{\text{output}}= \frac{\sum_iN_{\text{output},i}}{\Delta t} $$
+
+Request Throughput은:
+
+$$ Throughput_{\text{request}}= \frac{N_{\text{completed}}}{\Delta t} $$
+
+Input Token Throughput, Total Token Throughput도 별도로 구분해야 한다.
+
+### 11.3 Goodput
+
+Throughput이 아무리 높더라도 사용자의 응답이 지나치게 느리면 좋은 서비스가 아니다.
+
+Goodput은 주어진 SLO를 만족하면서 처리한 유효 작업량이다.
+
+예를 들어 다음 조건을 설정하자.
+
+$$ TTFT_i\leq500\text{ ms} $$
+
+$$ TPOT_i\leq50\text{ ms} $$
+
+Request Goodput은:
+
+$$ Goodput= \frac{1}{\Delta t} \sum_i \mathbf1[ TTFT_i\leq SLO_1 \land TPOT_i\leq SLO_2 ] $$
+
+```{ojs}
+{
+  const rates = [5, 10, 20, 30, 40, 50, 60, 80];
+  const tput = [5, 10, 20, 30, 38, 42, 43, 43];
+  const good = [5, 10, 19.5, 27, 25, 17, 10, 4];
+  const rows = rates.flatMap((r, i) => [
+    {rate: r, v: tput[i], s: "Throughput"},
+    {rate: r, v: good[i], s: "Goodput"}
+  ]);
+  return Plot.plot({
+    height: 280,
+    marginLeft: 60,
+    x: {label: "Request Rate (req/s)", ticks: rates},
+    y: {label: null, domain: [0, 60], ticks: [0, 15, 30, 45, 60], tickFormat: (d) => `${d} req/s`, grid: true},
+    color: {legend: true, domain: ["Throughput", "Goodput"], range: ["steelblue", "#e15759"]},
+    marks: [
+      Plot.line(rows, {x: "rate", y: "v", stroke: "s", strokeWidth: 2}),
+      Plot.dot(rows, {x: "rate", y: "v", fill: "s"})
+    ]
+  });
+}
+```
+
+설명용 가상 부하 테스트 결과. 실제 측정값이 아니다.
+
+서비스가 포화되면 Throughput은 더 이상 증가하지 않고 Queue 대기 시간과 토큰 지연이 증가한다.
+
+이때 Goodput은 오히려 감소할 수 있다.
+
+### 11.4 Queueing Theory
+
+Chapter 4에서 함께 알아두면 좋은 개념이 Little's Law다.
+
+$$ L=\lambda W $$
+
+- $L$: 시스템 내부의 평균 요청 수
+- $\lambda$: 안정 상태에서의 평균 처리율
+- $W$: 요청의 평균 체류 시간
+
+초당 20개의 요청을 처리하고 평균 응답 시간이 5초라면 시스템 내부에는 평균적으로 100개의 요청이 존재한다.
+
+이 100개는 곧 KV Cache 용량 요구량이다. 각 요청이 Context 2,048토큰의 KV Cache(3.1절의 7B 모델 기준 256 MiB)를 가진다고 가정하면 $100\times256\ \text{MiB}=25\ \text{GiB}$가 필요하다. 가중치 14 GB와 함께 A100 80GB 한 장에 올라가므로 용량 기준으로는 GPU 1개로 충분하다. 응답 시간이 10초로 늘어나면 시스템 내부 요청이 200개로 늘어 50 GiB가 필요하고, 4.3절에서 구한 한 장당 최대 약 245개 요청에 가까워진다. 도착률 $\lambda$와 목표 체류 시간 $W$에서 동시 요청 수 $L$, 필요한 KV 메모리, 필요한 GPU 수를 차례로 구하는 것이 Little's Law를 용량 계획에 쓰는 방식이다.
+
+단순한 M/M/1 Queue(도착이 Poisson이고 서비스 시간이 지수분포인 서버 1대)에서는 서비스율 $\mu$(서버가 단위 시간에 처리할 수 있는 요청 수)와 이용률 $\rho=\lambda/\mu$를 정의하면:
+
+$$ W=\frac{1}{\mu-\lambda}=\frac{1}{\mu(1-\rho)} $$
+
+$\mu=10$ req/s라고 하면 $\rho=0.5$일 때 $W=0.2$ s, $\rho=0.9$일 때 1 s, $\rho=0.99$일 때 10 s다. 이용률이 1에 가까워질수록 $W$가 발산하므로, 평균 부하가 서비스 용량에 가까워지기 전에 지연이 급격하게 나빠진다. 14.2절 벤치마크의 `--request-rate`가 요청을 Poisson 과정으로 보내는 것도 이 모델과 같은 가정이다.
+
+실제 LLM Serving은 동적 배치와 가변 서비스 시간 때문에 M/M/1 모델과 정확히 일치하지 않지만, 시스템이 포화될수록 지연이 급격하게 증가하는 직관을 얻을 수 있다.
+
+### 11.5 Percentile Latency
+
+평균만 보면 일부 사용자가 겪는 심각한 지연을 발견하기 어렵다.
+
+| Metric | 의미                |
+| ------ | ----------------- |
+| P50    | 일반적인 사용자 경험       |
+| P95    | 느린 5%의 경계         |
+| P99    | 느린 1%의 경계         |
+| P99.9  | 극단적인 Tail Latency |
+
+실무에서는 평균 TTFT보다 P95 TTFT, 평균 ITL보다 P99 ITL이 더 중요한 경우가 많다.
+
+## Part 14. 실제 Serving과 성능 분석
+
+### 14.1 vLLM 서버 실행
+
+Linux 환경에서 NVIDIA GPU를 사용한다고 가정하자.
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+
+uv pip install vllm
+```
+
+작은 모델로 실험한다.
+
+```bash
+vllm serve Qwen/Qwen2.5-1.5B-Instruct \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --max-model-len 8192 \
+  --gpu-memory-utilization 0.85 \
+  --max-num-seqs 64 \
+  --max-num-batched-tokens 2048
+```
+
+각 옵션의 의미는:
+
+| 옵션                       | 의미                                 |
+| ------------------------ | ---------------------------------- |
+| `max-model-len`          | 최대 Context Length                  |
+| `gpu-memory-utilization` | 엔진의 GPU 메모리 사용 목표 비율               |
+| `max-num-seqs`           | iteration의 최대 sequence 수           |
+| `max-num-batched-tokens` | iteration의 Token Budget            |
+| `tensor-parallel-size`   | Tensor Parallel GPU 수              |
+| `enforce-eager`          | CUDA Graph 등의 실행 경로 대신 eager 실행 강제 |
+
+서버에 요청을 보내면 된다.
+
+```bash
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Qwen/Qwen2.5-1.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Explain GPU memory bandwidth."
+      }
+    ],
+    "max_tokens": 256,
+    "stream": true
+  }'
+```
+
+### 14.2 Serving Benchmark
+
+```bash
+vllm bench serve \
+  --backend vllm \
+  --model Qwen/Qwen2.5-1.5B-Instruct \
+  --dataset-name random \
+  --random-input-len 2048 \
+  --random-output-len 256 \
+  --num-prompts 200 \
+  --request-rate 10
+```
+
+설치한 vLLM 버전에 따라 CLI 옵션이 달라질 수 있으므로 `vllm bench serve --help`로 확인하면 된다.
+
+Request Rate를 다음과 같이 바꾸면서 측정하자.
+
+```
+1 → 2 → 4 → 8 → 16 → 32 → 64
+```
+
+각 실험에서 기록할 값은 TTFT, TPOT, ITL, Output Throughput, Request Goodput, GPU Memory Usage, KV Cache Usage, Preemption 횟수다.
+
+### 14.3 GPU Profiling
+
+GPU의 전체적인 상태는 다음 명령으로 확인할 수 있다.
+
+```bash
+nvidia-smi dmon -s pucm -d 1
+```
+
+하지만 `nvidia-smi`의 GPU Utilization이 100%라고 해서 GPU의 이론적 FLOPs를 100% 활용한다는 뜻은 아니다.
+
+더 정확한 분석을 위해서는 다음 도구를 사용한다.
+
+| 도구                    | 분석 대상                               |
+| --------------------- | ----------------------------------- |
+| NVIDIA Nsight Systems | CPU/GPU Timeline, Kernel Launch, 통신 |
+| NVIDIA Nsight Compute | Kernel별 FLOPs, HBM 접근, Occupancy    |
+| PyTorch Profiler      | PyTorch Operator별 실행 시간             |
+| Prometheus            | 서버의 장기 운영 Metrics                   |
+| Grafana               | Serving 성능 Dashboard                |
+
+Nsight Systems의 Timeline에서는 다음과 같은 문제를 찾는다.
+
+#### GPU Profiler Timeline 예시
+
+```{ojs}
+{
+  const ev = [
+    {lane: "CPU (Python · Scheduler)", x1: 0, x2: 3, kind: "CPU 작업", label: "Scheduler"},
+    {lane: "CPU (Python · Scheduler)", x1: 3, x2: 4, kind: "Kernel Launch"},
+    {lane: "CPU (Python · Scheduler)", x1: 4.2, x2: 5, kind: "Kernel Launch"},
+    {lane: "CPU (Python · Scheduler)", x1: 10, x2: 12.5, kind: "CPU 작업", label: "Sampling"},
+    {lane: "Memcpy (H2D · D2H)", x1: 3, x2: 4, kind: "메모리 전송", label: "H2D"},
+    {lane: "Memcpy (H2D · D2H)", x1: 9.5, x2: 10, kind: "메모리 전송"},
+    {lane: "GPU Compute", x1: 4, x2: 6, kind: "GEMM · Attention"},
+    {lane: "GPU Compute", x1: 6.2, x2: 7.5, kind: "GEMM · Attention"},
+    {lane: "GPU Compute", x1: 8.8, x2: 9.5, kind: "GEMM · Attention"},
+    {lane: "GPU Compute", x1: 13, x2: 15, kind: "GEMM · Attention"},
+    {lane: "NCCL (GPU 간 통신)", x1: 7.5, x2: 8.8, kind: "통신", label: "All-Reduce", outside: true}
+  ];
+  const gaps = [
+    {lane: "GPU Compute", x1: 0, x2: 4, label: "Idle Gap (CPU 병목)"},
+    {lane: "GPU Compute", x1: 9.5, x2: 13, label: "Idle Gap"}
+  ];
+  return Plot.plot({
+    height: 230,
+    marginLeft: 170,
+    x: {label: "시간 →", ticks: []},
+    y: {label: null, domain: ["CPU (Python · Scheduler)", "Memcpy (H2D · D2H)", "GPU Compute", "NCCL (GPU 간 통신)"]},
+    color: {legend: true, domain: ["CPU 작업", "Kernel Launch", "메모리 전송", "GEMM · Attention", "통신"], range: ["#bab0ac", "#9c755f", "#edc948", "#4e79a7", "#e15759"]},
+    marks: [
+      Plot.barX(gaps, {y: "lane", x1: "x1", x2: "x2", fill: "white", stroke: "#999", strokeDasharray: "3,3", inset: 3}),
+      Plot.text(gaps, {y: "lane", x: (d) => (d.x1 + d.x2) / 2, text: "label", fontSize: 10, fill: "#666"}),
+      Plot.barX(ev, {y: "lane", x1: "x1", x2: "x2", fill: "kind", inset: 3}),
+      Plot.text(ev.filter((d) => d.label && !d.outside), {y: "lane", x: (d) => (d.x1 + d.x2) / 2, text: "label", fontSize: 10, fill: "white"}),
+      Plot.text(ev.filter((d) => d.outside), {y: "lane", x: "x2", dx: 4, textAnchor: "start", text: "label", fontSize: 10, fill: "#333"})
+    ]
+  });
+}
+```
+
+실제 측정 화면이 아닌 개념적 Timeline이다. Kernel 사이의 Idle Gap, CPU 병목, 메모리 전송, GPU 간 통신을 구분해서 분석한다.
+
+### 14.4 추천 실험
+
+이 챕터를 제대로 학습하려면 논문을 읽는 것만큼 직접 변수를 바꿔 보는 것이 중요하다.
+
+#### Chapter 4 실습 체크리스트
+
+- [ ] **Batch Size 실험**: 동시 요청 수를 1, 8, 32, 64로 바꾸고 Throughput과 TPOT 비교
+- [ ] **Context Length 실험**: 512, 2K, 8K Context에서 KV Cache와 Decode latency 비교
+- [ ] **Prefix Cache 실험**: 동일한 긴 System Prompt를 반복하여 TTFT 비교
+- [ ] **Chunked Prefill 실험**: Token Budget을 512, 2048, 8192로 바꾸고 P99 ITL 비교
+- [ ] **CUDA Graph 실험**: 기본 실행과 `--enforce-eager`의 Kernel Launch 간격 비교
+- [ ] **Speculative Decoding 실험**: Draft Length와 Acceptance Rate에 따른 Speedup 측정
+- [ ] **엔진 비교 실험**: 동일한 모델, GPU, Precision, Workload로 세 엔진 비교
+
+엔진을 비교할 때에는 반드시 모델 가중치, Precision, 입력 및 출력 길이, Sampling 설정, Cache Hit 여부, Warm-up 조건, SLO를 동일하게 통제해야 한다.
+
+그렇지 않으면 서로 다른 조건의 숫자를 비교하게 된다.
+
+### 14.5 실무에서 병목을 발견했을 때
+
+| 관찰된 문제          | 의심할 원인               | 검토할 해결책                         |
+| --------------- | -------------------- | ------------------------------- |
+| GPU 사용률 낮음      | CPU 또는 Scheduler 병목  | CUDA Graph, Batching            |
+| TTFT 높음         | 긴 Prompt, Queue 대기   | Prefix Cache, Prefill 최적화       |
+| TPOT 높음         | HBM bandwidth 포화     | Quantization, Batch 조정          |
+| P99 ITL 높음      | 긴 Prefill의 간섭        | Chunked Prefill, Disaggregation |
+| GPU OOM         | KV Cache 과다 사용       | GQA/MLA, KV Quantization        |
+| Preemption 빈번   | 과도한 동시 요청            | Admission Control               |
+| Throughput 낮음   | 작은 Batch, Kernel 비효율 | Continuous Batching             |
+| Cache Hit 낮음    | Prefix 구조 불일치        | Prompt 구성 개선                    |
+| Multi-GPU 성능 저하 | 통신 비용                | Parallelism 및 Topology 조정       |
+
+## Part 9. Prefill-Decode Disaggregation
+
+### 9.1 기존 방식: Colocated Serving
+
+지금까지는 하나의 GPU 또는 GPU 그룹에서 Prefill과 Decode를 모두 처리한다고 가정했다.
+
+장점은 KV Cache가 동일한 GPU에 존재하므로 별도의 전송이 필요하지 않다는 것이다.
+
+단점은 두 작업이 GPU 자원을 놓고 경쟁한다는 것이다.
+
+### 9.2 Disaggregated Serving
+
+Prefill과 Decode를 별도의 GPU Pool에서 실행한다.
+
+이렇게 하면 Prefill과 Decode에 서로 다른 GPU 구성, Parallelism, Batch Size, 스케줄링 정책을 적용할 수 있다.
+
+하지만 Prefill GPU가 생성한 KV Cache를 Decode GPU로 전송해야 한다.
+
+### 9.3 KV Cache 전송 비용
+
+$$ T_{\text{transfer}}\geq \frac{M_{\text{KV}}}{BW_{\text{network}}} $$
+
+앞서 정의한 모델의 8,192-token Context는 1 GiB의 KV Cache를 생성한다.
+
+| 전송 경로                                      | 이상적 최소 전송 시간 | Prefill 시간 대비 |
+| ------------------------------------------ | ------------ | ------------- |
+| 10 Gbps Ethernet                           | 859 ms       | 234%          |
+| 100 Gbps Network                           | 85.9 ms      | 23%           |
+| 400 Gbps Network (InfiniBand NDR, RoCE 등)  | 21.5 ms      | 5.8%          |
+| 100 GB/s 링크 (가정값)                          | 10.7 ms      | 2.9%          |
+| NVLink 4 (H100, 방향당 약 450 GB/s)            | 2.39 ms      | 0.65%         |
+
+이 수치는 프로토콜, 동기화, 직렬화, topology, contention 등을 제외한 이상적인 하한이다.
+
+"Prefill 시간 대비"는 같은 8,192-token Prompt를 A100 BF16 Peak(312 TFLOPS)로 처리하는 시간을 기준으로 한다. 가중치 연산만 세면 $2\times7\text{B}\times8192\approx115$ TFLOPs이므로 약 0.37 s이고, Attention 연산과 실제 연산 효율(Peak의 일부만 달성)을 반영하면 Prefill 시간은 더 길어진다. 따라서 Prefill 시간이 분모인 이 비율은 상한에 가깝다.
+
+토큰당 KV는 128 KiB이고 토큰당 Prefill 가중치 연산은 14 GFLOPs이므로, 전송량과 연산량의 비는 Context 길이와 거의 무관하다(Attention 연산은 Context가 길수록 늘어 비율을 더 낮춘다). 비율을 정하는 것은 모델의 KV 크기(GQA·MLA로 줄어든다. Chapter 3의 MLA 절 참조)와 GPU의 FLOPs 대비 네트워크 대역폭이다. 일반적인 Disaggregation은 Prefill과 Decode 인스턴스를 서로 다른 노드에 두므로, 실제 경로는 위 표에서 NVLink보다 400 Gbps급 RDMA 쪽에 가깝다. TP로 나눈 인스턴스는 GPU마다 자기 KV Shard를 병렬로 보내므로 유효 대역폭이 GPU 수만큼 늘어난다. 각 링크의 대역폭은 Chapter 5의 PCIe·NVLink 절에서 다룬다.
+
+#### KV Transfer Calculator
+
+```{ojs}
+viewof kvt_ctx = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length (tokens)"})
+viewof kvt_bw = Inputs.select(new Map([
+  ["10 Gbps Ethernet", 10e9 / 8],
+  ["100 Gbps Network", 100e9 / 8],
+  ["400 Gbps Network", 400e9 / 8],
+  ["100 GB/s Link (가정값)", 100e9],
+  ["NVLink 4 (H100, 방향당 450 GB/s)", 450e9]
+]), {value: 400e9 / 8, label: "Effective Link Bandwidth"})
+```
+
+```{ojs}
+{
+  const bytes = kvt_ctx * 2 * 32 * 8 * 128 * 2;
+  const ms = (bytes / kvt_bw) * 1e3;
+  const prefillMs = (2 * 7e9 * kvt_ctx / 312e12) * 1e3;
+  return simCards([
+    ["KV Cache 크기", `${(bytes / 2 ** 30).toFixed(2)} GiB`],
+    ["최소 전송 시간", `${ms.toFixed(2)} ms`],
+    ["같은 Prompt의 Prefill 시간 (A100, 가중치 연산만)", `${(prefillMs).toFixed(1)} ms`],
+    ["전송 시간 / Prefill 시간", `${(100 * ms / prefillMs).toFixed(1)}%`]
+  ]);
+}
+```
+
+Disaggregation이 유리하려면 Prefill과 Decode를 분리해서 얻는 이익이 KV Cache 전송 비용과 추가 시스템 비용보다 커야 한다.
+
+전송과 계산을 overlap하거나 layer 단위로 KV Cache를 전달하는 방법도 존재한다.
+
+## 23. Inference에서의 Tensor Parallelism
+
+학습과 추론에서 TP를 사용하는 이유에는 차이가 있다.
+
+| 목적               | Training           | Inference |
+| ---------------- | ------------------ | --------- |
+| Weight 메모리 감소    | O                  | O         |
+| Gradient 메모리 감소  | O                  | 해당 없음     |
+| Optimizer 메모리 감소 | O                  | 해당 없음     |
+| KV Cache 분산      | 제한적 해당             | O         |
+| 단일 요청 Latency 개선 | 부차적                | 중요        |
+| 주요 통신            | Forward + Backward | Forward   |
+
+### 23.1 Prefill
+
+Prefill에서는 여러 토큰을 한 번에 처리한다.
+
+$$ M=B\times S $$
+
+큰 GEMM이 수행되기 때문에 연산량이 많다. TP를 통해 연산을 분할하면 Compute 시간 감소 효과를 얻을 수 있다.
+
+### 23.2 Decode
+
+Decode에서는 각 Sequence가 보통 한 개의 새 토큰을 생성한다.
+
+$$ M\approx B $$
+
+Batch Size가 작으면 GEMM은 GEMV에 가까워지고 HBM Weight 읽기와 Collective Latency의 영향이 커진다.
+
+80 Layer 모델은 토큰 생성 단계마다 기본적으로 다음 횟수의 All-Reduce를 수행한다.
+
+$$ 2\times80=160 $$
+
+각 Collective에 10μs의 노출된 지연 시간이 발생한다고 가정하면,
+
+$$ 160\times10\mu s=1.6ms $$
+
+Weight 읽기나 실제 연산을 제외하고도 토큰당 1.6ms의 통신 시간이 발생하는 셈이다.
+
+### 23.3 TP vs 여러 모델 Replica
+
+모델이 GPU 1개에 충분히 들어간다면 GPU 4개를 사용하는 두 가지 방법을 비교할 수 있다.
+
+**TP = 4**
+
+하나의 모델을 4개 GPU에 분할한다. 단일 요청의 Latency 개선 가능성이 있다.
+
+**Replicas = 4**
+
+GPU마다 모델을 복제한다. 여러 요청의 전체 Throughput 확장에 유리할 수 있다.
+
+Serving에서는 다음 지표를 함께 비교해야 한다.
+
+- TTFT: Time To First Token
+- TPOT: Time Per Output Token
+- Throughput: Tokens/s
+- Goodput: SLO를 만족한 처리량
+- KV Cache Capacity
+- Cost per Million Tokens
+
+TP가 단일 요청을 빠르게 처리한다고 해서 전체 서버의 Throughput도 반드시 좋아지는 것은 아니다.
+
+## 21. LLM Serving에서의 Pipeline Parallelism
+
+학습뿐 아니라 Chapter 4에서 배운 Model Serving에도 PP를 적용할 수 있다.
+
+### Prefill
+
+여러 요청 또는 Chunked Prefill을 동시에 Pipeline에 투입하면 서로 다른 Stage가 서로 다른 요청을 처리할 수 있다.
+
+### Decode
+
+Autoregressive Decode에서는 다음 Token을 생성하기 위해 이전 Token의 전체 모델 Forward가 완료되어야 한다.
+
+단일 요청의 Token 1이 모든 Stage를 통과해야 Token 2를 처리할 수 있다.
+
+단일 요청의 Decode Latency는 PP를 적용한다고 반드시 감소하지 않는다.
+
+하지만 여러 독립적인 요청을 동시에 처리하면 Pipeline 활용률을 높일 수 있다.
+
+또한 KV Cache도 각 GPU가 담당하는 레이어만 저장하면 된다.
+
+$$ M_{\text{KV},i} =2L_iBSh_{\text{KV,local}}d_hb $$
+
+Serving에서 PP는 특히 모델 수용량과 다중 요청 처리량을 확장하는 데 유용하다.
+
+## 22. MoE Serving — Prefill과 Decode의 차이
+
+Chapter 4에서 공부한 Model Serving Engine 관점으로 돌아가 보자.
+
+### 22.1 Prefill
+
+Prefill에서는 여러 Sequence의 Token을 한 번에 처리한다.
+
+따라서 Expert당 배정되는 Token 수가 비교적 많고 Grouped GEMM의 효율을 확보하기 쉽다.
+
+주요 병목은 다음과 같다.
+
+- Expert GEMM Compute
+- All-to-All Bandwidth
+- Dispatch Buffer Memory
+- Load Imbalance
+
+### 22.2 Decode
+
+Decode에서는 Sequence 하나당 일반적으로 한 Token씩 처리한다.
+
+Batch Size가 작으면 Expert당 Token 수가 극도로 작아진다.
+
+예를 들어 Batch Size=32, Expert=256, Top-8이라면
+
+$$ \bar n=\frac{32\times8}{256}=1 $$
+
+이다.
+
+Expert 하나당 평균적으로 Token 한 개만 처리한다.
+
+이는 사실상 GEMV에 가까운 연산이다.
+
+GPU의 Tensor Core Peak FLOPS를 활용하기 어려워지고 Weight Memory Bandwidth와 통신 Latency가 지배적인 병목이 될 수 있다.
+
+### 22.3 Batch가 증가하면 얼마나 많은 Expert가 활성화되는가?
+
+Token마다 $K$개의 Expert를 균등하게 선택하고 서로 다른 Token의 선택이 독립적이라고 가정하자.
+
+특정 Expert가 Token 하나에 의해 선택되지 않을 확률은
+
+$$ 1-\frac KE $$
+
+이다.
+
+Token $N$개 모두에게 선택되지 않을 확률은
+
+$$ \left(1-\frac KE\right)^N $$
+
+따라서 Batch 전체에서 사용되는 Expert 수의 기댓값은
+
+$$ \boxed{ \mathbb E[E_{\text{used}}] = E\left[1-\left(1-\frac KE\right)^N\right] } $$
+
+이다.
+
+#### Decode Batch와 Expert 활성화
+
+256 Routed Experts · Top-8 · 균등 독립 Routing
+
+```{ojs}
+viewof db_n = Inputs.range([1, 512], {value: 32, step: 1, label: "Decode Batch Size"})
+```
+
+```{ojs}
+{
+  const E = 256, K = 8;
+  const used = (n) => E * (1 - (1 - K / E) ** n);
+  const curve = d3.range(1, 513).map((n) => ({n, used: used(n)}));
+  const u = used(db_n);
+  const chart = Plot.plot({
+    height: 240,
+    marginLeft: 50,
+    x: {label: "Decode Batch Size", grid: true},
+    y: {label: "사용되는 Expert 수의 기댓값", domain: [0, E], grid: true},
+    marks: [
+      Plot.line(curve, {x: "n", y: "used", stroke: "#1f77b4", strokeWidth: 2}),
+      Plot.ruleY([E], {stroke: "#999", strokeDasharray: "4,3"}),
+      Plot.dot([{n: db_n, used: u}], {x: "n", y: "used", r: 5, fill: "#d62728"})
+    ]
+  });
+  return html`${simCards([
+    ["사용되는 Expert 수의 기댓값", `${u.toFixed(1)} / ${E}`],
+    ["Expert당 평균 Token 수", (db_n * K / E).toFixed(2)]
+  ])}<p>Batch 전체 Expert 활성화 비율: ${(100 * u / E).toFixed(1)}%</p>${chart}`;
+}
+```
+
+Batch Size가 증가하면 거의 모든 Expert가 한 번 이상 사용될 수 있다.
+
+이는 MoE의 중요한 특징이다.
+
+**Token당 활성 Parameter 수가 적더라도 Batch 전체가 접근하는 Weight의 총량은 전체 모델 Weight에 가까워질 수 있다.**
+
+물론 여러 Token이 동일한 Expert를 사용하면 Weight Reuse가 가능하므로 Batch 전체의 Weight Traffic이 Token 수에 선형 비례하는 것은 아니다.
+
+### 22.4 Serving 최적화 전략
+
+| 기술                            | 해결하려는 문제                 |
+| ----------------------------- | ------------------------ |
+| Continuous Batching           | Expert당 Token 수 증가       |
+| Grouped GEMM                  | 작은 GEMM 및 Kernel Launch  |
+| Expert Weight Quantization    | HBM Capacity 및 Bandwidth |
+| FP8 Dispatch                  | 네트워크 Payload 감소          |
+| DP Attention + Wide EP        | Expert당 Token 수 증가, KV Cache 중복 제거 (22.5절) |
+| Expert Replication            | Hot Expert 병목 (22.6절 EPLB) |
+| Expert Placement              | GPU별 Load 불균형 (22.6절 EPLB) |
+| CUDA Graph                    | 반복적인 Kernel Launch       |
+| Prefill-Decode Disaggregation | 서로 다른 최적화 요구             |
+| Expert Cache / Offloading     | 제한된 VRAM                 |
+
+Expert Offloading은 전체 Weight를 GPU에 올릴 수 없을 때 사용할 수 있지만, PCIe를 통한 Weight 이동이 느리므로 Cache Miss가 발생하면 Latency가 크게 증가할 수 있다.
+
+### 22.5 DP Attention과 Wide EP
+
+22.2절의 Decode 문제는 Expert당 Token 수 $n_e$가 너무 작다는 것이다. 16절의 Roofline에서 $AI_e\approx 2n_e/b$였으므로, $n_e$를 키우려면 한 번의 Expert GEMM에 모이는 Token 수, 즉 EP Group 전체의 Decode Batch를 키워야 한다.
+
+2025년 이후 대형 MoE Serving에서 널리 쓰는 구성은 Attention과 MoE Layer를 서로 다르게 나눈다.
+
+- Attention과 KV Cache: GPU마다 서로 다른 요청을 맡는 Data Parallel로 나눈다. 이를 DP Attention이라고 부른다. 각 GPU는 자기 요청의 KV Cache만 가진다.
+- MoE Layer: 같은 GPU들을 하나의 큰 EP Group으로 묶는다. Expert를 GPU 수만큼 나눠 배치하고, Token은 All-to-All로 Expert가 있는 GPU에 모인다.
+
+EP Group을 수십~수백 GPU로 키운 이 구성을 vLLM과 TensorRT-LLM 문서는 Wide EP라고 부른다.
+
+```{mermaid}
+flowchart LR
+  subgraph ATT["DP Attention (GPU마다 다른 요청)"]
+    A0["GPU 0<br/>요청 묶음 0의 KV Cache"]
+    A1["GPU 1<br/>요청 묶음 1의 KV Cache"]
+    A2["GPU q-1<br/>요청 묶음 q-1의 KV Cache"]
+  end
+  D["Dispatch<br/>All-to-All"]
+  subgraph MOE["Wide EP MoE (GPU마다 E/q개 Expert)"]
+    M["EP Group 전체 Token을<br/>Expert별로 모아 GEMM"]
+  end
+  C["Combine<br/>All-to-All"]
+  A0 --> D
+  A1 --> D
+  A2 --> D
+  D --> M --> C
+  C --> N["각 GPU의 다음 Layer Attention"]
+```
+
+GPU당 Decode Batch를 $B$, EP Group의 GPU 수를 $q$라고 하자. 한 MoE Layer에 모이는 Token은 $Bq$개이므로 균등 Routing에서
+
+$$ \boxed{ n_e=\frac{BqK}{E} } $$
+
+이다. GPU 하나는 $E/q$개 Expert의 Weight만 읽으면서 평균 $BK$개의 Assignment를 처리하므로, 16절의 $AI_e\approx 2n_e/b$가 그대로 성립한다. GPU당 Batch를 그대로 두고 EP Group만 키워도 Expert GEMM의 Arithmetic Intensity가 $q$에 비례해 커진다.
+
+DeepSeek-V3($E=256$, $K=8$), GPU당 Decode Batch 32, BF16 Weight를 가정하면 다음과 같다.
+
+| EP Group GPU 수 $q$ | $n_e$ | $AI_e$ (FLOP/Byte) |
+| ----------------- | ----- | ------------------ |
+| 1                 | 1     | 1                  |
+| 8                 | 8     | 8                  |
+| 32                | 32    | 32                 |
+| 144               | 144   | 144                |
+
+H100의 Ridge Point는 989 TFLOPS / 3.35 TB/s ≈ 295 FLOP/Byte이므로 $q=144$에서도 아직 Memory-bound다. 그래도 $q=1$보다 Expert GEMM의 성능 상한이 144배 높고, GPU당 Batch를 64로 늘리면 $AI_e=288$로 Ridge Point에 가까워진다.
+
+Attention을 TP가 아니라 DP로 나누는 이유는 두 가지다.
+
+- TP Attention에서는 TP Rank들이 같은 요청 Batch를 함께 처리하므로 MoE Layer에 모이는 Token 수가 GPU 수만큼 늘지 않는다.
+- MLA(Chapter 3)의 KV Cache는 Head마다 따로 있지 않고 모든 Head가 공유하는 Latent다. Head 단위 TP로 나누면 각 Rank가 같은 Latent KV Cache를 중복 저장한다. DP Attention에서는 Rank마다 다른 요청을 맡으므로 이 중복이 없다.
+
+대가도 있다.
+
+- 모든 DP Rank가 MoE Layer마다 All-to-All로 만나므로, Attention 연산이 가장 오래 걸리는 Rank(긴 Context 요청을 많이 받은 Rank)가 전체 속도를 정한다. 그래서 Scheduler가 Rank별 요청 수와 KV Cache 사용량을 고르게 맞춰야 한다.
+- 한 DP Rank가 Prefill Batch를 처리하는 동안 다른 Rank의 Decode도 그 Layer에서 기다린다. 그래서 Wide EP는 Chapter 4의 Prefill-Decode Disaggregation과 함께 쓰는 경우가 많다.
+- Decode Step마다 MoE Layer 수의 2배만큼 All-to-All이 들어가므로, 11.2절의 Latency 항 $\alpha$가 TPOT에 직접 더해진다(22.7절).
+
+DeepSeek이 2025년 2월 공개한 [DeepSeek-V3/R1 추론 시스템 개요](https://github.com/deepseek-ai/open-infra-index/blob/main/202502OpenSourceWeek/day_6_one_more_thing_deepseekV3R1_inference_system_overview.md)는 Prefill과 Decode를 분리하고 서로 다른 EP 크기를 썼다.
+
+| 단계      | Parallel 구성                                  | 배치 단위  | GPU당 Expert              |
+| ------- | -------------------------------------------- | ------ | ------------------------ |
+| Prefill | Routed Expert EP32, MLA·Shared Expert DP32   | 4 노드   | Routed 9개 + Shared 1개    |
+| Decode  | Routed Expert EP144, MLA·Shared Expert DP144 | 18 노드  | Routed 2개 + Shared 1개    |
+
+두 단계 모두 Redundant Expert 32개를 더해 Routed Expert 슬롯이 $256+32=288$개다($32\times9=144\times2=288$). Prefill은 GPU당 Token이 많아 작은 EP로도 $n_e$가 충분하고, Decode는 GPU당 Token이 적어 EP를 크게 키워 $n_e$를 확보한다.
+
+2026년 말 기준 주요 Serving 엔진은 이 구성을 지원한다. SGLang은 `--enable-dp-attention`, vLLM은 `--data-parallel-size`와 `--enable-expert-parallel`, TensorRT-LLM은 `enable_attention_dp` 설정으로 DP Attention과 EP를 함께 켠다. 옵션 이름은 버전마다 바뀔 수 있으므로 사용하는 버전의 문서를 확인해야 한다. GB200 NVL72처럼 72개 GPU가 하나의 NVLink 도메인으로 묶인 시스템(Chapter 7)에서는 EP72 All-to-All 전체가 NVLink 위에서 이루어지므로, 11.3절의 비율에서 $BW$가 노드 간 InfiniBand보다 훨씬 크다.
+
+#### Wide EP의 Expert당 Token 수
+
+DeepSeek-V3 구성 (256 Routed Experts · Top-8 · 균등 Routing · BF16 Weight · H100 SXM급)
+
+```{ojs}
+viewof wep_batch = Inputs.range([1, 256], {value: 32, step: 1, label: "GPU당 Decode Batch"})
+viewof wep_q = Inputs.range([1, 256], {value: 8, step: 1, label: "EP Group GPU 수"})
+```
+
+```{ojs}
+{
+  const E = 256, K = 8, b = 2;
+  const gpu = rf_profiles.get("H100 SXM급");
+  const tokens = wep_batch * wep_q;
+  const ne = tokens * K / E;
+  const ai = 2 * ne / b;
+  const ridge = gpu.peak / gpu.bw;
+  return simCards([
+    ["EP Group 전체 Decode Token", `${tokens}`],
+    ["GPU당 Routed Expert 수", (E / wep_q).toFixed(E % wep_q === 0 ? 0 : 2)],
+    ["Expert당 평균 Token 수", ne.toFixed(1)],
+    ["Arithmetic Intensity (FLOP/Byte)", ai.toFixed(1)],
+    ["Roofline 상한", `${Math.min(gpu.peak, gpu.bw * ai).toFixed(1)} TFLOPS`],
+    ["이론적 병목", ai < ridge ? "Memory-bound" : "Compute-bound"]
+  ]);
+}
+```
+
+16.1절과 같은 Weight 중심 Roofline 모델이다. All-to-All 시간, Attention 연산, Redundant Expert는 제외했다.
+
+### 22.6 EPLB: Hot Expert 복제와 배치
+
+17절에서 본 것처럼 GPU별 Load가 고르지 않으면 가장 많은 Assignment를 받은 GPU가 Straggler가 된다. Serving에서는 학습된 Router를 바꾸면 모델 출력이 달라지므로, Routing은 그대로 두고 GPU 쪽에서 Load를 맞춘다. DeepSeek이 공개한 [EPLB](https://github.com/deepseek-ai/EPLB)(Expert Parallelism Load Balancer)는 두 단계로 이 문제를 푼다.
+
+1. Redundant Expert: Load가 큰 Expert를 여러 GPU에 복제한다. 복제본이 있는 Expert로 가는 Token은 복제본들에 나눠 보낸다.
+2. Placement: 복제본을 포함한 Expert들을 GPU별 Load 합이 비슷해지도록 배치한다.
+
+GPU 4개, Expert 8개, Assignment 1,024개이고 Expert별 Load가 [400, 160, 100, 100, 80, 80, 60, 44]라고 하자.
+
+- 복제 없이 GPU마다 Expert 2개씩 순서대로 배치하면 GPU Load는 560, 200, 160, 104다. 17절의 Load Balance Efficiency는 $1024/(4\times560)=45.7\%$다.
+- GPU마다 Redundant 슬롯을 1개씩 더해 슬롯 12개를 쓰자. Expert 0을 4개(각 100), Expert 1을 2개(각 80)로 복제하고 Load 합이 고르게 배치하면 GPU Load는 260, 244, 260, 260이 되고 Efficiency는 $1024/(4\times260)=98.5\%$다.
+
+이 계산은 복제본 사이에 Token이 균등하게 나뉜다고 가정했다.
+
+EPLB는 두 가지 배치 정책을 제공한다.
+
+| 정책           | 방법                                                         | 공개 문서가 권하는 용도          |
+| ------------ | ---------------------------------------------------------- | --------------------- |
+| Hierarchical | Expert Group을 먼저 노드에 고르게 나누고, 노드 안에서 복제하고 GPU에 배치한다. 같은 Group의 Expert가 같은 노드에 모여 노드 간 트래픽이 줄어든다. | EP가 작은 Prefill        |
+| Global       | Group을 무시하고 전체 Expert를 복제한 뒤 GPU에 배치한다.                       | EP가 큰 Decode          |
+
+Hierarchical 정책은 Expert Group 수가 노드 수로 나누어떨어질 때 쓸 수 있다. EPLB는 Expert Load를 예측하지 않고 입력으로 받는다. 공개 문서는 과거 Routing 통계의 이동 평균을 쓰는 방법을 예로 든다.
+
+복제와 재배치에는 비용이 있다.
+
+- Redundant Expert는 Weight Memory를 늘리므로 그만큼 KV Cache 공간이 줄어든다.
+- Load 분포는 요청 종류에 따라 바뀐다. 미리 계산한 배치를 고정해 쓰는 정적 방식은 분포가 바뀌면 효과가 떨어지고, 실행 중에 배치를 다시 계산하는 Online 방식은 Expert Weight를 GPU 사이로 옮기는 동안 통신과 메모리를 추가로 쓴다.
+
+vLLM은 `--enable-eplb`로 EPLB의 두 정책을 쓸 수 있고, 대규모 배포에서는 Redundant Expert 32개를 권한다. TensorRT-LLM의 Wide EP는 정적 EPLB와 Online EPLB를 모두 제공한다.
+
+### 22.7 Prefill과 Decode의 Dispatch 방식
+
+Prefill과 Decode는 All-to-All의 성격도 다르다.
+
+| 항목         | 학습·Prefill                   | Decode                         |
+| ---------- | ---------------------------- | ------------------------------ |
+| GPU당 Token | 수천 개                         | 수십 개                           |
+| 주된 통신 비용   | Bandwidth 항 $\beta$          | Latency 항 $\alpha$            |
+| Receive 크기 | CPU가 정확한 크기를 받아 Buffer를 할당  | 고정 Capacity Buffer, GPU 메모리의 Count 사용 |
+| CUDA Graph | 적용하기 어려움                     | 필요                             |
+
+Decode에서 CPU가 Receive 크기를 받을 때까지 기다리면 Step마다 GPU-CPU 동기화가 생기고, 동적인 Shape 때문에 CUDA Graph로 캡처할 수도 없다. 그래서 Decode용 Dispatch는 최대 크기의 Buffer를 미리 잡아 두고, Expert GEMM이 GPU 메모리에 있는 Expert별 Token 수를 읽어 유효한 범위만 계산한다. 23절 표의 "CPU-GPU Sync 반복"과 "CUDA Graph 실패"가 이 문제다.
+
+[DeepEP](https://github.com/deepseek-ai/DeepEP)의 첫 공개판(2025)은 이 두 경우를 별도의 Kernel로 나눴다. Normal Kernel은 학습과 Prefill용으로 노드 내부 NVLink와 노드 간 RDMA를 이어 전달하는 고처리량 경로였고(18.2절), Low-latency Kernel은 Decode용으로 RDMA로 직접 보내 전달 단계를 줄이고 SM을 점유하지 않는 Hook 기반 Overlap을 제공했다. 이후 V2에서 두 API를 하나의 `EPBuffer` 인터페이스로 합쳤고, 현재는 `do_cpu_sync` 설정으로 정확한 크기를 CPU에 받을지(학습·Prefill) GPU 쪽 Count를 쓸지(Decode)를 고른다. vLLM은 DeepEP를 `deepep_high_throughput`(Prefill)과 `deepep_low_latency`(Decode) 두 All-to-All Backend로 나누어 제공한다.
+
+## 이해도 확인
+
+**6. Prefill-Decode Disaggregation의 주요 추가 비용은?**
+
+- 학습 데이터 증가
+- Tokenizer Vocabulary 증가
+- KV Cache 전송 비용
+- 모델 레이어 증가
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: KV Cache 전송 비용
+
+해설(9.2\~9.3절): Prefill과 Decode를 별도의 GPU Pool에서 실행하므로 Prefill GPU가 만든 KV Cache를 Decode GPU로 보내야 한다. 8,192-token Context라면 1 GiB를 전송해야 한다.
+
+:::
+
+**7. Throughput이 높지만 Goodput이 낮은 상황은?**
+
+- 모든 요청이 SLO를 만족한다
+- 많은 요청을 처리하지만 상당수가 SLO를 위반한다
+- GPU가 항상 유휴 상태다
+- 요청이 전혀 없다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 많은 요청을 처리하지만 상당수가 SLO를 위반한다
+
+해설(11.3절): Goodput은 SLO(TTFT, TPOT 등)를 만족한 요청만 센 처리량이다. 처리한 요청이 많아도 상당수가 SLO를 위반하면 Throughput은 높고 Goodput은 낮다.
+
+:::
+
+**9. DP Attention + Wide EP 구성에서 GPU당 Decode Batch가 32, EP Group이 GPU 32개, Routed Expert 256개, Top-8이라면 Expert당 평균 Token 수는?**
+
+- A. 1개
+- B. 8개
+- C. 32개
+- D. 256개
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: C. 32개
+
+해설(22.5절): $n_e=BqK/E=32\times32\times8/256=32$다. GPU당 Batch가 같아도 EP Group을 키우면 한 MoE Layer에 모이는 Token이 늘어 $n_e$가 $q$에 비례해 커진다.
+
+:::
+
+## 참고 자료
+
+### 2024
+
+**[DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving](https://arxiv.org/abs/2401.09670)**
+
+Prefill-Decode Disaggregation과 SLO 기반 Goodput 최적화.
+

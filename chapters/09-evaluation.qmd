@@ -5,4 +5,81 @@ execute:
 
 # Chapter 9. LLM 기능 평가 {#sec-evaluation}
 
-이 장은 작성 중이다.
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+#### 성공률 차이가 의미 있는가
+
+같은 조건에서 비교해도 측정값 자체에 오차가 있다. 작업 $n$개로 측정한 성공률 $\hat p$의 표준오차는 이항 분포에서,
+
+$$ \text{SE}(\hat p)=\sqrt{\frac{\hat p(1-\hat p)}n} $$
+
+$\hat p=0.7$, $n=100$이면 SE는 약 4.6%p이고 95% 신뢰 구간은 $\pm1.96\,\text{SE}\approx\pm9.0$%p다. 서로 다른 작업 100개씩으로 72%와 74%를 측정했다면 차이의 표준오차는 $\sqrt{0.72\cdot0.28/100+0.74\cdot0.26/100}\approx6.3$%p이므로, 2%p 차이는 신뢰 구간($\pm12.3$%p) 안에 완전히 묻힌다. 작업 수를 4배로 늘려야 구간 폭이 절반이 된다.
+
+**평가 표본 크기 계산기**
+
+```{ojs}
+viewof eval_n = Inputs.range([20, 2000], {value: 100, step: 10, label: "평가 작업 수 n"})
+viewof eval_p = Inputs.range([1, 99], {value: 70, step: 1, label: "성공률 (%)"})
+```
+
+```{ojs}
+{
+  const p = eval_p / 100;
+  const se = Math.sqrt(p * (1 - p) / eval_n);
+  const diffHalf = 1.96 * Math.sqrt(2 * p * (1 - p) / eval_n);
+  return simCards([
+    ["표준오차", `${(100 * se).toFixed(1)}%p`],
+    ["95% 신뢰 구간", `±${(100 * 1.96 * se).toFixed(1)}%p`],
+    ["독립 표본 두 시스템 비교 시 차이의 95% 구간", `±${(100 * diffHalf).toFixed(1)}%p`]
+  ]);
+}
+```
+
+정규 근사(Wald) 구간이다. 성공률이 0이나 1에 가깝거나 $n$이 작으면 Wilson 구간처럼 더 정확한 방법을 쓴다.
+
+오차를 줄이는 방법은 세 가지다.
+
+1. **Paired 비교**: 두 시스템을 반드시 같은 작업 목록으로 평가하고, 작업마다 성공 여부의 차이를 계산한다. 작업 난이도에서 오는 분산이 두 시스템에 공통으로 들어가 상쇄되므로, 독립 표본으로 비교할 때보다 신뢰 구간이 좁아진다.
+2. **반복 실행**: 작업마다 $r$번씩 실행해 작업별 성공률을 구한다. Sampling에서 오는 분산이 줄고, 같은 결과로 $\text{pass}^k$도 계산할 수 있다.
+3. **Bootstrap**: 작업 단위로 복원 추출을 반복해 차이의 분포를 만들고 신뢰 구간을 구한다. 성공률뿐 아니라 Cost per Success처럼 분포를 가정하기 어려운 지표에도 쓸 수 있다.
+
+```python
+import numpy as np
+
+
+def paired_bootstrap(a, b, n_boot=10_000, seed=0):
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(a), size=(n_boot, len(a)))
+    diffs = (b[idx] - a[idx]).mean(axis=1)
+    lo, hi = np.percentile(diffs, [2.5, 97.5])
+    return (b - a).mean(), lo, hi
+```
+
+`a[j]`와 `b[j]`는 같은 작업 $j$에서 두 시스템이 반복 실행으로 얻은 성공률이다. 같은 `idx`로 두 배열을 함께 추출해야 작업 사이의 짝이 유지된다. 반환된 구간이 0을 포함하면 두 시스템의 차이를 주장할 수 없다.
+
+## 핵심 정리
+
+| 개념                    | 핵심 수식                                |
+| --------------------- | ------------------------------------ |
+| 성공률의 표준오차        | $\sqrt{p(1-p)/n}$ |
+
+## 이해도 확인
+
+**14. Multi-Agent의 효과를 공정하게 평가하는 방법은?**
+
+- 동일한 Token·비용 Budget의 Single-Agent와 비교한다.
+- Agent 개수만 비교한다.
+- 가장 좋은 결과만 선택한다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 동일한 Token·비용 Budget의 Single-Agent와 비교한다.
+
+해설(15.3절): Multi-Agent가 더 많은 Token과 추론 시간을 써서 좋아진 것인지 구분하려면 확장된 Token Budget의 Single-Agent(실험 B)와 비교해야 한다.
+
+:::
+

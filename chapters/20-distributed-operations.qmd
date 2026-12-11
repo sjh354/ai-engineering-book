@@ -5,4 +5,1606 @@ execute:
 
 # Chapter 20. 분산 학습 운영과 성능 분석 {#sec-distributed-operations}
 
-이 장은 작성 중이다.
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+```{ojs}
+//| output: false
+fmtBytes = (b) => {
+  const units = [["GiB", 2 ** 30], ["MiB", 2 ** 20], ["KiB", 2 ** 10]];
+  for (const [u, s] of units) {
+    if (b >= s) {
+      const v = b / s;
+      return `${Number.isInteger(v) ? v : v.toFixed(2)} ${u}`;
+    }
+  }
+  return `${b} B`;
+}
+```
+
+```{ojs}
+//| output: false
+ppPalette = ({
+  "Forward": "#4C78A8",
+  "Backward": "#F58518",
+  "Idle": "#E6E9EE",
+  "Input Backward": "#F58518",
+  "Weight Backward": "#B279A2",
+  "NCCL": "#54A24B",
+  "Compute": "#4C78A8",
+  "Bubble": "#BAB0AC",
+  "Comm.": "#54A24B",
+  "Communication": "#54A24B",
+  "GPipe": "#BAB0AC",
+  "1F1B": "#4C78A8"
+})
+
+ppColor = (kinds) => ({domain: kinds, range: kinds.map((k) => ppPalette[k]), legend: true})
+
+ppSimulate = (p, m, schedule, tf = 1, tb = 1, comm = 0) => {
+  const queues = d3.range(p).map((i) => {
+    if (schedule === "gpipe") {
+      return [...d3.range(m).map((j) => ["F", j]), ...d3.range(m).map((j) => ["B", j])];
+    }
+    const warmup = Math.min(m, p - i - 1);
+    const remaining = m - warmup;
+    const ops = d3.range(warmup).map((j) => ["F", j]);
+    for (let j = 0; j < remaining; j++) {
+      ops.push(["F", warmup + j]);
+      ops.push(["B", j]);
+    }
+    for (let j = remaining; j < m; j++) ops.push(["B", j]);
+    return ops;
+  });
+  const finished = new Map();
+  const available = new Array(p).fill(0);
+  const ops = [];
+  while (queues.some((q) => q.length)) {
+    let best = null;
+    for (let i = 0; i < p; i++) {
+      if (!queues[i].length) continue;
+      const [kind, j] = queues[i][0];
+      const dep = kind === "F"
+        ? (i > 0 ? `${i - 1}:F:${j}` : null)
+        : (i < p - 1 ? `${i + 1}:B:${j}` : `${i}:F:${j}`);
+      if (dep !== null && !finished.has(dep)) continue;
+      const start = Math.max(available[i], dep === null ? 0 : finished.get(dep));
+      if (best === null || start < best.start) best = {start, i};
+    }
+    if (best === null) throw new Error("deadlock");
+    const {start, i} = best;
+    const [kind, j] = queues[i].shift();
+    const end = start + (kind === "F" ? tf : tb);
+    const sends = kind === "F" ? i < p - 1 : i > 0;
+    const done = end + (sends ? comm : 0);
+    finished.set(`${i}:${kind}:${j}`, done);
+    available[i] = done;
+    ops.push({gpu: i, kind, mb: j, start, end});
+    if (sends && comm > 0) ops.push({gpu: i, kind: "NCCL", mb: j, start: end, end: done});
+  }
+  const makespan = d3.max(available);
+  const peaks = d3.range(p).map((i) => {
+    let alive = 0, peak = 0;
+    for (const o of ops.filter((o) => o.gpu === i && o.kind !== "NCCL")) {
+      alive += o.kind === "F" ? 1 : -1;
+      peak = Math.max(peak, alive);
+    }
+    return peak;
+  });
+  return {p, m, ops, makespan, peaks, efficiency: m * (tf + tb) / makespan};
+}
+
+ppTimeline = (r, {kinds = ["Forward", "Backward", "Idle"], xLabel = "시간 (Slot)", labels = true} = {}) => {
+  const names = {F: "Forward", B: "Backward", NCCL: "NCCL"};
+  const gpus = d3.range(r.p).map((i) => `GPU ${i}`);
+  const rows = r.ops.map((o) => ({...o, gpu: `GPU ${o.gpu}`, kind: names[o.kind], label: o.kind === "NCCL" ? "" : `${o.mb + 1}`}));
+  const idle = gpus.map((g) => ({gpu: g, start: 0, end: r.makespan}));
+  return Plot.plot({
+    width: Math.min(width, 760),
+    height: 50 + 32 * r.p,
+    marginLeft: 50,
+    x: {label: xLabel, domain: [0, r.makespan]},
+    y: {domain: gpus, label: null},
+    color: ppColor(kinds),
+    marks: [
+      Plot.barX(idle, {x1: "start", x2: "end", y: "gpu", fill: ppPalette["Idle"]}),
+      Plot.barX(rows, {x1: "start", x2: "end", y: "gpu", fill: "kind", inset: 1}),
+      labels ? Plot.text(rows.filter((d) => d.label), {x: (d) => (d.start + d.end) / 2, y: "gpu", text: "label", fill: "white", fontWeight: 700}) : null
+    ]
+  });
+}
+```
+
+## Part 14. 벤치마크 및 실무 성능 분석
+
+### 14.1 Collective별 통신량 계산기
+
+아래 계산기는 균일한 통신 환경에서 Rank당 송신량과 이상적인 전송 시간을 계산한다.
+
+#### Collective Communication Calculator
+
+```{ojs}
+viewof calc_op = Inputs.select(["All-Reduce", "All-Gather", "Reduce-Scatter", "All-to-All"], {value: "All-Reduce", label: "Collective"})
+viewof calc_n = Inputs.range([2, 64], {value: 8, step: 1, label: "World Size (GPUs)"})
+viewof calc_mib = Inputs.range([1, 4096], {value: 128, step: 1, label: "전체 기준 Tensor Size (MiB)"})
+viewof calc_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Effective Bandwidth (GB/s)"})
+```
+
+```{ojs}
+{
+  const factor = calc_op === "All-Reduce" ? 2 * (calc_n - 1) / calc_n : (calc_n - 1) / calc_n;
+  const sendMiB = factor * calc_mib;
+  const timeMs = sendMiB * 2 ** 20 / (calc_bw * 1e9) * 1e3;
+  const fmtMiB = (v) => (v >= 1024 ? `${(v / 1024).toFixed(2)} GiB` : `${v.toFixed(2)} MiB`);
+  return simCards([
+    ["Rank당 송신량", fmtMiB(sendMiB)],
+    ["이상적 전송 시간", `${timeMs.toFixed(3)} ms`],
+    ["Rank당 수신량", fmtMiB(sendMiB)],
+    ["전체 Rank 송신량", fmtMiB(sendMiB * calc_n)]
+  ]);
+}
+```
+
+All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 7.7절 표와 같다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
+
+### 14.2 nccl-tests
+
+NCCL의 성능을 직접 측정하는 대표적인 도구는 NVIDIA의 [nccl-tests](https://github.com/NVIDIA/nccl-tests)다.
+
+CUDA Toolkit, NCCL 개발 라이브러리, 컴파일러가 설치된 환경에서:
+
+```bash
+git clone https://github.com/NVIDIA/nccl-tests.git
+
+cd nccl-tests
+
+make -j
+```
+
+4 GPU All-Reduce Benchmark:
+
+```bash
+./build/all_reduce_perf \
+  -b 8 \
+  -e 1G \
+  -f 2 \
+  -g 4
+```
+
+| 옵션      | 의미                |
+| ------- | ----------------- |
+| `-b 8`  | 최소 메시지 크기 8 bytes |
+| `-e 1G` | 최대 메시지 크기 1 GiB   |
+| `-f 2`  | 메시지 크기를 매번 두 배 증가 |
+| `-g 4`  | Thread당 GPU 4개 사용 |
+
+다른 Collective도 측정할 수 있다.
+
+```bash
+./build/all_gather_perf -b 8 -e 1G -f 2 -g 4
+
+./build/reduce_scatter_perf -b 8 -e 1G -f 2 -g 4
+
+./build/alltoall_perf -b 8 -e 1G -f 2 -g 4
+```
+
+Multi-node Benchmark에서는 MPI 지원 빌드 및 Cluster의 Launcher 설정이 추가로 필요하다.
+
+### 14.3 Algorithm Bandwidth vs Bus Bandwidth
+
+nccl-tests의 결과에는 `algbw`와 `busbw`가 존재한다.
+
+Algorithm Bandwidth는:
+
+$$ B_{\text{alg}}=\frac{M}{T} $$
+
+하지만 All-Reduce에서는 실제 Rank당 송신량이 Tensor Size와 다르다.
+
+따라서 Bus Bandwidth를 다음과 같이 정의한다.
+
+$$ B_{\text{bus}}= B_{\text{alg}}\times 2\frac{N-1}{N} $$
+
+| Collective     | Bus Bandwidth 보정 계수 |
+| -------------- | ------------------- |
+| All-Reduce     | $2(N-1)/N$      |
+| All-Gather     | $(N-1)/N$       |
+| Reduce-Scatter | $(N-1)/N$       |
+| All-to-All     | $(N-1)/N$       |
+| Broadcast      | 1                   |
+| Reduce         | 1                   |
+
+이는 nccl-tests가 사용하는 성능 비교용 정규화 방식이다. 실제 모든 물리 Link에서 측정한 트래픽을 합산한 수치는 아니다.
+
+예를 들어 8 GPU에서 1GB Tensor의 All-Reduce가 20ms 걸렸다면:
+
+$$ B_{\text{alg}}=\frac{1}{0.02}=50GB/s $$
+
+$$ B_{\text{bus}}=50\times1.75=87.5GB/s $$
+
+따라서 nccl-tests의 `busbw`를 해석할 때에는 Collective 종류와 Rank 수를 함께 확인해야 한다.
+
+### 14.4 PyTorch 통신 벤치마크 직접 구현
+
+다음 코드는 메시지 크기를 변화시키면서 All-Reduce의 평균 실행 시간을 측정한다.
+
+`bench_allreduce.py`
+
+```python
+import os
+import torch
+import torch.distributed as dist
+
+
+def benchmark(num_bytes, warmup=20, repeat=100):
+    rank = dist.get_rank()
+    world = dist.get_world_size()
+
+    x = torch.zeros(
+        num_bytes // 4,
+        dtype=torch.float32,
+        device="cuda",
+    )
+
+    for _ in range(warmup):
+        dist.all_reduce(x)
+
+    torch.cuda.synchronize()
+    dist.barrier()
+    torch.cuda.synchronize()
+
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+
+    start.record()
+    for _ in range(repeat):
+        dist.all_reduce(x)
+    end.record()
+    end.synchronize()
+
+    elapsed_ms = start.elapsed_time(end) / repeat
+    algbw = num_bytes / (elapsed_ms / 1e3) / 1e9
+    busbw = algbw * 2 * (world - 1) / world
+
+    if rank == 0:
+        print(
+            f"{num_bytes:>12d} bytes | "
+            f"{elapsed_ms * 1e3:10.2f} us | "
+            f"algbw {algbw:7.2f} GB/s | "
+            f"busbw {busbw:7.2f} GB/s",
+            flush=True,
+        )
+
+    return elapsed_ms, algbw, busbw
+
+
+def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+
+    dist.init_process_group(backend="nccl")
+
+    for power in range(10, 29):
+        benchmark(2**power)
+
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+실행:
+
+```bash
+torchrun \
+  --standalone \
+  --nproc-per-node=4 \
+  bench_allreduce.py
+```
+
+측정 결과를 그래프로 그리면 일반적으로 다음과 같은 경향을 확인할 수 있다.
+
+```{ojs}
+{
+  const alphaUs = 5;
+  const peak = 50;
+  const pts = d3.range(10, 28.01, 0.25).map((p) => {
+    const m = 2 ** p;
+    return {m, bw: m / ((alphaUs * 1e-6 + m / (peak * 1e9)) * 1e9)};
+  });
+  const ticks = d3.range(10, 29, 2).map((p) => 2 ** p);
+  return Plot.plot({
+    height: 280,
+    marginLeft: 60,
+    marginBottom: 40,
+    x: {type: "log", base: 2, label: "Message Size", ticks, tickFormat: (d) => fmtBytes(d)},
+    y: {label: "Effective Bandwidth (GB/s)", domain: [0, 60], ticks: [0, 15, 30, 45, 60], tickFormat: (d) => `${d} GB/s`, grid: true},
+    marks: [
+      Plot.ruleY([peak], {stroke: "#999", strokeDasharray: "4,3"}),
+      Plot.line(pts, {x: "m", y: "bw", stroke: "#4c78a8", strokeWidth: 2}),
+      Plot.text([peak], {x: 2 ** 10, y: (d) => d, text: () => "Bandwidth 50 GB/s", dy: -8, textAnchor: "start", fill: "#666", fontSize: 11})
+    ]
+  });
+}
+```
+
+Alpha-Beta 모델을 설명하기 위한 가상 결과다. 실제 GPU에서 측정한 값이 아니다.
+
+작은 메시지에서는 Startup Latency 때문에 대역폭을 제대로 활용하지 못한다.
+
+큰 메시지에서는 Startup 비용이 상대적으로 작아지면서 대역폭이 포화된다.
+
+### 14.5 측정 결과로 Alpha와 Beta 추정하기
+
+Ring All-Reduce의 시간 모델을 다시 보자.
+
+$$ T(M)= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} $$
+
+이를 선형식으로 표현하면:
+
+$$ T(M)=a+cM $$
+
+Linear Regression으로 $a,c$를 구하면:
+
+$$ \alpha=\frac{a}{2(N-1)} $$
+
+$$ B=\frac{2(N-1)}{Nc} $$
+
+```python
+import numpy as np
+
+# 실제 측정값으로 교체
+sizes = np.array([
+    2**20,
+    2**22,
+    2**24,
+    2**26,
+])
+
+times = np.array([
+    0.00011,
+    0.00022,
+    0.00066,
+    0.00242,
+])
+
+world_size = 8
+
+slope, intercept = np.polyfit(
+    sizes,
+    times,
+    deg=1,
+)
+
+alpha = intercept / (2 * (world_size - 1))
+
+bandwidth = (
+    2 * (world_size - 1)
+    / world_size
+    / slope
+)
+
+print("Alpha:", alpha * 1e6, "us")
+print("Bandwidth:", bandwidth / 1e9, "GB/s")
+```
+
+NCCL은 메시지 크기에 따라 Algorithm과 Protocol을 변경할 수 있으므로 전체 크기 범위를 하나의 직선으로 Fitting하면 부정확할 수 있다.
+
+동일한 실행 경로를 사용하는 구간을 선택하는 것이 중요하다.
+
+### 14.6 NCCL Debugging
+
+대표적인 환경변수는 다음과 같다.
+
+| 환경변수                  | 용도                          |
+| --------------------- | --------------------------- |
+| `NCCL_DEBUG=INFO`     | NCCL 초기화 및 실행 정보 출력         |
+| `NCCL_DEBUG_SUBSYS`   | 특정 Subsystem 로그 선택          |
+| `NCCL_SOCKET_IFNAME`  | Socket Network Interface 선택 |
+| `NCCL_IB_HCA`         | RDMA HCA 선택                 |
+| `NCCL_IB_DISABLE=1`   | InfiniBand/RDMA 경로 비활성화     |
+| `NCCL_P2P_DISABLE=1`  | GPU P2P 경로 비활성화             |
+| `NCCL_ALGO`           | 통신 Algorithm 제한             |
+| `NCCL_PROTO`          | 통신 Protocol 제한              |
+| `NCCL_TOPO_DUMP_FILE` | Topology 정보 저장              |
+
+예를 들어:
+
+```bash
+NCCL_DEBUG=INFO \
+NCCL_DEBUG_SUBSYS=INIT,GRAPH,NET,TUNING \
+torchrun \
+  --standalone \
+  --nproc-per-node=4 \
+  bench_allreduce.py
+```
+
+Ring과 Tree를 비교하는 실험은 서버 2대 이상에서 해야 한다. NCCL의 Tree는 서버 안의 GPU를 Chain으로 잇고, 서버 사이에서만 8.3절의 Double Binary Tree를 쓴다. 서버 1대에서 `NCCL_ALGO=Tree`를 강제하면 사실상 Chain 하나로 통신하므로, 작은 메시지에서 Tree가 Ring보다 빠른 결과가 나오지 않는다.
+
+11.5절과 같이 서버 2대에 GPU가 4개씩 있다면, 두 서버에서 각각 다음 명령을 실행한다. Node 1에서는 `--node-rank=1`로 바꾼다.
+
+```bash
+NCCL_ALGO=Ring \
+torchrun \
+  --nnodes=2 \
+  --nproc-per-node=4 \
+  --node-rank=0 \
+  --master-addr=192.168.1.10 \
+  --master-port=29500 \
+  bench_allreduce.py
+```
+
+```bash
+NCCL_ALGO=Tree \
+torchrun \
+  --nnodes=2 \
+  --nproc-per-node=4 \
+  --node-rank=0 \
+  --master-addr=192.168.1.10 \
+  --master-port=29500 \
+  bench_allreduce.py
+```
+
+메시지 크기를 바꿔 가며 두 결과를 비교하면, 작은 메시지에서는 단계 수가 적은 Tree가, 큰 메시지에서는 Ring이 유리한 경향을 볼 수 있다. 서버 수가 많을수록 Tree의 단계 수 이점이 커진다.
+
+환경변수로 알고리즘을 강제하는 것은 비교 실험이나 디버깅에 유용하다. 실제 서비스에서는 특별한 이유가 없다면 NCCL의 자동 선택을 우선 사용하는 것이 좋다.
+
+### 14.8 Nsight Systems Profiling
+
+```bash
+nsys profile \
+  -o distributed_profile \
+  --trace=cuda,nvtx,osrt \
+  torchrun \
+  --standalone \
+  --nproc-per-node=4 \
+  bench_allreduce.py
+```
+
+실제 Timeline에서는 Compute Kernel과 NCCL Kernel의 실행 관계를 확인할 수 있다.
+
+#### Distributed GPU Timeline 예시
+
+```{ojs}
+{
+  const spans = [
+    {lane: "Compute", start: 0, end: 3, label: "Backward L4"},
+    {lane: "Compute", start: 3, end: 6, label: "Backward L3"},
+    {lane: "Compute", start: 6, end: 9, label: "Backward L2"},
+    {lane: "Compute", start: 9, end: 12, label: "Backward L1"},
+    {lane: "NCCL", start: 3.2, end: 5.6, label: "AllReduce B1"},
+    {lane: "NCCL", start: 6.2, end: 8.6, label: "AllReduce B2"},
+    {lane: "NCCL", start: 9.2, end: 11.6, label: "AllReduce B3"},
+    {lane: "NCCL", start: 12.1, end: 14.6, label: "AllReduce B4 (Tail)"}
+  ];
+  return Plot.plot({
+    height: 170,
+    marginLeft: 70,
+    marginRight: 20,
+    x: {label: "시간 (예시 단위)", domain: [0, 15], grid: true},
+    y: {label: null, domain: ["Compute", "NCCL"]},
+    color: {domain: ["Compute", "NCCL"], range: ["#4c78a8", "#f58518"]},
+    marks: [
+      Plot.barX(spans, {y: "lane", x1: "start", x2: "end", fill: "lane", insetTop: 6, insetBottom: 6, insetLeft: 1, insetRight: 1}),
+      Plot.text(spans, {y: "lane", x: (d) => (d.start + d.end) / 2, text: "label", fill: "white", fontSize: 9})
+    ]
+  });
+}
+```
+
+설명용 Timeline. Compute와 Communication의 Overlap 및 마지막 통신 Tail을 확인한다.
+
+### 14.9 실무 병목 분석
+
+| 관찰된 문제            | 의심할 원인               | 확인 방법                 |
+| ----------------- | -------------------- | --------------------- |
+| GPU 추가 후 성능 감소    | 통신 비용 증가             | Scaling Benchmark     |
+| All-Reduce 대역폭 낮음 | 느린 PCIe/Network 경로   | `nvidia-smi topo -m`  |
+| 작은 Tensor 통신이 느림  | Startup Latency      | 메시지 크기 Sweep          |
+| 서버 간 통신이 지나치게 느림  | RDMA 미사용, NIC 선택 문제  | NCCL NET 로그           |
+| GPU가 통신 중 유휴 상태   | Overlap 부족           | Nsight Systems        |
+| 특정 Rank만 느림       | NUMA, Load Imbalance | Rank별 Timeline        |
+| EP 성능 불안정         | Expert Routing 불균형   | Expert별 Token 수       |
+| 프로그램 Hang         | Collective 순서 불일치    | Rank별 로그, Timeout     |
+| GPU 메모리 부족        | 통신 Buffer 및 Shard 복원 | Peak Memory Profiling |
+
+## Part 15. 분산 Roofline Model
+
+Chapter 1에서 배운 Roofline Model을 분산 시스템으로 확장해 보자.
+
+GPU 하나의 연산 시간은:
+
+$$ T_c=\frac{F}{P} $$
+
+GPU 메모리 접근 시간은:
+
+$$ T_m=\frac{Q}{B_{\text{HBM}}} $$
+
+GPU 간 통신 시간은:
+
+$$ T_n=k\alpha+\frac{V}{B_{\text{network}}} $$
+
+완전한 Overlap이 가능하다는 낙관적인 가정에서는:
+
+$$ T\geq \max(T_c,T_m,T_n) $$
+
+Overlap이 불가능한 부분은 별도로 더해야 한다.
+
+### 15.1 Communication Intensity
+
+Arithmetic Intensity가 GPU 메모리 접근량 대비 FLOPs였다면 통신량 대비 FLOPs도 생각할 수 있다.
+
+$$ I_{\text{comm}}= \frac{F}{V_{\text{comm}}} $$
+
+대역폭이 지배적인 상황에서는:
+
+$$ P_{\text{effective}}\leq B_{\text{network}}I_{\text{comm}} $$
+
+따라서 연산 성능의 이상적 상한은 다음과 같이 표현할 수 있다.
+
+$$ P_{\text{effective}}\leq \min \left( P_{\text{peak}}, B_{\text{HBM}}I_{\text{memory}}, B_{\text{network}}I_{\text{comm}} \right) $$
+
+이것은 분산 시스템의 병목을 이해하기 위한 단순화된 다중 자원 Roofline이다.
+
+```{ojs}
+{
+  const peak = 1000;
+  const hbm = 3;
+  const net = 0.05;
+  const xs = d3.range(0, 6.01, 0.05).map((e) => 10 ** e);
+  const rows = xs.flatMap((i) => [
+    {i, perf: peak, series: "P_peak (1000 TFLOPS)"},
+    {i, perf: hbm * i, series: "B_HBM × I (3 TB/s)"},
+    {i, perf: net * i, series: "B_network × I (50 GB/s)"},
+    {i, perf: Math.min(peak, hbm * i, net * i), series: "P_effective 상한"}
+  ]).filter((d) => d.perf <= 3000);
+  return Plot.plot({
+    height: 320,
+    marginLeft: 60,
+    x: {type: "log", label: "Byte당 연산량 I (FLOPs/Byte, HBM과 Network에 같은 값을 가정)", domain: [1, 1e6]},
+    y: {type: "log", label: "성능 상한 (TFLOPS)", domain: [0.05, 3000], grid: true},
+    color: {legend: true, domain: ["P_peak (1000 TFLOPS)", "B_HBM × I (3 TB/s)", "B_network × I (50 GB/s)", "P_effective 상한"], range: ["#9aa8b8", "#54a24b", "#f58518", "#d62728"]},
+    marks: [
+      Plot.line(rows.filter((d) => d.series !== "P_effective 상한"), {x: "i", y: "perf", stroke: "series", strokeDasharray: "5,4", strokeWidth: 1.5}),
+      Plot.line(rows.filter((d) => d.series === "P_effective 상한"), {x: "i", y: "perf", stroke: "series", strokeWidth: 3})
+    ]
+  });
+}
+```
+
+HBM 및 Network의 Byte당 연산량이 동일한 비율로 변화한다고 가정한 개념도다. 실제 분석에서는 두 Intensity를 별도로 계산해야 한다.
+
+GPU의 Tensor Core 성능이 아무리 높더라도 GPU 간 통신이 병목이면 그 성능을 활용할 수 없다.
+
+### 15.2 LLM Decode에서 TP Scaling 시뮬레이션
+
+7B BF16 모델의 가중치 읽기 비용과 Tensor Parallelism의 통신 비용을 결합해 보자.
+
+#### Tensor Parallel Decode Scaling
+
+7B BF16 · 32 Layers · Hidden Size 4096 · GPU당 HBM 2 TB/s
+
+```{ojs}
+viewof tp_size = Inputs.radio([1, 2, 4, 8, 16], {value: 4, label: "Tensor Parallel Size"})
+viewof tp_batch = Inputs.range([1, 256], {value: 1, step: 1, label: "Batch Size"})
+viewof tp_bw = Inputs.range([10, 900], {value: 50, step: 10, label: "Interconnect Bandwidth (GB/s)"})
+viewof tp_alpha = Inputs.range([0.5, 20], {value: 1.5, step: 0.5, label: "Ring Step Startup Latency (μs)"})
+```
+
+```{ojs}
+{
+  const params = 7e9, bytesPerParam = 2, layers = 32, hidden = 4096, hbm = 2e12;
+  const weightMs = (params * bytesPerParam / tp_size) / hbm * 1e3;
+  const msg = tp_batch * hidden * bytesPerParam;
+  const ringUs = tp_size === 1 ? 0 : 2 * (tp_size - 1) * tp_alpha + 2 * (tp_size - 1) / tp_size * msg / (tp_bw * 1e9) * 1e6;
+  const commMs = 2 * layers * ringUs / 1e3;
+  const stepMs = weightMs + commMs;
+  const singleMs = (params * bytesPerParam) / hbm * 1e3;
+  const speedup = singleMs / stepMs;
+  return html`<p>Weight Loading: ${weightMs.toFixed(2)} ms · Communication: ${commMs.toFixed(2)} ms</p>
+  ${simCards([
+    ["Decode Step", `${stepMs.toFixed(2)} ms`],
+    ["사용자당 생성 속도", `${(1000 / stepMs).toFixed(1)} tokens/s`],
+    ["단일 GPU 대비 Speedup", `${speedup.toFixed(2)}×`],
+    ["Scaling Efficiency", `${(100 * speedup / tp_size).toFixed(1)}%`]
+  ])}`;
+}
+```
+
+Layer당 두 번의 Ring All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정한다. KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다.
+
+Startup Latency 기본값 1.5μs는 TP=4에서 Collective 하나가 13.3절과 같은 약 10μs가 되도록 잡은 값이다. Ring All-Reduce는 $2(N-1)$단계로 이루어지므로 TP=4에서는 $2\times3\times1.5=9$μs에 전송 시간이 더해진다. TP Size를 키우면 단계 수가 늘어나 Collective 하나의 지연 시간도 함께 커진다.
+
+이 시뮬레이터에서 TP Size를 증가시켜 보면 어느 순간부터 GPU를 추가해도 성능이 감소할 수 있다는 것을 확인할 수 있다.
+
+**모델이 GPU에 들어간다는 것과 모델이 효율적으로 실행된다는 것은 서로 다른 문제다.**
+
+## Part 10. Performance Analysis
+
+### 32. Strong Scaling과 Weak Scaling
+
+GPU를 추가했을 때 성능을 평가하는 두 가지 방식이다.
+
+#### Strong Scaling
+
+전체 Batch Size를 고정하고 GPU 수를 증가시킨다.
+
+$$ B_{\text{global}}=\text{constant} $$
+
+GPU가 많아질수록 각 GPU의 연산량이 감소한다. 이상적으로는 실행 시간이 $1/N$으로 줄어들어야 한다.
+
+$$ S_N=\frac{T_1}{T_N} $$
+
+$$ E_N=\frac{S_N}{N} $$
+
+#### Weak Scaling
+
+GPU당 Batch Size를 고정하고 GPU 수를 증가시킨다.
+
+$$ B_{\text{global}}\propto N $$
+
+GPU당 연산량이 유지되므로 이상적으로 전체 Throughput이 GPU 수에 비례하여 증가한다.
+
+```{ojs}
+{
+  const gpus = [1, 2, 4, 8, 16, 32];
+  const strong = [1, 1.9, 3.6, 6.4, 10.2, 14.1];
+  const weak = [1, 1.95, 3.85, 7.5, 14.6, 28.2];
+  const rows = gpus.flatMap((n, i) => [
+    {n, v: n, series: "Ideal Speedup"},
+    {n, v: strong[i], series: "Strong Scaling 예시"},
+    {n, v: weak[i], series: "Weak Scaling Throughput 예시"}
+  ]);
+  return Plot.plot({
+    height: 300,
+    marginLeft: 50,
+    x: {label: "GPU 수", type: "log", base: 2, ticks: gpus, tickFormat: (d) => `${d}`},
+    y: {label: "Speedup / 상대 Throughput (×)", domain: [0, 36], ticks: [0, 9, 18, 27, 36], grid: true},
+    color: {legend: true, domain: ["Ideal Speedup", "Strong Scaling 예시", "Weak Scaling Throughput 예시"], range: ["#999999", "#4c78a8", "#f58518"]},
+    marks: [
+      Plot.line(rows.filter((d) => d.series === "Ideal Speedup"), {x: "n", y: "v", stroke: "series", strokeDasharray: "5,4"}),
+      Plot.line(rows.filter((d) => d.series !== "Ideal Speedup"), {x: "n", y: "v", stroke: "series"}),
+      Plot.dot(rows, {x: "n", y: "v", fill: "series", r: 3})
+    ]
+  });
+}
+```
+
+실측 결과가 아닌 Scaling 특성을 설명하기 위한 가상 데이터.
+
+Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다. 그 지점은 7.1절의 조건으로 계산할 수 있다. Global Batch를 $B_{\text{tok}}$ Token으로 고정하면 GPU당 Token 수는 $B_{\text{tok}}/N$이므로, $N>B_{\text{tok}}W/(uF)$가 되는 순간부터 통신이 Backward 밖으로 드러난다.
+
+Weak Scaling에서는 Global Batch Size가 증가하기 때문에 모델의 수렴 특성까지 함께 평가해야 한다. 그 한계를 다음 절에서 정량적으로 다룬다.
+
+### 33. Model FLOPs Utilization (MFU)
+
+대규모 LLM 학습에서 자주 사용하는 성능 지표다.
+
+$$ \boxed{ \text{MFU}= \frac{\text{Model FLOPs/s}} {N\times\text{GPU Peak FLOPS}} } $$
+
+Dense LLM의 학습 연산량을 $6PT$로 근사하면,
+
+$$ \text{MFU}\approx \frac{6P\times\text{Tokens/s}} {N\times F_{\text{peak}}} $$
+
+#### Model FLOPs Utilization 계산기
+
+```{ojs}
+viewof mfu_p = Inputs.number([0.1, 2000], {value: 7, step: 0.1, label: "Parameter 수 (Billions)"})
+viewof mfu_n = Inputs.number([1, 100000], {value: 8, step: 1, label: "GPU 수"})
+viewof mfu_peak = Inputs.number([1, 10000], {value: 1000, step: 1, label: "GPU당 Dense Peak TFLOPS"})
+viewof mfu_tps = Inputs.range([1000, 1000000], {value: 50000, step: 1000, label: "전체 Training Throughput (tokens/s)"})
+```
+
+```{ojs}
+{
+  const mfu = 6 * mfu_p * 1e9 * mfu_tps / (mfu_n * mfu_peak * 1e12);
+  return simCards([["Estimated MFU", `${(100 * mfu).toFixed(2)}%`]]);
+}
+```
+
+Attention의 Sequence Length 의존 연산 등을 제외한 6P 근사다. Sparsity를 적용한 Peak FLOPS와 혼용하지 않아야 한다.
+
+MFU는 GPU Utilization과 다르다.
+
+GPU Utilization이 100%여도 통신 Kernel, Memory Copy, 비효율적인 Kernel이 대부분의 시간을 차지한다면 MFU는 낮을 수 있다.
+
+Activation Checkpointing의 재계산을 포함한 실제 하드웨어 연산 효율을 측정하는 HFU(Hardware FLOPs Utilization)와도 구분할 필요가 있다.
+
+### 36. Nsight Systems Profiling
+
+학습 프로세스 전체의 CUDA Kernel과 NCCL Timeline을 확인한다.
+
+```bash
+nsys profile \
+  --trace=cuda,nvtx,osrt \
+  --output=fsdp_profile \
+  torchrun \
+    --standalone \
+    --nproc-per-node=4 \
+    train.py \
+    --mode fsdp \
+    --steps 5
+```
+
+프로파일에서 확인해야 하는 주요 패턴은 다음과 같다.
+
+**Compute-bound**
+
+통신이 대부분 연산 아래에 숨겨져 있다.
+
+**Communication-bound**
+
+다음 Parameter가 도착하기를 기다리며 GPU 연산이 중단된다.
+
+**CPU / Offload-bound**
+
+CPU 연산 또는 Host-Device 전송으로 인해 빈 구간이 발생한다.
+
+#### 36.1 Bottleneck별 해결 방법
+
+| 관찰된 문제                  | 가능한 원인                    | 우선 검토할 최적화                    |
+| ----------------------- | ------------------------- | ----------------------------- |
+| Backward 마지막 통신이 길다     | DDP 통신 Tail               | Bucket 크기 조정                  |
+| Forward에 반복적인 빈 구간      | Parameter AG 대기           | Prefetch, Group 크기 조정         |
+| FSDP Peak Memory가 높다    | 과도한 Parameter 복원          | Reshard, Prefetch 범위 축소       |
+| 긴 Sequence에서 OOM        | Activation Memory         | FlashAttention, Checkpointing |
+| CPU가 지속적으로 바쁘다          | DataLoader, CPU Optimizer | Worker, I/O, Offload 최적화      |
+| Multi-node에서 급격히 느려짐    | Network Bottleneck        | HSDP, Topology-aware Group    |
+| GPU Utilization은 높은데 느림 | NCCL 또는 비효율적 Kernel       | MFU, Nsight Kernel 분석         |
+| GPU마다 실행 시간이 다름         | Straggler                 | Batch 균형, NUMA, 데이터 로딩        |
+
+## 19. MFU — Model FLOPs Utilization
+
+Pipeline Efficiency와 GPU Utilization, MFU는 모두 다른 지표다.
+
+$$ \boxed{ MFU=\frac{F_{\text{model}}} {N_{\text{GPU}}P_{\text{peak}}T_{\text{step}}} } $$
+
+Dense Transformer 학습의 FLOPs를 $6PN$으로 근사하면,
+
+$$ MFU\approx \frac{6P R_{\text{tokens}}} {N_{\text{GPU}}P_{\text{peak}}} $$
+
+이다.
+
+### MFU Calculator
+
+```{ojs}
+viewof mfu_params = Inputs.range([1, 1000], {value: 70, step: 1, label: "Model Parameters (B)"})
+viewof mfu_gpus = Inputs.range([8, 1024], {value: 64, step: 8, label: "GPU 개수"})
+viewof pp_mfu_peak = Inputs.range([100, 2500], {value: 989, step: 1, label: "GPU당 Dense Peak TFLOPS (가정값)"})
+viewof pp_mfu_tps = Inputs.range([1000, 500000], {value: 50000, step: 1000, label: "학습 Throughput (tokens/s)"})
+```
+
+```{ojs}
+{
+  const mfu = 6 * mfu_params * 1e9 * pp_mfu_tps / (mfu_gpus * pp_mfu_peak * 1e12);
+  return simCards([["Model FLOPs Utilization", `${(100 * mfu).toFixed(2)}%`]]);
+}
+```
+
+6P 근사식 기준. 긴 Sequence의 Attention FLOPs와 Embedding 등의 영향은 별도로 고려해야 한다.
+
+Pipeline Efficiency가 90%여도 MFU는 40%일 수 있다.
+
+Pipeline Bubble이 없더라도 Kernel 자체의 성능, TP Collective, FSDP All-Gather, HBM Bandwidth, Stage Imbalance 등이 병목으로 작용할 수 있기 때문이다.
+
+Chapter 1의 Roofline Model이 개별 연산의 성능을 분석하는 도구라면 MFU는 전체 분산 학습 시스템의 성능을 평가하는 도구다.
+
+## 20. Nsight Systems Profiling
+
+Pipeline Parallelism에서는 개별 Kernel뿐 아니라 GPU 전체의 실행 타임라인을 분석해야 한다.
+
+```bash
+nsys profile \
+  --trace=cuda,nvtx,osrt \
+  --output=pp_1f1b \
+  torchrun \
+    --standalone \
+    --nproc_per_node=4 \
+    transformer_pp.py \
+    --schedule 1f1b \
+    --microbatches 8
+```
+
+NVTX Range를 추가하면 분석하기 편리하다.
+
+```python
+with torch.cuda.nvtx.range("pipeline_step"):
+    schedule.step(...)
+```
+
+### GPU Timeline 분석 예시
+
+```{ojs}
+ppTimeline(ppSimulate(4, 6, "1f1b", 1, 2, 0.3), {kinds: ["Forward", "Backward", "NCCL"], xLabel: "시간 (상대 단위)"})
+```
+
+실제 측정 결과가 아닌 Profiling 분석용 모식도.
+
+| Profiling 결과      | 원인 후보                  | 해결 방향               |
+| ----------------- | ---------------------- | ------------------- |
+| 시작과 끝에 긴 Idle     | Pipeline Bubble        | Microbatch 증가       |
+| 특정 GPU만 계속 Busy   | Stage Imbalance        | 레이어 재분할             |
+| NCCL 이후 긴 대기      | P2P 병목                 | 통신 중첩, Topology     |
+| 작은 GEMM이 반복됨      | 작은 Microbatch          | Microbatch Size 조정  |
+| 초기 Stage에서 OOM    | Activation 누적          | 1F1B, Checkpointing |
+| 반복적인 All-Gather   | FSDP Reshard           | Parameter 재사용       |
+| Optimizer에서 전체 대기 | Global Synchronization | 동기화 비용 분석           |
+
+성능 실험에서는 반드시 Warmup 이후의 Step Time을 비교하고, Global Batch Size를 고정한 실험과 Microbatch Size를 고정한 실험을 구분해야 한다.
+
+## Part 11. MFU와 Scaling Efficiency
+
+### 11.1 Model FLOPs Utilization
+
+대규모 모델 학습에서는 GPU Utilization보다 MFU가 더 중요한 지표로 사용된다.
+
+$$ \boxed{ MFU= \frac{F_{\text{model}}} {N_{\text{GPU}}F_{\text{peak}}t} } $$
+
+Dense Transformer의 근사적인 학습 FLOPs:
+
+$$ F_{\text{model}}\approx6P_mN_{\text{tokens}} $$
+
+따라서 초당 처리 Token 수를 $R$이라고 하면:
+
+$$ MFU\approx \frac{6P_mR} {N_{\text{GPU}}F_{\text{peak}}} $$
+
+#### MFU 계산기
+
+```{ojs}
+viewof md_mfu_p = Inputs.range([1, 1000], {value: 70, step: 1, label: "Model size (B)"})
+viewof md_mfu_n = Inputs.range([1, 1024], {value: 64, step: 1, label: "GPU 수"})
+viewof md_mfu_peak = Inputs.range([100, 2500], {value: 989, step: 1, label: "GPU당 Dense Tensor Core peak (TFLOPS)"})
+viewof mfu_r = Inputs.range([1000, 500000], {value: 60000, step: 1000, label: "전체 Training throughput (tok/s)"})
+```
+
+```{ojs}
+{
+  const maxR = md_mfu_n * md_mfu_peak * 1e12 / (6 * md_mfu_p * 1e9);
+  return simCards([
+    ["MFU", `${(mfu_r / maxR * 100).toFixed(1)}%`],
+    ["전체 Training throughput", `${mfu_r.toLocaleString("en-US")} tok/s`],
+    ["이론적 최대 처리량", `${Math.round(maxR).toLocaleString("en-US")} tok/s`]
+  ]);
+}
+```
+
+6P 근사식이며 Long-context Attention FLOPs, MoE routing, Embedding 등은 정밀하게 반영하지 않았다.
+
+### 11.2 MFU와 HFU의 차이
+
+HFU는 Hardware FLOPs Utilization이다.
+
+MFU는 모델의 유효 학습 연산량을 기준으로 하지만 HFU는 실제 실행한 추가 연산까지 포함할 수 있다.
+
+예를 들어 Activation Checkpointing 때문에 Forward를 다시 실행한다면 GPU는 더 많은 연산을 수행한다.
+
+$$ HFU\approx \frac{F_{\text{model}}+F_{\text{recompute}}} {F_{\text{peak,total}}t} $$
+
+따라서 HFU가 증가하더라도 MFU는 감소할 수 있다.
+
+GPU가 바쁘게 일하는 것과 모델이 효율적으로 학습되는 것은 다른 문제다.
+
+### 11.3 Strong Scaling
+
+전체 문제 크기를 고정하고 GPU 수만 증가시킨다.
+
+예를 들어 Global batch와 Sequence length를 유지하면서 GPU를 8개에서 64개로 늘리는 경우다.
+
+$$ Speedup(N)=\frac{t_1}{t_N} $$
+
+$$ Efficiency(N)=\frac{Speedup(N)}{N} $$
+
+단일 GPU에 모델이 들어가지 않는다면 실행 가능한 최소 GPU 구성을 기준으로 계산한다.
+
+### 11.4 Weak Scaling
+
+GPU당 문제 크기를 유지하면서 전체 문제 크기를 증가시킨다.
+
+GPU를 두 배 늘리면서 Global batch도 두 배 증가시키는 경우다.
+
+이상적이라면 Step time은 동일하고 Throughput은 두 배가 된다.
+
+그러나 Weak scaling은 Global batch가 Critical Batch Size에 닿으면 멈춘다. 그 뒤로 Global batch를 더 키우면 초당 처리 Token 수는 늘어도 목표 Loss까지 필요한 총 Token 수가 함께 늘어서 학습 완료 시간이 GPU 수만큼 줄지 않는다. 1.2절의 하한 $B_{\text{global}}S\ge NB_\mu S/(TC)$ 때문에, Global batch를 고정한 채 GPU를 더 늘리려면 $T$나 $C$를 키워야 한다. 이 시점부터는 GPU당 연산량이 줄어드는 Strong scaling이 되고, Layer마다 일어나는 TP·CP 통신이 연산에 비해 커진다. 도입부의 질문처럼 GPU를 두 배 늘렸는데 학습 속도가 1.3배만 빨라지는 원인 중 하나가 이 전환이다.
+
+#### Strong Scaling
+
+8 GPU를 기준으로 한 가상의 성능 측정 결과
+
+```{ojs}
+scaleGpus = [8, 16, 32, 64, 128, 256]
+```
+
+```{ojs}
+{
+  const actual = [1, 1.95, 3.8, 7.2, 13.1, 22.4];
+  const rows = scaleGpus.flatMap((n, i) => [
+    {n, v: n / 8, s: "Ideal speedup"},
+    {n, v: actual[i], s: "Actual speedup"}
+  ]);
+  return Plot.plot({
+    width: 640, height: 280, marginLeft: 50,
+    x: {type: "log", base: 2, ticks: scaleGpus, tickFormat: d => `${d}`, label: "GPU 수"},
+    y: {domain: [0, 36], ticks: [0, 9, 18, 27, 36], tickFormat: d => `${d}×`, label: "Speedup", grid: true},
+    color: {domain: ["Ideal speedup", "Actual speedup"], range: ["#9aa5b1", "#4e79a7"], legend: true},
+    marks: [
+      Plot.line(rows.filter(d => d.s === "Ideal speedup"), {x: "n", y: "v", stroke: "s", strokeDasharray: "4,3"}),
+      Plot.line(rows.filter(d => d.s !== "Ideal speedup"), {x: "n", y: "v", stroke: "s"}),
+      Plot.dot(rows, {x: "n", y: "v", fill: "s"})
+    ]
+  });
+}
+```
+
+#### Weak Scaling
+
+GPU당 Batch size를 고정한 가상의 측정 결과
+
+```{ojs}
+{
+  const actual = [1.0, 1.02, 1.06, 1.12, 1.22, 1.38];
+  const rows = scaleGpus.flatMap((n, i) => [
+    {n, v: 1.0, s: "Ideal step time"},
+    {n, v: actual[i], s: "Actual step time"}
+  ]);
+  return Plot.plot({
+    width: 640, height: 280, marginLeft: 60,
+    x: {type: "log", base: 2, ticks: scaleGpus, tickFormat: d => `${d}`, label: "GPU 수"},
+    y: {domain: [0.9, 1.5], ticks: [0.9, 1.05, 1.2, 1.35, 1.5], tickFormat: d => `${d} s`, label: "Step time", grid: true},
+    color: {domain: ["Ideal step time", "Actual step time"], range: ["#9aa5b1", "#e15759"], legend: true},
+    marks: [
+      Plot.line(rows.filter(d => d.s === "Ideal step time"), {x: "n", y: "v", stroke: "s", strokeDasharray: "4,3"}),
+      Plot.line(rows.filter(d => d.s !== "Ideal step time"), {x: "n", y: "v", stroke: "s"}),
+      Plot.dot(rows, {x: "n", y: "v", fill: "s"})
+    ]
+  });
+}
+```
+
+### 11.5 Amdahl's Law
+
+전체 실행 시간 중 병렬화할 수 없는 비율을 $f$라고 하면:
+
+$$ Speedup(N)= \frac{1}{f+(1-f)/N} $$
+
+#### Amdahl's Law 시뮬레이터
+
+```{ojs}
+viewof am_f = Inputs.range([0, 50], {value: 5, step: 0.5, label: "병렬화 불가능한 실행 비율 (%)"})
+viewof am_n = Inputs.radio([8, 32, 64, 256, 1024], {value: 64, label: "병렬 자원 증가 배수"})
+```
+
+```{ojs}
+{
+  const f = am_f / 100;
+  const s = 1 / (f + (1 - f) / am_n);
+  return simCards([
+    ["Speedup", `${s.toFixed(2)}×`],
+    ["Scaling efficiency", `${(s / am_n * 100).toFixed(1)}%`]
+  ]);
+}
+```
+
+실제 분산 학습에서는 통신 비용 자체가 GPU 수에 따라 증가하기도 한다. 따라서 Amdahl's Law만으로 모든 Scaling behavior를 설명할 수는 없다.
+
+## Part 16. 실제 성능 분석과 Profiling
+
+### 16.1 NCCL Benchmark
+
+분산 학습을 시작하기 전에 네트워크의 실측 성능을 확인해야 한다.
+
+```bash
+git clone https://github.com/NVIDIA/nccl-tests.git
+
+cd nccl-tests
+
+make -j MPI=1
+```
+
+MPI 및 CUDA 개발 환경이 구성되어 있다는 가정하에:
+
+```bash
+mpirun -np 8 \
+  ./build/all_reduce_perf \
+  -b 8M \
+  -e 1G \
+  -f 2 \
+  -g 1
+```
+
+다음 항목을 측정한다.
+
+| Benchmark             | 관련 Parallelism |
+| --------------------- | -------------- |
+| `all_reduce_perf`     | DP, TP         |
+| `all_gather_perf`     | FSDP, SP       |
+| `reduce_scatter_perf` | FSDP, SP       |
+| `alltoall_perf`       | EP             |
+| `sendrecv_perf`       | PP, CP         |
+
+NCCL benchmark에서 Algorithm bandwidth와 Bus bandwidth를 구분해서 확인해야 한다.
+
+예를 들어 Ring All-Reduce의 경우:
+
+$$ BW_{\text{bus}}= BW_{\text{alg}}\times2\frac{N-1}{N} $$
+
+### 16.2 Nsight Systems
+
+```bash
+nsys profile \
+  -t cuda,nvtx,osrt \
+  -o distributed_train \
+  torchrun \
+  --nproc_per_node=8 \
+  train.py
+```
+
+#### 분산 학습 GPU Timeline 해석
+
+```{ojs}
+{
+  const seg = [];
+  const ranks = ["GPU 0", "GPU 1", "GPU 2", "GPU 3"];
+  const slow = [0, 0, 0.6, 0.2];
+  let t = 0;
+  for (let layer = 0; layer < 3; layer++) {
+    const cost = ranks.map((r, i) => 1.6 + (layer === 1 ? slow[i] : 0));
+    ranks.forEach((r, i) => seg.push({rank: r, kind: "Compute", x1: t, x2: t + cost[i]}));
+    const end = t + d3.max(cost);
+    ranks.forEach(r => seg.push({rank: r, kind: "TP comm.", x1: end, x2: end + 0.5}));
+    t = end + 0.5;
+  }
+  ranks.forEach(r => seg.push({rank: r, kind: "DP comm.", x1: t, x2: t + 1.4}));
+  return Plot.plot({
+    width: 640, height: 200, marginLeft: 60,
+    x: {label: "시간 (가상)", ticks: []},
+    y: {domain: ranks, label: null},
+    color: {domain: ["Compute", "TP comm.", "DP comm."], range: ["#4e79a7", "#f28e2b", "#59a14f"], legend: true},
+    marks: [Plot.barX(seg, {x1: "x1", x2: "x2", y: "rank", fill: "kind", inset: 2})]
+  });
+}
+```
+
+가상의 Timeline이다. 실제 Trace에서는 Collective 전후의 GPU idle time과 Rank 간 실행 시간 차이를 확인한다.
+
+### 16.3 병목에 따른 해결 전략
+
+| 관측된 문제             | 의심할 원인                | 해결 방향                      |
+| ------------------ | --------------------- | -------------------------- |
+| TP NCCL 시간이 너무 큼   | TP degree 과다, 느린 링크   | TP 감소, Rank mapping 변경     |
+| FSDP AG 대기         | Parameter prefetch 실패 | Prefetch, HSDP, TP 추가      |
+| PP idle time 증가    | Microbatch 부족         | Microbatch 수 증가, VPP       |
+| 일부 Expert만 느림      | Routing imbalance     | Load balancing, Expert 재배치 |
+| CP에서 대기 증가         | KV 교환 병목              | GQA/MLA, Ring overlap      |
+| GPU 메모리 부족         | Activation peak       | CP, SP, Checkpointing      |
+| GPU Util 높고 MFU 낮음 | 통신, 재연산, 비효율 kernel   | Kernel 및 Timeline 분석       |
+| GPU 추가 후 속도 정체     | 통신 비용 증가              | Parallelism strategy 재탐색   |
+
+### 16.4 성능 최적화의 올바른 순서
+
+처음부터 모든 Parallelism을 최대한 적용하는 방식은 피하는 것이 좋다.
+
+1. **Memory feasibility**: 모델과 Optimizer, Activation이 GPU에 들어가는지 확인한다.
+2. **Topology mapping**: 통신 빈도가 높은 그룹을 빠른 링크 내부에 배치한다.
+3. **Kernel efficiency**: GEMM shape, Microbatch size, Tensor Core 활용률을 확인한다.
+4. **Communication overlap**: 통신의 실제 노출 시간을 측정한다.
+5. **Load balancing**: Pipeline stage, Expert, Context의 연산량을 균등화한다.
+6. **Strategy search**: 여러 구성을 실측하고 Throughput 및 MFU를 비교한다.
+
+### 29. DeepSpeed ZeRO 설정
+
+PyTorch FSDP 대신 DeepSpeed를 사용할 수도 있다.
+
+ZeRO Stage 2 설정 예시:
+
+```json
+{
+  "train_micro_batch_size_per_gpu": 2,
+  "gradient_accumulation_steps": 8,
+  "bf16": {
+    "enabled": true
+  },
+  "optimizer": {
+    "type": "AdamW",
+    "params": {
+      "lr": 0.0003
+    }
+  },
+  "zero_optimization": {
+    "stage": 2,
+    "overlap_comm": true,
+    "contiguous_gradients": true
+  }
+}
+```
+
+ZeRO Stage 3 + CPU Optimizer Offloading 예시:
+
+```json
+{
+  "train_micro_batch_size_per_gpu": 2,
+  "gradient_accumulation_steps": 8,
+  "bf16": {
+    "enabled": true
+  },
+  "optimizer": {
+    "type": "AdamW",
+    "params": {
+      "lr": 0.0003
+    }
+  },
+  "zero_optimization": {
+    "stage": 3,
+    "overlap_comm": true,
+    "contiguous_gradients": true,
+    "offload_optimizer": {
+      "device": "cpu",
+      "pin_memory": true
+    }
+  }
+}
+```
+
+DeepSpeed Engine의 기본 Training Loop는 다음과 같다.
+
+```python
+import deepspeed
+
+engine, optimizer, _, _ = deepspeed.initialize(
+    model=model,
+    model_parameters=model.parameters(),
+    config="ds_config.json",
+)
+
+for batch in dataloader:
+    output = engine(batch["input_ids"])
+    loss = criterion(output, batch["labels"])
+
+    engine.backward(loss)
+    engine.step()
+```
+
+DeepSpeed Engine이 설정된 Gradient Accumulation과 Optimizer Step 시점을 관리한다.
+
+## 21. Megatron-LM에서는 어떻게 사용하는가?
+
+Megatron-LM은 대규모 Transformer 학습을 위해 개발된 프레임워크이며 TP를 비롯한 다양한 병렬화 전략을 지원한다.
+
+대표적인 설정은 다음과 같다.
+
+```bash
+torchrun \
+  --nproc_per_node=8 \
+  pretrain_gpt.py \
+  --tensor-model-parallel-size 4 \
+  --pipeline-model-parallel-size 1 \
+  --sequence-parallel \
+  --micro-batch-size 2 \
+  --global-batch-size 32 \
+  ...
+```
+
+이 구성에서는 다른 병렬화 차원이 1이라고 가정할 때,
+
+$$ DP=\frac{8}{4\times1}=2 $$
+
+가 된다.
+
+위 명령은 병렬화 옵션을 보여주는 예시이며 실제 학습을 위해서는 모델 구조, 데이터셋, Tokenizer, Optimizer 등 추가 인자가 필요하다.
+
+Megatron Core의 주요 내부 구성 요소를 살펴보면 다음과 같다.
+
+| 구성 요소                    | 역할                           |
+| ------------------------ | ---------------------------- |
+| `parallel_state`         | TP, DP, PP 그룹 관리             |
+| `ColumnParallelLinear`   | 출력 차원 Sharding               |
+| `RowParallelLinear`      | 입력 차원 Sharding               |
+| `VocabParallelEmbedding` | Vocabulary Sharding          |
+| Tensor Parallel Mappings | Collective 및 Autograd 처리     |
+| Distributed Optimizer    | Optimizer State 분산           |
+| Transformer Engine 연동    | Mixed Precision 및 Kernel 최적화 |
+
+공식 Megatron 문서에서는 TP와 SP를 함께 사용하고 모델 크기와 클러스터 구조에 맞춰 다른 병렬화 차원을 조합하는 방식을 안내한다.
+
+### 21.1 Vocabulary Parallelism
+
+LLM의 마지막 LM Head 역시 매우 큰 Linear Layer다.
+
+$$ W_{\text{LM}}\in\mathbb R^{H\times V} $$
+
+Vocabulary Size가 128,000이고 Hidden Size가 8192라면,
+
+$$ 8192\times128000\approx1.05B $$
+
+LM Head만 약 10억 개의 파라미터를 가진다.
+
+이를 Vocabulary Dimension으로 분할할 수 있다.
+
+$$ Z_i\in\mathbb R^{M\times V/p} $$
+
+문제는 Cross-Entropy 계산에서 전체 Vocabulary에 대한 Softmax가 필요하다는 것이다.
+
+$$ L=-z_y+\log\sum_{j=1}^{V}e^{z_j} $$
+
+하지만 전체 Logits를 All-Gather할 필요는 없다.
+
+각 GPU의 Local Maximum을 구한 후,
+
+$$ m=\operatorname{AllReduce}_{\max}(m_i) $$
+
+각 GPU의 Local Exponential Sum을 계산한다.
+
+$$ s_i=\sum_{j\in V_i}e^{z_j-m} $$
+
+$$ s=\operatorname{AllReduce}_{\sum}(s_i) $$
+
+정답 Token의 Logit도 해당 GPU에서 찾아 합산하면 된다.
+
+$$ L=-z_y+m+\log s $$
+
+이 방식은 `[M,V]` 크기의 Logits를 통신하는 대신 토큰당 소수의 Scalar만 통신한다.
+
+FlashAttention에서 전체 Softmax Matrix를 저장하지 않고 통계량을 이용했던 아이디어와도 연결된다.
+
+## 17. Megatron-LM과 3D Parallelism 구현
+
+Megatron-LM에서는 다음과 같은 설정을 통해 TP, PP, Virtual PP를 결합할 수 있다.
+
+```bash
+--tensor-model-parallel-size 4
+--pipeline-model-parallel-size 4
+--num-layers-per-virtual-pipeline-stage 4
+--micro-batch-size 2
+--global-batch-size 128
+--sequence-parallel
+```
+
+32개의 Transformer Block과 GPU 64개를 가정하면,
+
+$$ DP=\frac{64}{4\times4}=4 $$
+
+$$ VPP=\frac{32}{4\times4}=2 $$
+
+$$ m=\frac{128}{4\times2}=16 $$
+
+이다.
+
+Non-interleaved Efficiency는
+
+$$ \eta=\frac{16}{16+3}=84.21\% $$
+
+Interleaved Efficiency는
+
+$$ \eta=\frac{16}{16+3/2}=91.43\% $$
+
+이다.
+
+물론 추가적인 통신 비용을 제외한 이론값이다.
+
+Megatron-LM 내부 구현을 공부할 때는 다음 파일을 중심으로 살펴보면 좋다.
+
+```text
+megatron/core/
+├── parallel_state.py
+├── pipeline_parallel/
+│   ├── schedules.py
+│   └── p2p_communication.py
+├── tensor_parallel/
+├── distributed/
+└── transformer/
+```
+
+특히 `schedules.py`에서 Warmup, Steady State, Cooldown을 어떻게 구현하는지 분석하면 이번 챕터의 내용이 실제 산업 수준 코드와 연결된다.
+
+### PyTorch DeviceMesh
+
+PyTorch Native 3D Parallelism에서는 다음과 같이 Mesh를 구성할 수 있다.
+
+```python
+from torch.distributed.device_mesh import (
+    init_device_mesh,
+)
+
+mesh = init_device_mesh(
+    "cuda",
+    mesh_shape=(2, 4, 4),
+    mesh_dim_names=("dp", "pp", "tp"),
+)
+
+dp_mesh = mesh["dp"]
+pp_mesh = mesh["pp"]
+tp_mesh = mesh["tp"]
+```
+
+총 GPU 수는 32개다.
+
+개념적인 모델 구성 순서는 다음과 같다.
+
+```python
+# 1. 현재 PP Rank의 레이어 생성
+model = build_local_stage(...)
+
+# 2. Tensor Parallelism 적용
+model = parallelize_module(
+    model,
+    tp_mesh,
+    parallelize_plan=tp_plan,
+)
+
+# 3. FSDP 적용
+for block in model.blocks:
+    fully_shard(block, mesh=dp_mesh)
+fully_shard(model, mesh=dp_mesh)
+
+# 4. Pipeline Runtime 구성
+stage = PipelineStage(
+    submodule=model,
+    stage_index=pp_mesh.get_local_rank(),
+    num_stages=pp_mesh.size(),
+    device=device,
+    group=pp_mesh.get_group(),
+)
+```
+
+실제 구현에서는 DTensor Placement, Stage 경계의 Tensor Metadata, FSDP Gradient Synchronization 정책 등을 추가로 구성해야 한다.
+
+[TorchTitan](https://github.com/pytorch/torchtitan)이 이러한 결합 구조를 공부하기 좋은 실제 프로젝트다.
+
+## 24. MoE 학습 및 Serving 프레임워크
+
+| 프로젝트                                                                          | 공부할 핵심 내용                       |
+| ----------------------------------------------------------------------------- | ------------------------------- |
+| [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)   | EP, TP, PP, Expert DP 결합        |
+| [MegaBlocks](https://github.com/databricks/megablocks) | Dropless MoE, Sparse 연산         |
+| [DeepSpeed](https://github.com/deepspeedai/DeepSpeed)  | MoE Training 및 분산 실행            |
+| [DeepEP](https://github.com/deepseek-ai/DeepEP)        | 고성능 Dispatch 및 Combine          |
+| [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM)    | 저정밀 및 Grouped GEMM              |
+| [vLLM](https://github.com/vllm-project/vllm)           | MoE Serving, Expert Parallelism |
+| [SGLang](https://github.com/sgl-project/sglang)        | MoE Serving 및 통신 최적화            |
+| [TorchTitan](https://github.com/pytorch/torchtitan)    | PyTorch Native 다차원 Parallelism  |
+
+Megatron-LM에서는 다음 경로를 중심으로 소스코드를 읽어보면 좋다.
+
+```text
+megatron/core/
+├── transformer/
+│   └── moe/
+│       ├── router.py
+│       ├── experts.py
+│       ├── moe_layer.py
+│       ├── token_dispatcher.py
+│       └── moe_utils.py
+├── tensor_parallel/
+├── pipeline_parallel/
+└── parallel_state.py
+```
+
+특히 다음 순서로 코드를 추적하는 것을 추천한다.
+
+`MoELayer.forward()` → Router → Token Dispatcher → Expert GEMM → Token Combine
+
+이후 각각의 함수에서 어떤 Process Group과 Collective가 사용되는지 확인하면 이번 챕터의 모든 개념을 실제 산업 수준 코드와 연결할 수 있다.
+
+## Part 13. Megatron-LM과 TorchTitan 내부 구조
+
+### 13.1 Megatron-LM
+
+Megatron-LM은 대규모 Transformer 분산 학습에 특화된 프레임워크다.
+
+#### Megatron-LM의 개념적 내부 구조
+
+```{mermaid}
+flowchart TB
+  TR["<b>Training script</b><br/>pretrain_gpt.py"]
+  PS["<b>parallel_state</b><br/>TP · PP · CP · EP · DP Process Group 생성"]
+  subgraph MODEL["Model"]
+    direction LR
+    TL["<b>tensor_parallel</b><br/>Column/Row Parallel Linear"]
+    MOE["<b>transformer/moe</b><br/>Router · Token dispatcher · Experts"]
+  end
+  PPS["<b>pipeline_parallel</b><br/>1F1B · Pipeline schedule"]
+  DDP["<b>distributed</b><br/>Gradient buffer · DDP"]
+  OPT["<b>optimizer</b><br/>Distributed optimizer"]
+  CK["<b>dist_checkpointing</b><br/>분산 Checkpoint"]
+  TR --> PS
+  PS --> MODEL
+  TR --> PPS --> MODEL
+  MODEL --> DDP --> OPT
+  OPT --> CK
+```
+
+소스코드를 공부할 때는 다음 모듈부터 살펴보는 것이 좋다.
+
+| 모듈                               | 공부할 내용                            |
+| -------------------------------- | --------------------------------- |
+| `parallel_state.py`              | Process Group 생성                  |
+| `tensor_parallel/layers.py`      | Column/Row Parallel Linear        |
+| `pipeline_parallel/schedules.py` | 1F1B 및 Pipeline schedule          |
+| `transformer/moe/`               | Router, Token dispatcher, Experts |
+| `distributed/`                   | Gradient buffer, DDP              |
+| `optimizer/`                     | Distributed optimizer             |
+| `dist_checkpointing/`            | 분산 Checkpoint                     |
+
+[Megatron-LM GitHub](https://github.com/NVIDIA/Megatron-LM) · [Parallelism 공식 가이드](https://docs.nvidia.com/megatron/parallelism-guide)
+
+### 13.2 TorchTitan
+
+TorchTitan은 PyTorch native 분산 학습 기능을 조합하는 방식을 공부하기 좋은 프로젝트다.
+
+#### TorchTitan의 개념적 내부 구조
+
+```{mermaid}
+flowchart TB
+  CFG["<b>Training config</b><br/>TP · PP · CP · DP degree"]
+  DM["<b>DeviceMesh</b><br/>다차원 Rank 배치"]
+  TP["<b>TP</b><br/>DTensor 기반"]
+  PP["<b>PP</b><br/>PyTorch Pipeline API"]
+  FS["<b>Sharding</b><br/>FSDP2 · HSDP"]
+  K["<b>Kernel</b><br/>PyTorch · Triton · 외부 kernel"]
+  CFG --> DM
+  DM --> TP & PP & FS
+  TP & PP & FS --> K
+```
+
+| 비교       | Megatron-LM                 | TorchTitan                 |
+| -------- | --------------------------- | -------------------------- |
+| 접근 방식    | Transformer 특화 분산 구현        | PyTorch native 조합          |
+| TP       | Megatron 전용 Linear          | DTensor 기반 TP              |
+| Sharding | Distributed Optimizer, FSDP | FSDP2, HSDP                |
+| PP       | 자체 Pipeline scheduler       | PyTorch Pipeline API       |
+| Kernel   | Transformer Engine 등        | PyTorch, Triton, 외부 kernel |
+| 학습 관점    | 고성능 분산 시스템                  | 분산 추상화와 조합                 |
+
+둘 중 하나만 공부하기보다는 Megatron에서 최적화 기법을 이해하고 TorchTitan에서 이를 구성하는 추상화 방식을 이해하는 것이 좋다. TorchTitan 소스 코드는 [pytorch/torchtitan](https://github.com/pytorch/torchtitan) 저장소에 있다.
+
+### 13.3 PyTorch Native TP + FSDP2 코드
+
+```python
+from torch.distributed.device_mesh import (
+    init_device_mesh,
+)
+from torch.distributed.tensor.parallel import (
+    parallelize_module,
+    ColwiseParallel,
+    RowwiseParallel,
+)
+from torch.distributed.fsdp import fully_shard
+
+mesh = init_device_mesh(
+    "cuda",
+    (4, 2),
+    mesh_dim_names=("dp", "tp"),
+)
+
+dp_mesh = mesh["dp"]
+tp_mesh = mesh["tp"]
+
+# Chapter 3의 Transformer와 유사한 구조를 가정
+model = build_transformer()
+
+for block in model.layers:
+    parallelize_module(
+        block,
+        tp_mesh,
+        {
+            "attention.q_proj": ColwiseParallel(),
+            "attention.k_proj": ColwiseParallel(),
+            "attention.v_proj": ColwiseParallel(),
+            "attention.o_proj": RowwiseParallel(),
+            "ffn.gate_proj": ColwiseParallel(),
+            "ffn.up_proj": ColwiseParallel(),
+            "ffn.down_proj": RowwiseParallel(),
+        },
+    )
+    fully_shard(block, mesh=dp_mesh)
+
+fully_shard(model, mesh=dp_mesh)
+```
+
+이것은 2D Parallelism의 핵심 구성 예제다.
+
+실제 모델에서는 TP-local head 수에 맞춰 Attention reshape를 수정하고, Embedding, LM head, Loss, RNG, 초기화 및 DTensor layout까지 처리해야 한다. 따라서 임의의 Transformer에 그대로 적용할 수 있는 완성된 학습 스크립트는 아니다.
+
+### 14.7 NCCL Hang과 Deadlock
+
+분산 프로그램에서 자주 발생하는 문제다.
+
+다음 코드를 생각해 보자.
+
+```python
+# 잘못된 코드
+if rank == 0:
+    dist.all_reduce(x)
+else:
+    dist.broadcast(x, src=0)
+```
+
+Rank 0은 All-Reduce에 참여하지만 다른 Rank는 Broadcast에 참여한다.
+
+서로 다른 Collective를 기다리게 되므로 프로그램이 멈추거나 오류가 발생할 수 있다.
+
+또 다른 문제는 Collective 호출 순서가 다른 경우다.
+
+```python
+# 잘못된 코드
+if rank == 0:
+    dist.all_reduce(a)
+    dist.all_reduce(b)
+else:
+    dist.all_reduce(b)
+    dist.all_reduce(a)
+```
+
+Tensor 크기와 타입이 다르면 Hang이나 오류가 발생할 수 있고, 크기와 타입이 같다면 서로 다른 Tensor가 잘못 합산될 수도 있다.
+
+Collective Communication에서는 참여하는 Rank들의 호출 순서와 연산 종류, 호환되는 Shape 및 dtype이 일치해야 한다.
+
+#### 37.5 Checkpoint 저장
+
+DDP에서는 일반적으로 Rank 0의 모델과 Optimizer State를 저장할 수 있다.
+
+FSDP에서는 Parameter와 Optimizer State가 분할되어 있으므로 Rank 0의 Local Shard만 저장해서는 전체 모델을 복구할 수 없다.
+
+PyTorch Distributed Checkpoint를 활용하는 것이 좋다.
+
+```python
+import torch.distributed.checkpoint as dcp
+from torch.distributed.checkpoint.state_dict import (
+    get_state_dict,
+)
+
+model_state, optim_state = get_state_dict(
+    model,
+    optimizer,
+)
+
+dcp.save(
+    {
+        "model": model_state,
+        "optimizer": optim_state,
+    },
+    checkpoint_id="./checkpoints/step_1000",
+)
+```
+
+분산 저장 과정에는 관련 Rank들이 함께 참여해야 한다.
+
+## 핵심 정리
+
+Scaling Efficiency
+
+$$ E_N=\frac{T_1}{NT_N} $$
+
+**Model FLOPs Utilization**
+
+$$ \text{MFU}\approx\frac{6P\times\text{Tokens/s}}{N F_{\text{peak}}} $$
+
+| 개념                     | 핵심 공식                                           |
+| ---------------------- | ----------------------------------------------- |
+| MFU                    | $F_{\text{model}}/(NF_{\text{peak}}t)$    |
+| Scaling efficiency     | $Speedup/N$                                 |
+
+## 참고 자료
+
+| 프로젝트                                                                                                                    | 학습할 내용                  |
+| ----------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| [TorchTitan](https://github.com/pytorch/torchtitan)                                              | TP, PP, FSDP 결합         |
+
+| 논문                                                                                                              | 핵심 내용                      |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| [Megatron-LM (2019)](https://arxiv.org/abs/1909.08053)                                   | Tensor Parallelism         |
+| [TorchTitan (2024)](https://arxiv.org/abs/2410.06511)                                    | PyTorch native 대규모 학습      |
+
+### 17.2 공식 문서 및 소스 코드
+
+| 자료                                                                                                   | 학습 내용                 |
+| ---------------------------------------------------------------------------------------------------- | --------------------- |
+| [Nsight Systems](https://docs.nvidia.com/nsight-systems/)                     | 분산 실행 Profiling       |
+
+### 43. 공식 문서와 소스 코드
+
+| 자료                                                                                                                                      | 중점적으로 볼 부분                        |
+| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| [TorchTitan](https://github.com/pytorch/torchtitan)                                                              | FSDP2 기반 대규모 LLM 학습               |
+| [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)                                                             | 다차원 Parallelism                   |

@@ -5,4 +5,563 @@ execute:
 
 # Chapter 12. 확장 모델 구조: Attention 변형, VLM, Diffusion {#sec-extended-architectures}
 
-이 장은 작성 중이다.
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+### 11.2 FlashAttention은 왜 빠를까?
+
+일반적인 Attention 수식은 다음과 같다.
+
+$$ S=\frac{QK^\top}{\sqrt{d}} $$
+
+$$ P=\operatorname{softmax}(S) $$
+
+$$ O=PV $$
+
+Sequence Length가 N이면 Attention Score Matrix의 크기는 N×N이다.
+
+기본적인 구현에서는 중간 결과를 VRAM에 기록했다가 다음 연산에서 다시 읽을 수 있다.
+
+**일반적인 Attention**
+
+```{mermaid}
+flowchart LR
+  A1["QKᵀ"] --> V1[("VRAM<br/>N×N 중간 행렬")]
+  V1 --> A2["Softmax"]
+  A2 --> V2[("VRAM<br/>N×N 중간 행렬")]
+  V2 --> A3["PV"]
+```
+
+큰 중간 결과를 반복해서 읽고 씀
+
+**FlashAttention**
+
+```{mermaid}
+flowchart LR
+  IN[("VRAM: Q, K, V")] --> F1
+  subgraph OC["On-chip Tile 연산"]
+    direction LR
+    F1["QKᵀ Tile"] --> F2["Online Softmax"] --> F3["PV Accumulation"]
+  end
+  F3 --> OUT[("VRAM: Output")]
+```
+
+전체 Attention Matrix의 VRAM 저장을 피함
+
+FlashAttention은 Tiling과 Online Softmax를 활용해 전체 N×N 중간 행렬을 VRAM에 저장하지 않고 Attention을 계산할 수 있다.
+
+표준 Dense Attention의 주요 연산 복잡도 자체를 선형으로 바꾸는 것은 아니다. 여전히 기본적으로 $O(N^2d)$ 연산을 수행하지만 메모리 I/O를 줄인다.
+
+Roofline 관점에서 보면 연산량 F가 크게 줄지 않더라도 메모리 이동량 Q를 줄이므로 Arithmetic Intensity가 증가하는 것이다.
+
+$$ I=\frac{F}{Q} $$
+
+이런 최적화를 **IO-aware Optimization**이라고 한다.
+
+관련 논문: [FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135)
+
+## 12. FlashAttention과 Online Softmax
+
+Chapter 2에서 배운 Tiling, Kernel Fusion, Shared Memory, Register Blocking이 모두 연결되는 부분이다.
+
+### 12.1 기존 Attention의 메모리 문제
+
+Naive Attention을 다음과 같이 구현한다고 하자.
+
+```python
+scores = q @ k.transpose(-1, -2)
+scores = scores / math.sqrt(head_dim)
+scores = scores.masked_fill(~mask, float("-inf"))
+weights = scores.softmax(dim=-1)
+output = weights @ v
+```
+
+문제는 중간 Tensor인 `scores`와 `weights`의 크기가
+
+$$ [B,H_q,S,S] $$
+
+라는 점이다.
+
+예를 들어
+
+$$ B=1,\quad H_q=32,\quad S=8192 $$
+
+BF16으로 Score Matrix 하나를 저장하면
+
+$$ 32\times8192^2\times2 =4\text{ GiB} $$
+
+이다.
+
+Softmax 결과도 별도로 Materialize한다면 또 다른 큰 Tensor가 필요하다.
+
+#### Attention Intermediate Memory
+
+Batch=1 · Heads=32 · Head Dimension=128 · BF16
+
+```{ojs}
+viewof aim_s = Inputs.radio(new Map([["1K", 1024], ["2K", 2048], ["4K", 4096], ["8K", 8192], ["16K", 16384], ["32K", 32768]]), {value: 8192, label: "Sequence Length"})
+```
+
+```{ojs}
+{
+  const B = 1, H = 32, dh = 128, b = 2;
+  const fmt = (bytes) => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(2)} GiB` : `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+  const score = B * H * aim_s * aim_s * b;
+  const qkvo = 4 * B * H * aim_s * dh * b;
+  return simCards([
+    ["Score Matrix", fmt(score)],
+    ["Softmax Matrix", fmt(score)],
+    ["Q + K + V + Output", fmt(qkvo)]
+  ]);
+}
+```
+
+Full MHA 기준 개별 Tensor 크기. 실제 Peak Memory는 Tensor 수명, 정밀도, Kernel 구현에 따라 달라진다.
+
+### 12.2 FlashAttention의 핵심 아이디어
+
+전체 Attention Matrix를 Global Memory에 저장하지 않고 작은 Tile 단위로 계산한다.
+
+**Naive Attention**
+
+```{mermaid}
+flowchart LR
+  A["Q · K · V in HBM"] --> B["QKᵀ 계산"] --> C["<b>S × S Scores를 HBM에 기록</b>"]
+  C --> D["Softmax"] --> E["S × S Weights를 HBM에 기록"] --> F["AV 계산 → Output"]
+```
+
+**FlashAttention**
+
+```{mermaid}
+flowchart LR
+  A["Q · K · V Tiles in HBM"] -->|Tile Load| S
+  subgraph S["On-chip Memory 및 Registers"]
+    direction TB
+    B["QKᵀ → Online Softmax → AV"] --> C["누적 결과 업데이트"]
+    C -->|"필요한 K/V Tile에 대해 반복"| B
+  end
+  S --> D["최종 Output을 HBM에 기록"]
+```
+
+하지만 문제가 하나 있다.
+
+Softmax의 분모는 전체 Sequence에 대해 계산해야 하는데, 전체 Score를 저장하지 않고 어떻게 정확한 Softmax를 계산할 수 있을까?
+
+### 12.3 Online Softmax의 수학적 원리
+
+Score를 여러 Tile로 나눠서 처리한다고 하자.
+
+이전 Tile까지의 최댓값을 $m$, 정규화 분모를 $\ell$, 가중합 누적값을 $u$라고 정의한다.
+
+$$ m=\max_j s_j $$
+
+$$ \ell=\sum_j e^{s_j-m} $$
+
+$$ u=\sum_j e^{s_j-m}v_j $$
+
+새로운 Tile의 Score를 $s'$라고 하면
+
+$$ m_{\text{new}}=\max(m,\max(s')) $$
+
+기존 분모를 새로운 최댓값 기준으로 보정한다.
+
+$$ \boxed{ \ell_{\text{new}} =e^{m-m_{\text{new}}}\ell +\sum_j e^{s'_j-m_{\text{new}}} } $$
+
+가중합도 같은 방식으로 보정할 수 있다.
+
+$$ \boxed{ u_{\text{new}} =e^{m-m_{\text{new}}}u +\sum_j e^{s'_j-m_{\text{new}}}v'_j } $$
+
+모든 Tile을 처리한 후
+
+$$ \boxed{o=\frac{u}{\ell}} $$
+
+을 계산하면 전체 Softmax를 사용한 결과와 수학적으로 동일하다.
+
+### 12.4 Online Softmax 시뮬레이션
+
+#### Online Softmax Calculator
+
+Score 6개를 2개씩 나누어 계산
+
+```{ojs}
+viewof os_done = Inputs.button([["초기화", () => 0], ["다음 Tile 계산", (v) => Math.min(v + 1, 3)]], {value: 1, label: "처리한 Tile 수"})
+```
+
+```{ojs}
+{
+  const tiles = [
+    {scores: [1, 2], values: [2, 5]},
+    {scores: [4, 3], values: [1, 3]},
+    {scores: [6, 2], values: [4, 6]}
+  ];
+  let m = -Infinity, l = 0, u = 0;
+  for (const t of tiles.slice(0, os_done)) {
+    const mNew = Math.max(m, ...t.scores);
+    const corr = Number.isFinite(m) ? Math.exp(m - mNew) : 0;
+    l = corr * l + d3.sum(t.scores, (s) => Math.exp(s - mNew));
+    u = corr * u + d3.sum(t.scores, (s, j) => Math.exp(s - mNew) * t.values[j]);
+    m = mNew;
+  }
+  const tileCards = html`<div class="sim-grid">${tiles.map((t, i) => html`<div class="sim-card">
+    <div class="sim-label">Tile ${i + 1}</div>
+    <div>Scores <b>[${t.scores.join(", ")}]</b></div>
+    <div>Values <b>[${t.values.join(", ")}]</b></div>
+    <div class="sim-label">${i < os_done ? "처리 완료" : "대기"}</div></div>`)}</div>`;
+  return html`${tileCards}${simCards([
+    ["Running Max", Number.isFinite(m) ? `${m}` : "-∞"],
+    ["Normalizer ℓ", l.toFixed(4)],
+    ["Accumulator u", u.toFixed(4)],
+    ["현재까지의 Attention Output", l > 0 ? (u / l).toFixed(5) : "—"]
+  ])}`;
+}
+```
+
+이 방법은 전체 Score Matrix를 저장할 필요 없이 Running Max, Normalizer, Output Accumulator만 유지하면 된다.
+
+### 12.5 실제 PyTorch 구현
+
+Single Query Head에 대한 교육용 Online Attention이다.
+
+```python
+import torch
+import math
+
+
+def online_attention(q, k, v, block_size=64):
+    # q: [Dh]
+    # k: [S, Dh]
+    # v: [S, Dv]
+
+    q = q.float()
+    k = k.float()
+    v = v.float()
+
+    m = torch.tensor(
+        float("-inf"), device=q.device
+    )
+    l = torch.zeros((), device=q.device)
+    u = torch.zeros(
+        v.shape[-1], device=q.device
+    )
+
+    for start in range(0, k.shape[0], block_size):
+        kb = k[start:start + block_size]
+        vb = v[start:start + block_size]
+
+        scores = (kb @ q) / math.sqrt(q.numel())
+
+        m_new = torch.maximum(m, scores.max())
+        correction = torch.exp(m - m_new)
+        p = torch.exp(scores - m_new)
+
+        l = correction * l + p.sum()
+        u = correction * u + p @ vb
+        m = m_new
+
+    return u / l
+
+
+S, Dh = 300, 64
+q = torch.randn(Dh)
+k = torch.randn(S, Dh)
+v = torch.randn(S, Dh)
+
+reference = torch.softmax(k @ q / math.sqrt(Dh), dim=0) @ v
+torch.testing.assert_close(
+    online_attention(q, k, v),
+    reference,
+    atol=1e-4,
+    rtol=1e-4,
+)
+```
+
+이 코드는 FlashAttention의 수학적 원리를 구현한 것이지 고성능 GPU Kernel은 아니다.
+
+실제 FlashAttention은 여러 Query Tile을 동시에 처리하고, K/V Tile의 데이터 재사용과 메모리 이동을 최적화하며, 이러한 연산을 CUDA Kernel 내부에서 수행한다.
+
+### 12.6 FlashAttention은 왜 빠른가?
+
+FlashAttention은 일반적인 Dense Attention의 주요 연산 복잡도를 $O(S^2D)$에서 선형으로 바꾸는 알고리즘이 아니다.
+
+대신 중간 Attention Matrix의 HBM Materialization을 제거하고, 메모리 계층 사이의 데이터 이동을 최적화한다.
+
+대표적인 FlashAttention 논문의 IO 분석에서는 SRAM 크기를 $M$개 원소, Sequence Length를 $S$, Head Dimension을 $d$라고 할 때 특정 메모리 조건에서 HBM 접근 복잡도를
+
+$$ O\left(\frac{S^2d^2}{M}\right) $$
+
+으로 분석한다.
+
+FlashAttention은 FLOPs가 아니라 IO Complexity를 줄인다. Chapter 1의 Roofline Model에서 보면 동일한 유효 연산량을 더 적은 메모리 이동으로 처리하므로 Arithmetic Intensity가 증가하고, Chapter 2의 Tiling과 Fusion으로 실행 효율을 높이는 것이다.
+
+표준 구현은 Score와 Softmax 결과를 HBM에 쓰고 읽으므로 HBM 접근이 $\Theta(Sd+S^2)$이다. $d=128$, SRAM이 $M\approx5\times10^4$ 원소라고 가정하면 $d^2/M\approx0.33$이므로 FlashAttention의 $S^2d^2/M$은 $S^2$ 항의 약 1/3 수준이다. 상수 인자를 무시한 대략적인 비교이며, 실제 감소 폭은 Kernel과 GPU에 따라 달라진다.
+
+#### Backward와 Recomputation
+
+학습에서는 Backward가 Softmax 결과 $P$를 필요로 한다. FlashAttention은 $S\times S$ 행렬 대신 Forward에서 Query 행마다 logsumexp $L_i=m_i+\log\ell_i$ 하나와 Output $O$만 저장한다. Backward에서는 Tile 단위로 $S=QK^T$를 다시 계산하고 $P=e^{S-L}$로 Softmax 결과를 복원한다. 이 값으로 $dV=P^TdO$, $dS=P\odot(dP-\operatorname{rowsum}(dO\odot O))$, $dQ=dS\,K$, $dK=dS^TQ$를 계산한다. 여기서 $dP=dO\,V^T$이다.
+
+Backward는 $QK^T$ 재계산을 포함해 GEMM이 5개이므로 FLOPs는 Forward(GEMM 2개)의 약 2.5배다. 추가 연산을 감수하고 $O(S^2)$ Memory와 HBM 왕복을 없애는 선택이고, 13.3절의 Activation Recomputation과 같은 Trade-off다.
+
+#### Decode용 Split-KV (Flash-Decoding)
+
+Decode에서는 Query가 1개이므로 Query Tile 단위 병렬화로는 $B\times H_q$개 Block밖에 만들지 못한다. $B=1$, $H_q=32$이면 SM이 82개인 RTX 3090조차 채우지 못하고, Context가 길수록 KV를 읽는 순차 시간이 늘어난다.
+
+Flash-Decoding은 KV를 $n$개 조각으로 나눠 SM에 병렬로 배치한다. 조각 $c$가 부분 결과 $(m_c,\ell_c,u_c)$를 계산하면 12.3절의 보정식을 그대로 써서 합친다.
+
+$$ m=\max_c m_c,\quad \ell=\sum_c e^{m_c-m}\ell_c,\quad u=\sum_c e^{m_c-m}u_c,\quad o=\frac{u}{\ell} $$
+
+Tile을 순차로 누적하던 Online Softmax를 병렬 Reduction으로 바꾼 것이다. 14.8절 표의 "전용 Decode Kernel"이 이 방식을 가리킨다.
+
+#### 버전별 발전
+
+FlashAttention-2는 Block과 Warp 간 작업 분할을 바꿔 GPU 활용률을 높였다. FlashAttention-3는 Hopper의 비동기 실행(TMA, WGMMA)과 FP8을 활용한다(Chapter 2). Blackwell용 후속 버전도 발표되었으나 이 챕터에서는 세부 내용을 다루지 않는다.
+
+### 13.5 Sliding Window Attention과 Local/Global 교차
+
+Sliding Window Attention(SWA)은 Query가 최근 $W$개 Token만 보도록 Causal Mask를 더 좁힌다.
+
+$$ \text{Token } i\text{가 볼 수 있는 Key: } \; i-W<j\le i $$
+
+Query 하나가 보는 Key가 최대 $W$개이므로 Prefill의 Attention Core 연산량은 $S\gg W$일 때 $2BS^2D$ 대신 약 $4BSWD$가 되어 $S$에 선형이 된다. 그 Layer의 KV Cache도 최근 $W$개 Token만 남기면 되므로 Ring Buffer로 구현할 수 있고, 크기가 $S$ 대신 $\min(S,W)$에 비례한다. Layer를 쌓으면 정보가 Layer마다 최대 $W$ Token씩 더 멀리 전달되므로, 이론적인 수용 범위는 약 $L\times W$다.
+
+모든 Layer를 SWA로 만들면 먼 위치의 정보를 정확히 꺼내는 능력이 떨어진다. 그래서 최근 모델은 Window를 쓰는 Local Layer와 전체를 보는 Global Layer를 섞는다.
+
+| 모델 | 구성 | Window $W$ |
+| ---- | ---- | ---------- |
+| [Mistral 7B](https://arxiv.org/abs/2310.06825) | 모든 Layer SWA | 4,096 |
+| [Gemma 2](https://arxiv.org/abs/2408.00118) | Local · Global 1:1 교차 | 4,096 |
+| [Gemma 3](https://arxiv.org/abs/2503.19786) | Local 5 : Global 1 | 1,024 |
+| [gpt-oss](https://openai.com/index/introducing-gpt-oss/) | Banded Window · Dense 1:1 교차 | 128 |
+
+Global Layer가 $L_g$개, Local Layer가 $L_l$개이면 KV Cache는 다음과 같다.
+
+$$ \boxed{ M_{\text{KV}} =2BH_{kv}d_hb\left(L_gS+L_l\min(S,W)\right) } $$
+
+10.5절과 같은 Layer당 구성($H_{kv}=8$, $d_h=128$, BF16, Token·Layer당 4 KiB)으로 36 Layer 모델을 가정하고 $S=131{,}072$, $B=1$을 넣어 보자. 모든 Layer가 Global이면 18 GiB다. Local 5 : Global 1, $W=1024$로 바꾸면 Global 6개가 3 GiB, Local 30개가 120 MiB를 차지해 합계 약 3.12 GiB(약 17%)가 된다. Long Context에서는 Global Layer 수가 Cache 크기를 결정한다.
+
+#### Local/Global KV Cache Calculator
+
+$H_{kv}=8$ · $d_h=128$ · BF16 · Batch 1 고정
+
+```{ojs}
+viewof lgw_ctx = Inputs.range([1024, 131072], {value: 131072, step: 1024, label: "Context Length (Tokens)"})
+viewof lgw_layers = Inputs.range([8, 64], {value: 36, step: 1, label: "Transformer Layers"})
+viewof lgw_ratio = Inputs.radio(new Map([["전부 Global", 0], ["1:1", 1], ["3:1", 3], ["5:1", 5]]), {value: 5, label: "Local : Global"})
+viewof lgw_window = Inputs.radio([128, 1024, 4096], {value: 1024, label: "Window W"})
+```
+
+```{ojs}
+{
+  const perTokLayer = 2 * 8 * 128 * 2;
+  const Lg = lgw_ratio === 0 ? lgw_layers : Math.max(1, Math.floor(lgw_layers / (lgw_ratio + 1)));
+  const Ll = lgw_layers - Lg;
+  const full = perTokLayer * lgw_layers * lgw_ctx;
+  const mixed = perTokLayer * (Lg * lgw_ctx + Ll * Math.min(lgw_ctx, lgw_window));
+  const fmt = (bytes) => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(2)} GiB` : `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+  const rows = [
+    {name: "모든 Layer Global", gib: full / 2 ** 30},
+    {name: "Local/Global 혼합", gib: mixed / 2 ** 30}
+  ];
+  const chart = Plot.plot({
+    height: 110,
+    marginLeft: 130,
+    x: {label: "KV Cache (GiB)", grid: true},
+    y: {label: null, domain: rows.map((r) => r.name)},
+    marks: [Plot.barX(rows, {y: "name", x: "gib", fill: "#4c78a8"})]
+  });
+  return html`${chart}${simCards([
+    ["Global / Local Layer 수", `${Lg} / ${Ll}`],
+    ["모든 Layer Global", fmt(full)],
+    ["Local/Global 혼합", fmt(mixed)],
+    ["비율", `${(100 * mixed / full).toFixed(1)}%`]
+  ])}`;
+}
+```
+
+Local Layer가 맨 앞에 오는지 같은 Layer 순서와 모델별 Head 구성은 반영하지 않았다. Global Layer 수는 $\lfloor L/(r+1)\rfloor$로 계산했다.
+
+**Attention Sink**
+
+Window가 Sequence의 첫 Token들을 밀어내면 품질이 급격히 나빠진다는 사실이 [StreamingLLM](https://arxiv.org/abs/2309.17453)에서 보고됐다. 4.1절의 Softmax는 합이 항상 1이므로, 특별히 볼 Token이 없는 Head도 확률을 어딘가에 배분해야 한다. 학습된 모델은 이 확률을 Sequence 앞쪽 Token에 몰아 두는데, 이 Token이 Cache에서 사라지면 분포 전체가 흔들린다. StreamingLLM은 처음 4개 Token의 K/V를 Window와 함께 계속 남기는 방법으로 이 문제를 피한다.
+
+gpt-oss는 Head마다 학습 가능한 Logit $z_h$를 Softmax 분모에 더한다.
+
+$$ p_j=\frac{e^{s_j}}{e^{z_h}+\sum_i e^{s_i}} $$
+
+이제 $\sum_jp_j<1$이므로 Head가 어떤 Token에도 주의를 주지 않을 수 있다. 12.3절의 Online Softmax에서는 누적값을 $m=z_h$, $\ell=1$, $u=0$으로 시작하면 같은 결과가 나오므로, Kernel에 추가되는 비용은 Head당 상수 하나다.
+
+### 13.6 Hybrid Linear Attention
+
+Softmax를 없애고 Score를 $q_t^Tk_j$ 그대로 쓰면 결합법칙으로 합의 순서를 바꿀 수 있다.
+
+$$ o_t=\sum_{j\le t}(q_t^Tk_j)v_j =\Big(\sum_{j\le t}v_jk_j^T\Big)q_t =S_tq_t $$
+
+$$ S_t=S_{t-1}+v_tk_t^T\in\mathbb R^{d_v\times d_k} $$
+
+과거 K/V 전체 대신 $d_v\times d_k$ 크기의 State $S_t$ 하나만 들고 있으면 되므로, Decode 한 Step의 비용과 Cache 크기가 Context Length와 무관한 상수가 된다. [Gated DeltaNet](https://arxiv.org/abs/2412.06464)은 State가 오래된 정보로 포화되지 않도록 감쇠 Gate $\alpha_t$와, Key $k_t$에 저장된 기존 값을 새 값으로 바꾸는 Delta Rule($\beta_t$)을 더한다.
+
+$$ S_t=\alpha_tS_{t-1}\left(I-\beta_tk_tk_t^T\right)+\beta_tv_tk_t^T $$
+
+고정 크기 State는 먼 과거의 특정 Token을 정확히 찾아오는 능력이 Full Attention보다 약하다. 그래서 실제 모델은 Linear Attention Layer 사이에 Full Attention Layer를 일정 비율로 섞는다.
+
+| 모델 | 구성 |
+| ---- | ---- |
+| [Qwen3-Next-80B-A3B](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct) | Gated DeltaNet 3 : Gated Attention 1 (48 Layer 중 36 : 12) |
+| [Kimi Linear](https://arxiv.org/abs/2510.26692) | Kimi Delta Attention 3 : MLA 1 |
+
+Mamba 계열 State Space Model Layer와 Attention Layer를 섞는 Jamba, Nemotron-H도 같은 방향의 구조다.
+
+이런 모델에서 $S$에 비례하는 KV Cache는 Full Attention Layer에만 생긴다. 13.5절과 같은 Layer당 구성으로 48 Layer 모델을 가정하면 $S=131{,}072$에서 모든 Layer가 Full Attention일 때 24 GiB, 12개만 Full Attention일 때 6 GiB에 고정 크기 State가 더해진다. Kimi Linear 논문은 1M Context에서 KV Cache를 최대 75% 줄이고 Decode Throughput을 최대 6배 높였다고 보고한다.
+
+Linear Attention Layer의 Decode는 Step마다 State를 읽고 갱신하므로 여전히 Memory-bound에 가깝지만, 읽는 양이 $S$와 함께 늘지 않는다. Prefill에서는 Token을 하나씩 순차로 처리하면 Tensor Core를 쓸 수 없으므로, Sequence를 Chunk로 나눠 Chunk 안은 행렬곱으로, Chunk 사이는 State 전달로 계산하는 Chunkwise 알고리즘을 쓴다.
+
+### 13.7 DeepSeek Sparse Attention
+
+[DeepSeek-V3.2](https://arxiv.org/abs/2512.02556)는 직전 모델인 V3.1-Terminus의 MLA 구조에 DeepSeek Sparse Attention(DSA)만 추가했다. DSA는 두 단계로 동작한다.
+
+1. **Lightning Indexer**: Head 수가 적고 FP8로 계산하는 가벼운 Attention으로, 현재 Query $t$와 과거 Token $s$의 Index Score를 구한다.
+
+   $$ I_{t,s}=\sum_{j=1}^{H^I}w_{t,j}\,\operatorname{ReLU}\left(q_{t,j}^I\cdot k_s^I\right) $$
+
+2. **Top-k 선택**: Index Score가 큰 $k$개 Token(기본 2,048개)만 골라, 7.6절의 MQA Mode MLA로 Attention을 계산한다.
+
+Indexer는 여전히 과거 Token 전체를 보지만 Head 수와 차원이 작고, 비싼 Main Attention은 $S$가 아니라 $k$개 Token만 본다. Decode에서 Main Attention이 Layer마다 읽는 Cache는 $S\times1{,}152$ Bytes에서 $2{,}048\times1{,}152$ Bytes로 줄어든다. $S=131{,}072$이면 64분의 1이다.
+
+DSA는 KV Cache의 **용량**을 줄이지 않는다. 어떤 Token이 다음 Step에서 선택될지 모르므로 모든 Token의 Latent를 남겨야 하고, Indexer용 Key도 Token마다 추가로 저장한다. 줄어드는 것은 Step마다 읽는 양과 FLOPs다. 2026년 공개된 DeepSeek-V4는 Sequence 방향으로 KV를 압축하고 일부 Layer에서 DSA 방식의 선택을 함께 적용해 용량까지 줄였다. [vLLM 블로그](https://vllm.ai/blog/2026-04-24-deepseek-v4)는 1M Context에서 Sequence당 BF16 KV Cache를 V3.2 방식 구조의 83.9 GiB 대비 9.62 GiB로 추정한다.
+
+세 변형이 이 챕터의 비용 식을 어떻게 바꾸는지 비교하면 다음과 같다.
+
+| 구조 | Layer당 KV Cache | Decode Query 하나의 Attention 비용 |
+| ---- | --------------- | -------------------------------- |
+| Full Attention | $\propto S$ | $\propto S$ |
+| Sliding Window | $\propto\min(S,W)$ | $\propto\min(S,W)$ |
+| Linear Attention | 고정 크기 State | 상수 |
+| DSA | $\propto S$ (+ Indexer Key) | Indexer $\propto S$, Main Attention $\propto k$ |
+
+### 11.1 Diffusion 모델이 느린 이유
+
+일반적인 Diffusion 또는 Flow 기반 이미지 생성은 Noise에서 시작하여 여러 번 모델을 실행한다.
+
+$$ x_T\rightarrow x_{T-1} \rightarrow\cdots\rightarrow x_0 $$
+
+#### 반복 추론 횟수의 감소
+
+```{ojs}
+{
+  const rows = [
+    {name: "Teacher · 16 steps", nfe: 16},
+    {name: "Student · 8 steps", nfe: 8},
+    {name: "Student · 4 steps", nfe: 4},
+    {name: "Student · 1 step", nfe: 1}
+  ];
+  const cells = rows.flatMap((d) => d3.range(d.nfe).map((i) => ({name: d.name, i})));
+  return Plot.plot({
+    height: 190,
+    marginLeft: 130,
+    marginRight: 60,
+    marginBottom: 42,
+    x: {labelAnchor: "center", labelOffset: 36, label: "모델 실행 횟수 (NFE)", domain: [0, 17]},
+    y: {label: null, domain: rows.map((d) => d.name)},
+    marks: [
+      Plot.rectX(cells, {y: "name", x1: (d) => d.i + 0.08, x2: (d) => d.i + 0.92, fill: (d) => (d.name.startsWith("Teacher") ? "#7f7f7f" : "steelblue")}),
+      Plot.text(rows, {y: "name", x: "nfe", text: (d) => `${d.nfe} NFE`, dx: 28})
+    ]
+  });
+}
+```
+
+NFE는 Number of Function Evaluations다. Solver에 따라 Sampling step과 실제 모델 호출 횟수가 일치하지 않을 수 있다.
+
+총 추론 시간은 대략:
+
+$$ \boxed{ t_{\text{total}} =t_{\text{text encoder}} +NFE\cdot t_{\text{denoiser}} +t_{\text{VAE}} +t_{\text{overhead}} } $$
+
+Step Distillation은 주로 NFE를 줄인다.
+
+### 11.2 Diffusion의 기본 수학
+
+VP Diffusion의 Forward process를 단순화하면:
+
+$$ x_t=\alpha_tx_0+\sigma_t\epsilon $$
+
+$$ \epsilon\sim\mathcal N(0,I) $$
+
+일반적인 Noise prediction 학습은:
+
+$$ \mathcal L_{\epsilon} =\mathbb E \left[ \|\epsilon-\epsilon_\theta(x_t,t,c)\|^2 \right] $$
+
+여기서 $c$는 Text conditioning이다.
+
+Teacher는 작은 시간 간격을 반복적으로 이동하면서 Noise를 제거한다.
+
+Step Distillation의 목적은 Student가 더 큰 시간 간격을 한 번에 이동할 수 있도록 만드는 것이다.
+
+## 이해도 확인
+
+**Q6. FlashAttention의 주요 최적화 원리는?**
+
+- Attention의 모든 곱셈을 제거한다
+- Attention을 항상 O(N) 연산으로 바꾼다
+- 중간 행렬의 VRAM 접근을 줄인다
+- GPU의 물리적 메모리 대역폭을 높인다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 중간 행렬의 VRAM 접근을 줄인다
+
+해설(11.2절): FlashAttention은 Tiling과 Online Softmax로 N×N 중간 행렬을 VRAM에 저장하지 않는다. 연산량은 여전히 $O(N^2d)$이고 메모리 I/O를 줄이는 IO-aware Optimization이다.
+
+:::
+
+**Q11. FlashAttention이 빠른 가장 중요한 이유는?**
+
+- Attention의 결과를 무작위로 근사하기 때문에
+- 모든 연산량을 선형으로 바꾸기 때문에
+- 전체 Score Matrix의 HBM Materialization을 피하고 IO를 최적화하기 때문에
+- KV Cache를 무조건 제거하기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 전체 Score Matrix의 HBM Materialization을 피하고 IO를 최적화하기 때문에
+
+해설(12.6절): FlashAttention은 Dense Attention의 연산 복잡도를 바꾸지 않는다. 대신 $S\times S$ 중간 행렬을 HBM에 쓰지 않고 Tile 단위로 처리해서 IO Complexity를 줄인다.
+
+:::
+
+## 참고 자료
+
+| 연도 | 논문 | 핵심 내용 |
+| ---- | ---- | ---- |
+| 2022 | FlashAttention | IO-aware Exact Attention과 Tiling |
+
+| 자료                                                                                                                                          | 학습 내용                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| [FlashAttention GitHub](https://github.com/Dao-AILab/flash-attention)                                                | 실제 CUDA Attention Kernel    |
+| [FlashMLA](https://github.com/deepseek-ai/FlashMLA)                                                                  | MLA 전용 고성능 Kernel           |
+| [Triton Fused Attention Tutorial](https://triton-lang.org/main/getting-started/tutorials/06-fused-attention.html)    | FlashAttention 계열 Triton 구현 |
+
+### 필수 논문
+
+**[FlashAttention](https://arxiv.org/abs/2205.14135) (2022)**
+
+메모리 계층 구조와 IO-aware Optimization이 실제 Transformer에 적용된 대표 사례.
+
+**[FlashAttention-2](https://arxiv.org/abs/2307.08691) (2023)**
+
+GPU 작업 분배와 병렬화 전략을 개선하여 성능을 높이는 방법.
+
+### 논문
+
+**[FlashAttention](https://arxiv.org/abs/2205.14135) (2022)**
+
+Tiling, Fusion, Online Softmax를 실제 Transformer 연산에 적용한 대표 논문.
+
+**[FlashAttention-3](https://arxiv.org/abs/2407.08608) (2024)**
+
+Hopper의 비동기 실행, Warp Specialization 및 저정밀도 연산을 활용한 최적화.
+
+### 2022
+
+**[FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135)**
+
+Attention의 HBM 접근 비용을 줄이는 Tiling 및 IO-aware 알고리즘.
+

@@ -2,7 +2,7 @@
 
 LLM을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스템 지식을 정리한 [Quarto](https://quarto.org) 책입니다. 기초편 10개 장과 심화편 16개 장, 모두 26개 장으로 구성합니다. 이 저장소는 책 원고를 보관합니다.
 
-지금은 [docs/book-structure.md](docs/book-structure.md)의 구성으로 책을 다시 쓰는 중입니다. 새 장 파일은 뼈대만 있고, 이전 원고 14개 장은 `_legacy/`에 있습니다. 작업 기준은 [docs/writing-guide.md](docs/writing-guide.md)입니다.
+지금은 [docs/book-structure.md](docs/book-structure.md)의 구성으로 책을 다시 쓰는 중입니다. 이전 원고(`_legacy/`) 01~13장의 내용을 새 장 파일로 옮겼고(00장 개요와 장 순서에 묶인 정리 글은 보류), 옮긴 위치는 [docs/migration-map.md](docs/migration-map.md)에 적었습니다. 8장, 10장, 24장은 옮길 원고가 없어서 아직 비어 있습니다. 작업 기준은 [docs/writing-guide.md](docs/writing-guide.md)입니다.
 
 ## 폴더 구조
 
@@ -12,7 +12,7 @@ LLM을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스�
 ├── index.qmd       서문 (책의 첫 페이지)
 ├── chapters/       장 원고 01~26 (.qmd)
 ├── _legacy/        이전 원고 00~13 (.qmd, 렌더링하지 않음)
-├── docs/           책 구성안, 집필 지침, 기호 표, 보강 분석
+├── docs/           책 구성안, 집필 지침, 기호 표, 원고 이동 대응표, 보강 분석
 └── images/         챕터에 넣은 사진
 ```
 
