@@ -184,19 +184,22 @@ $$ t= t_c+t_m-\eta\min(t_c,t_m) $$
 viewof ov_tc = Inputs.range([0.5, 50], {value: 10, step: 0.5, label: "Compute Time (ms)"})
 viewof ov_tm = Inputs.range([0.5, 50], {value: 6, step: 0.5, label: "Communication Time (ms)"})
 viewof ov_eta = Inputs.range([0, 100], {value: 75, step: 1, label: "Overlap Efficiency (%)"})
+viewof ov_sm = Inputs.range([0, 80], {value: 0, step: 5, label: "통신이 점유하는 SM 용량 비율 (%)"})
 ```
 
 ```{ojs}
 {
-  const t = ov_tc + ov_tm - (ov_eta / 100) * Math.min(ov_tc, ov_tm);
+  const tcEff = ov_tc / Math.max(0.05, 1 - ov_sm / 100);
+  const t = tcEff + ov_tm - (ov_eta / 100) * Math.min(tcEff, ov_tm);
   return simCards([
+    ["SM 용량 점유 반영 Compute 시간", `${tcEff.toFixed(2)} ms`],
     ["실행 시간", `${t.toFixed(2)} ms`],
     ["Speedup", `${((ov_tc + ov_tm) / t).toFixed(2)}×`]
   ]);
 }
 ```
 
-통신과 연산의 동시 실행으로 인한 추가 자원 경합은 생략한 모델이다.
+기본 모델은 통신과 연산의 동시 실행으로 인한 추가 자원 경합을 생략한다. SM 점유 Slider는 **Channel 수에서 직접 유도한 값이 아니다.** 통신 CTA가 실제로 점유하는 SM 용량 비율을 $s$로 두고, 남은 SM 용량에 Compute가 비례해 $T_c/(1-s)$로 늘어난다고 단순화한 조건부 근사다. CTA가 SM을 가득 채우면 $s$는 대략 통신 CTA 수/전체 SM 수에 가까워지지만, 작은 CTA가 같은 SM에 여러 개 상주하면 같은 CTA 수에서도 $s$는 더 작다. 실제 값은 CTA당 자원 사용량과 Occupancy를 측정해 정해야 한다.
 
 ### 1.2 DDP Gradient Bucket
 
@@ -665,6 +668,8 @@ viewof cmm_ovh = Inputs.range([0, 1], {value: 0.3, step: 0.05, label: "Chunk당 
 
 세 구현 모두 SP의 All-Gather·Reduce-Scatter 형태를 대상으로 한다. SP가 없는 기본 TP의 All-Reduce도 Reduce-Scatter + All-Gather로 쪼갤 수 있으므로([@sec-tp-attention-sequence]) 같은 방식을 적용할 수 있다. 또한 다른 GPU의 메모리에 직접 쓰는 P2P 접근을 쓰기 때문에 NVLink 도메인 안에서 효과가 크다. 추론의 Decode처럼 메시지가 작아 $\alpha$가 지배하는 구간에는 분해보다 지연이 짧은 All-Reduce Kernel이 더 중요해진다.
 
+이 기법을 켜도 통신량 자체는 줄지 않고 노출 시간만 줄어든다. 그래서 "TP는 NVLink 도메인 안에서 8 정도까지"라는 실무 상한도 통신량만이 아니라 Overlap 가능성과 함께 판단해야 한다.
+
 ## 3. PP의 Communication-Computation Overlap {#sec-mdp-overlap-pp}
 
 비동기 P2P 통신을 사용하면 GPU 연산과 통신을 중첩할 수 있다.
@@ -991,6 +996,22 @@ Batch=1, head dimension=128, BF16, TP=1, 단일 Layer 기준. 통신 latency와 
 
 KV의 크기를 줄이면 단순히 KV Cache memory만 줄어드는 것이 아니라 **GPU 사이에서 전송해야 하는 Attention 데이터도 감소한다.**
 
+#### KV 전송이 연산 뒤에 숨는 조건
+
+Ring Attention의 장점은 KV block 전송을 다음 Block의 Attention 연산과 겹칠 수 있다는 점이다. 겹치려면 한 Step의 Attention 연산 시간이 그 Block의 KV 전송 시간보다 길어야 한다.
+
+GPU 하나가 $S_l$개 Token을 담당하고 Head 하나를 기준으로 계산하면, Step당 Attention 연산은 대략 $4BS_l^2H_qd_h$ FLOPs다. Query와 Key의 곱, Softmax 가중합을 합한 값이다. 같은 Step에서 보내는 KV는 $2BS_lH_{kv}d_hb$ Byte다. 유효 연산 성능을 $F_{\text{eff}}$, 대역폭을 $BW$라고 하면 Overlap 조건은:
+
+$$ \frac{4BS_l^2H_qd_h}{F_{\text{eff}}} \ge \frac{2BS_lH_{kv}d_hb}{BW} $$
+
+정리하면:
+
+$$ \boxed{ S_l \ge \frac{F_{\text{eff}}\,H_{kv}\,b}{2H_q\,BW} } $$
+
+$F_{\text{eff}}=500$ TFLOPS, $BW=50$ GB/s, BF16($b=2$)을 대입하면 GQA($H_q=64,\ H_{kv}=8$)는 $S_l\ge$ 약 1,250 Token, MHA($H_{kv}=64$)는 약 10,000 Token이다. CP=8로 128K Context를 나누면 $S_l=16{,}384$이므로 두 경우 모두 조건을 만족한다. 반대로 CP를 키워 $S_l$이 1,250보다 작아지면 GQA에서도 통신이 연산보다 길어져 KV 전송이 노출된다. Causal Attention은 연산량이 대략 절반이므로 이 임계값이 2배가 된다.
+
+즉 KV Head가 적은 GQA는 통신량 자체를 줄일 뿐 아니라, 더 작은 $S_l$에서도 Overlap이 성립하게 해 CP 확장성을 높인다. Backward에서는 KV와 그 Gradient의 통신 및 추가 연산이 발생하므로 실제 Overlap 조건을 별도로 계산해야 한다. 계산기의 "대역폭 기준 통신 시간"은 이 조건과 함께 읽어야 한다.
+
 ### 6.4 Causal Attention Load Balancing {#sec-mdp-causal-attention-load-balancing}
 
 Sequence를 연속적으로 분할하면 문제가 생긴다.
@@ -1000,13 +1021,18 @@ Sequence를 연속적으로 분할하면 문제가 생긴다.
 #### Causal Attention의 연산 불균형
 
 ```{ojs}
+viewof lb_mode = Inputs.radio(["연속 분할", "Zigzag 분할"], {value: "연속 분할", label: "Sequence 분할 방식"})
+```
+
+```{ojs}
 {
   const chunks = 8, gpus = 4;
   const colors = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759"];
+  const gpuOf = (q) => lb_mode === "연속 분할" ? Math.floor(q / (chunks / gpus)) : (q < chunks / 2 ? q : chunks - 1 - q);
   const cells = [];
   for (let q = 0; q < chunks; q++) {
     for (let k = 0; k <= q; k++) {
-      cells.push({q: `Q chunk ${q}`, k: `K ${k}`, gpu: `GPU ${Math.floor(q / (chunks / gpus))}`, w: k === q ? 0.5 : 1});
+      cells.push({q: `Q chunk ${q}`, k: `K ${k}`, gpu: `GPU ${gpuOf(q)}`, w: k === q ? 0.5 : 1});
     }
   }
   const work = d3.range(gpus).map(g => ({gpu: `GPU ${g}`, w: d3.sum(cells.filter(c => c.gpu === `GPU ${g}`), c => c.w)}));
@@ -1029,11 +1055,11 @@ Sequence를 연속적으로 분할하면 문제가 생긴다.
       Plot.ruleX([0])
     ]
   });
-  return html`<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;">${mask}${bars}</div>`;
+  return html`${simCards([["GPU별 유효 블록", work.map(d => d.w).join(" · ")]])}<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;">${mask}${bars}</div>`;
 }
 ```
 
-뒤쪽 Sequence를 담당하는 GPU일수록 계산해야 하는 유효 Attention 영역이 많다.
+연속 분할에서는 뒤쪽 Sequence를 담당하는 GPU일수록 계산해야 하는 유효 Attention 영역이 많다. 연속 분할에서 네 GPU의 유효 블록 수는 2, 6, 10, 14이고, Zigzag 분할에서는 네 GPU 모두 정확히 8이 된다. "훨씬 균등해진다"가 아니라 완전히 같아지는 것이다. 이는 전체 유효 블록 수를 합산한 이 예시의 결과다. Ring Attention에서 각 Step의 부하는 Block 배치와 스케줄에 따라 달라질 수 있다.
 
 이를 해결하는 방법 중 하나는 앞부분과 뒷부분의 Sequence를 함께 배정하는 Zigzag partitioning이다.
 
@@ -1146,6 +1172,16 @@ def ring_attention(q, k, v, group):
 
 위 코드는 알고리즘 이해를 위한 Forward 구현이지, 학습에 바로 사용할 수 있는 고성능 Ring Attention kernel은 아니다.
 
+이 코드는 Head 수가 같은 MHA를 가정한다. [@sec-mdp-cp-tensor-shape]의 GQA Shape($H_q=64,\ H_{kv}=8$)를 그대로 넣으면 `q`와 `k`의 Head 수가 맞지 않아 `torch.matmul(q, k.transpose(-2, -1))`이 실패한다. GQA에서는 KV Head를 Query Head 쪽으로 복제하거나 KV Head 단위로 묶어 계산해야 한다.
+
+```python
+# GQA: 각 KV head를 H_q // H_kv 개의 Query head가 공유한다
+k = k.repeat_interleave(q.size(1) // k.size(1), dim=1)
+v = v.repeat_interleave(q.size(1) // v.size(1), dim=1)
+```
+
+복제는 메모리를 늘리므로, 실제 구현은 KV Head 하나를 여러 Query Head가 함께 읽는 Kernel을 쓴다. 구현이 맞는지는 단일 GPU에서 `torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)`의 결과와 비교해 확인할 수 있다. 작은 `S`, `D`로 시작해 최대 절대 오차가 부동소수점 허용 범위 안에 있는지 본다.
+
 ### 6.6 Ring 외의 CP 구현 방식 {#sec-mdp-ring-cp}
 
 Ring Attention은 CP의 여러 구현 중 하나다. Megatron-LM은 `--cp-comm-type` 옵션으로 `p2p`, `allgather`, `a2a`, `a2a+p2p` 네 가지를 고르게 하고, Layer마다 다른 방식을 지정할 수도 있다. 이름은 Megatron-LM이 정한 옵션 값이다.
@@ -1227,25 +1263,28 @@ FSDP 그룹 내에서는 서로 다른 데이터를 처리하면서 동일한 �
 
 ### 7.2 Weight가 어떻게 분할되는가?
 
-원본 Weight Shape이 다음과 같다고 하자.
+원본 Weight를 수학 표기로 다음과 같이 두자.
 
-$$ W\in\mathbb R^{8192\times8192} $$
+$$ W\in\mathbb R^{K\times N},\qquad K=N=8192 $$
 
-TP=4 Column Parallel을 적용하면,
+TP=4 Column Parallel을 적용하면 출력 차원 $N$이 나뉜다.
 
-$$ W_{\text{TP}}\in\mathbb R^{8192\times2048} $$
+$$ W_{\text{TP}}\in\mathbb R^{K\times N/4}=\mathbb R^{8192\times2048} $$
 
-FSDP=2로 이 Weight를 첫 번째 차원에 추가 분할하면,
+PyTorch `nn.Linear`는 Weight를 `[out_features, in_features]`로 저장하므로 같은 Weight는 `[8192, 8192]`이고, TP Column Parallel은 dim 0을 나누어 `[2048, 8192]`가 된다([@sec-tp-pytorch-column-parallel-dim]). FSDP=2는 이 PyTorch Weight의 dim 0, 즉 출력 차원 $N$을 한 번 더 나눈다.
 
-$$ W_{\text{local}}\in\mathbb R^{4096\times2048} $$
+| 표기 | TP 적용 전 | TP=4 | FSDP2=2 추가 |
+| --- | --- | --- | --- |
+| 수학 $[K,N]$ | [8192, 8192] | [8192, 2048] | [8192, 1024] |
+| PyTorch $[N,K]$ | [8192, 8192] | [2048, 8192] | [1024, 8192] |
 
 연산 직전에는 FSDP 그룹에서 All-Gather한다.
 
-$$ [4096,2048] \xrightarrow{\text{FSDP All-Gather}} [8192,2048] $$
+$$ [1024,8192] \xrightarrow{\text{FSDP All-Gather}} [2048,8192] $$
 
-이때 원본 전체 Weight인 `[8192,8192]`까지는 복원하지 않는다.
+이때 원본 전체 Weight인 `[8192,8192]`까지는 복원하지 않는다. TP Shard인 `[2048,8192]`만 복원한다. 수학 표기로는 $K$가 아니라 출력 차원 $N$을 나눈 것이므로, 여기서 말하는 "첫 번째 차원"을 수학 표기의 행 차원으로 읽으면 안 된다.
 
-TP Shard만 복원한다.
+TP와 FSDP가 같은 PyTorch dim 0을 나누는 경우, DTensor는 이를 `_StridedShard` Placement로 표현해 두 분할을 함께 관리한다. 어느 차원을 나누든 All-Gather 후에는 TP Shard까지만 복원된다는 결론은 같다.
 
 ### 7.3 통신의 역할 분리
 
@@ -1255,8 +1294,11 @@ TP Shard만 복원한다.
 | Gradient Reduce-Scatter   | FSDP  | TP Weight Gradient     |
 | Activation All-Reduce     | TP    | Partial Activation     |
 | Input Gradient All-Reduce | TP    | Partial Input Gradient |
+| 복제 Parameter Gradient All-Reduce | TP | SP 적용 시 RMSNorm $\gamma$, KV 복제 Weight |
 
 TP 통신과 FSDP 통신은 서로 다른 Process Group에서 수행된다.
+
+SP를 켜면 RMSNorm의 $\gamma$처럼 TP 그룹 안에서 복제된 Parameter가 Rank마다 서로 다른 토큰으로 Gradient를 계산한다. 따라서 TP 그룹에서 Gradient를 All-Reduce해야 올바른 값이 된다. SP가 없을 때는 모든 Rank가 같은 입력으로 같은 Gradient를 계산하므로 이 통신이 필요 없다. Megatron은 이 Parameter에 `sequence_parallel` 속성을 붙여 별도로 All-Reduce하고, DTensor의 `SequenceParallel`은 Weight를 `Replicate()` DTensor로 만들어 Partial Gradient를 자동으로 합산한다. [@sec-tp-gqa-tp]에서 다룬 KV 복제 Weight의 Gradient 합산과 같은 원리다.
 
 PyTorch의 `DeviceMesh`는 이런 다차원 병렬화 그룹을 구성하는 데 사용된다. 공식 TP 튜토리얼에서도 TP와 FSDP의 결합을 다룬다.
 
@@ -1306,6 +1348,8 @@ GPU 0을 기준으로 Process Group은 다음과 같다.
 | FSDP Group | 0, 8       |
 
 각 GPU는 동시에 세 가지 Process Group에 속한다.
+
+이 식은 DP를 가장 바깥에 두지만, Megatron-Core `initialize_model_parallel`의 기본 `order` 인자는 `tp-cp-ep-dp-pp`로 PP가 가장 바깥이다. 이 순서는 함수 인자로 전달되며, CLI 옵션 이름과 노출 여부는 버전마다 다르므로 사용하는 버전의 인자 정의를 확인해야 한다. 어떤 축을 연속된 Rank에 놓느냐가 어떤 통신이 NVLink를 타는지를 결정한다. 이 차이는 [@sec-mdp-rank-order]에서 Topology와 함께 다룬다.
 
 ### 8.2 TP와 PP 사이의 Tensor Layout
 
@@ -1590,7 +1634,7 @@ $$ \boxed{ B_{\text{global}}S\ \ge\ \frac{N}{TC}B_{\mu} S } $$
 
 ## 11. 3D Parallelism
 
-### 11.1 기본 수학적 구조
+### 11.1 기본 수학적 구조 {#sec-mdp-3d-structure}
 
 전통적인 3D Parallelism은 다음 세 기법의 결합이다.
 
@@ -1643,7 +1687,7 @@ viewof p3_pp = Inputs.select([1, 2, 4, 8], {value: 2, label: "PP"})
 
 숫자는 global rank이며, 같은 행은 하나의 TP group이다. 같은 DP replica 내부의 서로 다른 행은 PP stage다.
 
-### 11.2 Process Group의 개념
+### 11.2 Process Group의 개념 {#sec-mdp-process-group}
 
 모든 GPU가 항상 모든 GPU와 통신하는 것은 아니다.
 
@@ -1789,7 +1833,18 @@ $$ N=T\cdot P\cdot C\cdot E_P\cdot E_D $$
 
 $$ N=T\cdot P\cdot C\cdot D_{\text{dense}} $$
 
-실제 프레임워크에서는 Expert Tensor Parallelism과 CP의 그룹 구성까지 달라질 수 있다.
+실제 프레임워크에서는 Expert Tensor Parallelism과 CP의 그룹 구성까지 달라질 수 있다. Megatron Core의 MoE Parallel Folding은 Attention 쪽 격자와 Expert 쪽 격자를 독립적으로 접어, 같은 GPU 집합을 두 Layer 종류가 서로 다른 모양으로 사용하게 한다. 두 격자의 GPU 수는 같아야 하고 PP는 양쪽에 공통이므로:
+
+$$ T\cdot C\cdot D_{\text{dense}}=E_T\cdot E_P\cdot E_D $$
+
+예를 들어 8 GPU에서 Attention은 TP2×DP4, Expert는 ETP1×EP8로 둘 수 있다. Attention Layer는 TP2로 Weight를 나누고 DP4로 Batch를 나누지만, MoE Layer에서는 Expert를 8개 그룹으로 나눠 GPU마다 하나씩 두고 Attention 부분은 복제한다. Expert TP를 1로 두면 Expert Weight를 Head 단위로 쪼개지 않아도 되므로, Attention TP와 Expert TP가 같아야 한다는 제약이 사라진다. [@sec-mdp-expert-memory]의 "Dense 부분과 Expert 부분의 TP degree는 반드시 같을 필요가 없다"는 문장이 이 구조를 가리킨다.
+
+| Layer 종류 | TP/ETP | CP | DP/EDP | EP | GPU 수 |
+| --- | --- | --- | --- | --- | --- |
+| Attention·Dense | 2 | 1 | 4 | - | 8 |
+| MoE Expert | 1 | 1 | 1 | 8 | 8 |
+
+이 표는 같은 8 GPU를 두 Layer가 다르게 접는 예다. 실제 프레임워크에서는 EP group이 DP group 안에만 만들어지는지, 아니면 별도 격자로 접히는지에 따라 Optimizer sharding 범위도 달라진다.
 
 **병렬화 전략을 설계할 때는 이름보다 실제 Process Group의 구성과 각 파라미터의 복제·분할 상태를 확인해야 한다.**
 
@@ -2016,6 +2071,25 @@ viewof topo_mode = Inputs.radio(["Node 내부 TP", "Node 간 TP"], {value: "Node
 
 같은 색은 같은 TP group이다. GPU 수와 병렬화 degree가 같더라도 물리적 배치에 따라 통신 성능이 달라진다.
 
+#### 차원 순서(Order)도 설계 변수다 {#sec-mdp-rank-order}
+
+Rank 번호를 어느 차원부터 채우는지는 어떤 Collective가 노드 경계를 넘는지를 결정한다. [@sec-mdp-process-group]의 $r=(dP+p)T+t$는 DP를 가장 바깥에 두고 CP를 생략한 단순한 형태다. 실제 프레임워크는 다음 두 순서를 주로 쓴다.
+
+$$ \text{Megatron:}\quad r=\big(((p\cdot D+d)\cdot C+c)\cdot T+t\big) $$
+
+$$ \text{Llama 3:}\quad r=\big(((d\cdot P+p)\cdot C+c)\cdot T+t\big) $$
+
+두 식 모두 TP가 가장 안쪽(Stride 1)이고 CP가 그다음이다. 차이는 DP와 PP 중 무엇을 바깥에 두는가다.
+
+| 순서 | 안쪽 → 바깥쪽 | DP group | PP group |
+| --- | --- | --- | --- |
+| Megatron 기본 | TP, CP, EP, DP, PP | PP보다 안쪽(상대적으로 가깝다) | 가장 바깥 |
+| Llama 3 405B | TP, CP, PP, DP | 가장 바깥 | DP보다 안쪽(상대적으로 가깝다) |
+
+같은 64 GPU, TP=4, CP=2, PP=4, DP=2에서 TP×CP=8이 노드 하나를 채운다고 하자. Megatron 순서에서는 PP Stride가 $D\cdot C\cdot T=16$이고 DP Stride가 $C\cdot T=8$이다. 둘 다 노드 경계를 넘지만 PP가 두 노드씩 건너뛰는 동안 DP는 인접 노드로 이어진다. Llama 순서에서는 DP Stride가 $P\cdot C\cdot T=32$, PP Stride가 $C\cdot T=8$이 되어 DP가 더 멀리 건너뛴다. TP×CP가 노드 하나를 채우는 구성에서는 어느 순서든 DP와 PP가 노드를 넘으므로, 차이는 "어느 쪽이 더 가까운가"로 나타난다.
+
+어느 쪽이 좋은지는 통신량과 빈도에 달려 있다. DP All-Reduce는 Step당 한 번이지만 Gradient 전체를 보내므로 크고, PP P2P는 Microbatch마다 일어나지만 한 Stage 경계의 Activation만 보낸다. Megatron은 큰 DP 통신의 Stride를 상대적으로 작게 두고, Llama 3는 PP를 DP보다 가까이 두면서 DP를 FSDP로 처리했다. [@sec-mdp-3d-structure]의 시뮬레이터와 [@sec-mdp-70b-initial-config]의 배치 그림은 DP가 가장 바깥인 순서를, [@sec-mdp-python-strategy-search]의 코드는 TP→CP→DP→PP 순서를 가정한다. 구성도를 읽을 때는 어느 순서인지 먼저 확인해야 한다.
+
 실제 서버에서는 다음 명령으로 물리적인 연결 구조를 확인한다.
 
 ```bash
@@ -2240,9 +2314,17 @@ $$ F_{\text{total}}\approx8P_mN_{\text{tok}} $$
 
 약 33%의 추가 연산량이 발생한다.
 
-그러나 Checkpointing으로 Microbatch size를 증가시키거나 TP 통신을 줄일 수 있다면 전체 학습 속도가 오히려 향상될 수도 있다.
+재계산 전략은 세 가지로 나눠 볼 수 있다.
 
-메모리 절감과 연산량 증가를 각각 독립적으로 판단해서는 안 되는 이유다.
+| 전략 | 저장하는 Activation | 추가 연산 | 추가 TP 통신 |
+| --- | --- | --- | --- |
+| 없음 | 전부 | 없음 | 없음 |
+| Full recompute | Layer 경계만 | Forward 전체 재실행, 약 33% | Forward의 TP All-Reduce를 다시 수행 |
+| Selective recompute | $O(S)$ 항(Linear·Norm)만 | Attention의 $O(S^2)$ 항만 재계산, 수 % | Attention 구간만 재실행 |
+
+Full recompute는 메모리를 가장 많이 아끼지만 Forward를 통째로 다시 실행하므로 TP All-Reduce도 다시 일어난다. "TP 통신을 줄인다"는 말은 통신량 자체가 줄어든다는 뜻이 아니다. 재계산으로 확보한 메모리로 TP degree를 낮출 수 있다는 뜻이다. 예를 들어 Activation 때문에 TP=8을 유지해야 했던 구성을 TP=4로 낮추면, GPU당 GEMM이 커져 Kernel 효율이 오르고 TP group이 작아져 All-Reduce의 Latency와 링크 부담이 줄어든다. 대신 GPU당 Model State는 두 배가 되므로 [@sec-mdp-memory-formula]의 메모리 예산과 함께 판단해야 한다.
+
+Selective recompute는 Korthikanti et al. (2022)이 제안한 방식으로, 메모리를 많이 쓰는 Attention의 $5H_qS^2B_\mu$ 항만 다시 계산하고 Token 수에 비례하는 항은 저장한다. FlashAttention을 쓰면 Score를 저장하지 않으므로 이 항의 크기와 재계산 대상이 달라진다. [@sec-mdp-strategy-optimization]의 탐색 변수 $R$은 이 세 선택지를 뜻하며, [@sec-mdp-python-strategy-search]의 코드에는 아직 반영되어 있지 않다. 연습으로 `recompute` 인자를 추가해 같은 후보에서 Peak memory와 Step time이 어떻게 바뀌는지 비교해 볼 수 있다.
 
 ## 16. 다차원 통신 비용 모델
 
@@ -2279,13 +2361,11 @@ $A$는 단일 Microbatch의 Hidden activation 크기다.
 | DP Ring All-Reduce    | $2(D-1)G/D$        |
 | TP, Layer Forward     | $4(T-1)A/T$        |
 | PP, Stage 경계          | $A$                |
-| FSDP Parameter AG     | $(D_s-1)W/D_s$     |
+| FSDP Parameter AG + Gradient RS | $3(D_s-1)W/D_s$ |
 | CP KV 교환              | $(C-1)A_{KV}/C$   |
 | EP Dispatch + Combine | 약 $2N_{\text{tok}}KHb(1-1/E_P)$ |
 
-TP 공식은 일반적인 Transformer Block에서 Forward All-Reduce가 두 번 발생하는 구성을 가정했다.
-
-EP 공식에서 $N_{\text{tok}}$은 GPU당 입력 Token 수, $K$는 Top-K routing 수다. 균등한 Routing을 가정한 근사치이며 실제 통신량은 Expert 배치, Local routing, Token deduplication 등에 따라 달라진다.
+TP 공식은 일반적인 Transformer Block에서 Forward All-Reduce가 두 번 발생하는 구성을 가정했다. 표의 값은 Step 하나를 기준으로 한 GPU당 송신량이다. FSDP는 Forward Parameter All-Gather, Backward Parameter All-Gather, Gradient Reduce-Scatter를 합해 $3(D_s-1)W/D_s$이고, ZeRO-1·2는 DP와 같은 $2(D-1)G/D$다. 그래서 ZeRO-3/FSDP의 통신량은 DP의 약 1.5배다([@sec-data-parallelism]의 FSDP 통신량과 DP 비교). EP 공식에서 $N_{\text{tok}}$은 GPU당 입력 Token 수, $K$는 Top-K routing 수다. 균등한 Routing을 가정한 근사치이며 실제 통신량은 Expert 배치, Local routing, Token deduplication 등에 따라 달라진다.
 
 ### 16.3 TP 통신을 실제 숫자로 계산하기 {#sec-mdp-tp-comm-example}
 
@@ -2318,6 +2398,14 @@ $$ 448\text{ MiB/layer/microbatch} $$
 $$ 448\times80=35\text{ GiB} $$
 
 Microbatch 하나를 학습시키는 동안 GPU당 약 35GiB를 송신하는 셈이다.
+
+이 통신량을 시간으로 바꿔 연산 시간과 비교해 보자. 같은 조건에서 Microbatch 하나의 학습 연산량은 $6P_mS$이므로 GPU당:
+
+$$ \frac{6\times70\times10^9\times4096}{8}\approx2.15\times10^{14}\ \text{FLOPs} $$
+
+H100 BF16 Dense peak 989 TFLOPS에서 Kernel 효율 55%를 가정하면 연산 시간은 약 $0.40$초다. 통신량 35GiB는 약 37.6GB이므로, NVLink 유효 대역폭을 300GB/s로 두면 약 $0.13$초로 연산의 31%다. 같은 양을 InfiniBand 유효 40GB/s로 보내면 약 $0.94$초로 연산의 2.3배가 된다.
+
+이 비교가 "TP는 왜 NVLink 안에 두는가"에 대한 정량적 답이다. TP를 노드 밖으로 내보내면 Layer마다 반복되는 All-Reduce가 연산보다 길어져 GPU가 통신을 기다린다. 다만 여기서는 통신량을 보려고 80개 Layer를 모두 한 GPU가 담당하는 TP-only 구성을 가정했다. 70B 모델의 Model State는 TP=8에서도 GPU당 약 140GB이므로 이 구성은 메모리상 성립하지 않는다([@sec-mdp-memory-formula]). 실제로는 TP와 PP를 함께 써서 Layer를 나눈다.
 
 #### Ring All-Reduce 통신 비용 계산기
 
@@ -2438,7 +2526,11 @@ $$ f_{\text{bubble}}\approx \frac{P-1}{m+P-1} $$
 
 ### 17.3 탐색 알고리즘
 
-대표적인 연구 방향으로는 Alpa의 자동 병렬화, FlexFlow의 전략 탐색, Galvatron의 Hybrid Parallelism 최적화 등이 있다.
+[@sec-mdp-python-strategy-search] 코드처럼 후보를 모두 만들어 메모리·나눗셈 제약으로 걸러 내고 비용 모델로 정렬하는 전수 탐색은 구현이 단순하고, 탐색 공간이 수백~수천 개 수준이면 충분히 실용적이다. 탐색 공간은 $T,\ P,\ C,\ B_\mu$의 곱과 정수 제약(Head 수, Layer 수, Expert 수의 나눗셈)으로 빠르게 줄어든다. 문제는 후보마다 Step time을 예측하는 비용 모델의 정확도다.
+
+Alpa는 이 문제를 두 단계로 나눈다. Inter-op 단계에서는 Layer를 Stage로 묶는 분할을 Dynamic programming으로 정하고, Intra-op 단계에서는 각 Stage 안의 연산별 sharding과 device 배치를 Integer Linear Programming으로 푼다. 계층을 나누면 전체 탐색 공간을 한 번에 다루지 않아도 된다는 것이 핵심이다. FlexFlow는 연산 그래프의 실행 계획을 탐색하고, Galvatron은 Hybrid Parallelism에서 TP·PP·DP·ZeRO 조합을 단계적으로 좁힌다.
+
+실무에서는 비용 모델만으로 최종 구성을 정하지 않는다. 후보를 3~5개로 좁힌 뒤 짧은 실측(수십~수백 Step)으로 Step time과 Peak memory를 재고, 그 결과로 비용 모델의 계수(대역폭, Kernel 효율, 노출 통신 비율)를 보정한다. [@sec-mdp-nvlink-gpu-mapping]에서 상위 후보의 Step time 차이가 0.5% 이내였던 것도 이 방식이 필요한 이유다. 비용 모델의 오차가 후보 간 차이보다 크면 순위는 의미가 없고, 최종 결정은 실측이 해야 한다.
 
 ### 17.4 Python Strategy Search 구현 {#sec-mdp-python-strategy-search}
 
@@ -2750,21 +2842,30 @@ $$ R\approx60,282\text{ tokens/s} $$
 ```{ojs}
 viewof pt_n = Inputs.range([8, 4096], {value: 64, step: 8, label: "H100 GPU 수"})
 viewof pt_mfu = Inputs.range([10, 70], {value: 40, step: 1, label: "가정한 MFU (%)"})
+viewof pt_good = Inputs.range([50, 100], {value: 90, step: 1, label: "유효 학습 시간 비율 (%)"})
 viewof pt_tokens = Inputs.select(new Map([["0.5T tokens", 0.5e12], ["1T tokens", 1e12], ["2T tokens", 2e12], ["5T tokens", 5e12], ["15T tokens", 15e12]]), {value: 1e12, label: "학습 Token 수"})
 ```
 
 ```{ojs}
 {
   const rate = pt_mfu / 100 * pt_n * 989e12 / (6 * 70e9);
-  const days = pt_tokens / rate / 86400;
+  const goodput = rate * pt_good / 100;
+  const days = pt_tokens / goodput / 86400;
   return simCards([
     ["예상 Throughput", `${Math.round(rate).toLocaleString("en-US")} tokens/s`],
+    ["Goodput", `${Math.round(goodput).toLocaleString("en-US")} tokens/s`],
     ["예상 학습 기간", `${days.toFixed(1)}일`]
   ]);
 }
 ```
 
-6P FLOPs 근사식, 중단 없는 학습 및 일정한 MFU 가정이다. Checkpoint, 장애, 평가 및 데이터 처리 시간은 제외했다.
+6P FLOPs 근사식, 일정한 MFU 가정이다.
+
+실제 대규모 학습에서는 장애와 Checkpoint 저장 때문에 GPU가 멈추는 시간이 있다. Llama 3 405B 학습은 16,384개 H100에서 54일 동안 419회의 예기치 않은 중단을 겪었고, 그럼에도 자동 복구로 유효 학습 시간을 90% 이상 유지했다고 보고했다([Llama 3 논문](https://arxiv.org/abs/2407.21783)). GPU 수가 늘수록 MTBF(Mean Time Between Failures)가 짧아지므로, MFU만으로는 실제 학습 기간을 예측할 수 없다.
+
+$$ \text{Goodput}=\text{MFU}\times\text{유효 학습 시간 비율} $$
+
+유효 학습 시간 비율은 장애 복구, Checkpoint, 평가, 데이터 로딩을 제외하고 실제 Optimizer step이 진행된 시간의 비율이다. 비동기·분산 Checkpoint와 자동 재시작은 이 비율을 높이는 장치다. 15T Token을 64 GPU·MFU 40%·유효 시간 90%로 계산하면 약 3,200일이 나오는데, 이는 64 GPU로 Llama 3 70B급 학습을 처음부터 끝내는 것이 현실적이지 않다는 뜻이다. 필요한 GPU 수는 목표 기간에서 역산해야 한다.
 
 64 GPU만으로 70B 모델을 처음부터 Pretraining하는 것이 메모리상 가능하다고 해서 경제적으로나 시간상 효율적이라는 뜻은 아니다.
 
@@ -2823,7 +2924,7 @@ $$ \boxed{ \text{Compute}\rightarrow P_{\text{active}} } $$
 
 MoE는 더 많은 파라미터를 보유하면서도 Token당 활성화되는 파라미터를 제한한다.
 
-### 19.2 Expert Parallelism의 메모리 모델
+### 19.2 Expert Parallelism의 메모리 모델 {#sec-mdp-expert-memory}
 
 전체 파라미터를 Dense/shared 부분과 Routed Expert 부분으로 나누자.
 
@@ -2913,15 +3014,23 @@ viewof md_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 대�
 
 ```{ojs}
 {
-  const bytes = 2 * md_n * md_k * 7168 * md_prec * (1 - 1 / md_ep);
+  const H = 7168, I = 2048, peak = 989e12, eff = 0.6;
+  const bytes = 2 * md_n * md_k * H * md_prec * (1 - 1 / md_ep);
+  const ffnFlops = md_n * md_k * 6 * H * I;
+  const computeMs = ffnFlops / (peak * eff) * 1e3;
+  const commMs = bytes / (md_bw * 1e9) * 1e3;
   return simCards([
     ["Dispatch + Combine", `${(bytes / 1024 / 1024).toFixed(1)} MiB`],
-    ["대역폭 기준 통신 시간", `${(bytes / (md_bw * 1e9) * 1e3).toFixed(2)} ms`]
+    ["대역폭 기준 통신 시간", `${commMs.toFixed(2)} ms`],
+    ["Expert FFN 연산 시간", `${computeMs.toFixed(2)} ms`],
+    ["통신 / 연산 비율", `${(commMs / computeMs).toFixed(2)}×`]
   ]);
 }
 ```
 
-단일 MoE layer Forward, 균등한 Routing, Expert별 Token 복사 및 동일한 Dispatch/Combine precision을 가정했다. 실제 DeepSeek 통신 구현을 그대로 재현한 계산은 아니다.
+단일 MoE layer Forward, 균등한 Routing, Expert별 Token 복사 및 동일한 Dispatch/Combine precision을 가정했다. Expert FFN은 Token당 Top-K개 Expert가 각각 Gate·Up·Down 세 행렬($H\times I$)을 계산한다고 보고, H100 BF16 Peak 989 TFLOPS의 60%를 가정했다. 실제 DeepSeek 통신 구현을 그대로 재현한 계산은 아니다.
+
+기본값(Token 4096, Top-8, EP64, BF16, 50GB/s)에서 통신은 약 0.92 GB(882 MiB), 18.5ms이고 Expert FFN 연산은 약 4.9ms다. 통신이 연산의 약 3.8배다. 이 비율은 DualPipe와 Node-limited routing을 검토할 동기를 보여 주는 한 사례다. 실제 선택은 Cluster 대역폭, EP 크기, Routing 분포에 따라 달라진다. 같은 Token을 4개 Node 안에서만 Routing하면 Node 사이로 나가는 양을 Token당 최대 4회로 줄일 수 있고, Dispatch를 FP8로 보내면 전송 Byte도 절반이 된다. 반대로 EP를 키울수록 Expert당 Token은 줄지만, 통신 상대가 늘어 Latency와 혼잡이 커진다. [@sec-expert-parallelism]의 Node-limited routing과 DeepEP Low-latency 절을 함께 읽으면 좋다.
 
 ### 19.6 671B 모델의 Inference Cluster는 다르게 설계한다
 
@@ -2941,9 +3050,16 @@ Quantization metadata와 일부 고정밀 Weight는 제외한 수치다.
 
 하지만 실제 배치는 KV Cache, 통신 버퍼, Expert 배치의 균등성, Node 구성 등을 고려해야 한다.
 
-DeepSeek-V3의 공개된 Prefill deployment 사례에서는 32 GPU를 최소 단위로 사용하고, Attention 부분에는 TP4+DP8, MoE 부분에는 EP32를 적용했다.
+DeepSeek-V3의 공개된 배포 사례는 Prefill과 Decode를 서로 다른 단위로 구성한다([DeepSeek-V3](https://arxiv.org/abs/2412.19437) 3.4절).
 
-학습용 Parallelism과 Serving용 Parallelism의 목적 함수가 다르다는 것을 보여주는 사례다.
+| 단계 | 최소 배포 단위 | Attention | MoE | 특징 |
+| --- | --- | --- | --- | --- |
+| Prefill | 32 GPU | TP4 + DP8 | EP32 | 긴 입력을 한 번에 처리, 연산 집약 |
+| Decode | 320 GPU | TP4 + DP80 | EP320 | Token 생성 지연을 줄이려 더 많은 GPU에 Expert 분산 |
+
+Prefill은 입력 Token이 많아 연산량이 크므로 적은 GPU로도 처리량을 낼 수 있다. Decode는 Token 하나마다 671B 중 37B를 읽어야 하는 Memory-bound 단계라, Expert를 더 넓게 펼쳐 GPU당 읽기와 대기 시간을 줄인다. 같은 모델인데도 목적 함수가 달라 배치가 10배 차이 나는 것이다. 이는 [@sec-cluster-prefill-decode-disaggregation]의 Prefill-Decode Disaggregation과 같은 이유다.
+
+단일 노드 서빙도 가능하다. FP8 671B는 671GB이므로 H200 141GB 8장(1,128GB)에 Weight가 들어가고, 남는 약 457GB를 KV Cache와 통신 Buffer로 쓸 수 있다. 다만 8 GPU 한 노드의 NVLink 도메인에 EP를 모두 넣기 어렵고, 실제로는 [@sec-mdp-nvlink-gpu-mapping]의 NVL72나 여러 노드로 Expert를 펼친다.
 
 ## 핵심 정리
 
@@ -3136,6 +3252,34 @@ $$ t_{\text{step}}\approx t_{\text{compute}}+t_{\text{exposed comm}}+t_{\text{bu
 정답: 메모리는 전체 파라미터, 연산량은 활성 파라미터
 
 해설([@sec-mdp-671b-model-structure]): 모든 Expert의 가중치가 어딘가의 GPU 메모리에 상주해야 하므로 메모리는 $P_{\text{total}}$(671B)로 정해진다. Token 하나는 선택된 Expert만 거치므로 Token당 연산은 $P_{\text{active}}$(약 37B)에 비례한다.
+
+:::
+
+**11. Causal 불균형을 Zigzag로 나눌 때 GPU 1이 담당하는 Chunk는? (Chunk 0\~7, GPU 4개)**
+
+- Chunk 1, 2
+- Chunk 1, 6
+- Chunk 2, 5
+- Chunk 3, 4
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Chunk 1, 6
+
+해설([@sec-mdp-causal-attention-load-balancing]): Zigzag는 $i$번째 GPU에 $i$번째와 $7-i$번째 Chunk를 준다. GPU 1은 Chunk 1과 6을 받고, 네 GPU의 유효 블록 수가 모두 8이 되어 연속 분할의 2·6·10·14 불균형이 사라진다.
+
+:::
+
+**12. TP=8, Microbatch당 35GiB, 연산 0.40초 조건에서 TP를 InfiniBand 유효 40GB/s로 옮기면 통신 시간은 대략 얼마인가?**
+
+- 0.04초
+- 0.13초
+- 0.40초
+- 0.94초
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 0.94초
+
+해설([@sec-mdp-tp-comm-example]): 35GiB는 약 37.6GB이므로 40GB/s로 보내면 약 0.94초로 연산 0.40초의 2.3배다. NVLink 300GB/s에서는 0.13초로 연산의 31%다. 이것이 TP를 NVLink 도메인 안에 두는 이유다.
 
 :::
 

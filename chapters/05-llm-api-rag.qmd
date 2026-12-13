@@ -844,6 +844,37 @@ viewof lat_ttft = Inputs.range([0.1, 10], {value: 1.0, step: 0.1, label: "TTFT (
 
 모든 Worker가 동일한 속도로 독립 실행된다고 가정한다. 실제로는 GPU 경합, Queueing, Rate Limit, Aggregation 비용이 추가된다.
 
+출력 길이와 Tool 실행 시간은 Worker마다 다르다. 병렬 구간의 실행 시간은 평균이 아니라 **가장 늦은 Worker**가 결정하므로, Worker 수가 늘수록 기댓값 $E[\max_iT_i]$도 늘어난다. 이를 Straggler 효과라고 한다. 출력 길이가 Median 1, 변동계수 $c_v$인 Log-normal 분포를 따른다고 하면 $\sigma^2=\ln(1+c_v^2)$이고, Worker $N$개의 최댓값 기댓값은 대략 $\exp(\sigma\sqrt{2\ln N})$에 비례해 커진다.
+
+```{ojs}
+viewof strag_n = Inputs.range([2, 32], {value: 8, step: 1, label: "병렬 Worker 수"})
+viewof strag_cv = Inputs.range([0, 1.5], {value: 0.6, step: 0.1, label: "출력 시간 변동계수 c_v"})
+```
+
+```{ojs}
+{
+  const sigma = Math.sqrt(Math.log(1 + strag_cv ** 2));
+  const rand = d3.randomLcg(7);
+  const normal = d3.randomNormal.source(rand)();
+  const trials = 3000;
+  const maxima = d3.range(trials).map(() => {
+    let m = 0;
+    for (let i = 0; i < strag_n; i++) {
+      m = Math.max(m, Math.exp(sigma * normal()));
+    }
+    return m;
+  }).sort(d3.ascending);
+  const meanMax = d3.mean(maxima);
+  const p95 = maxima[Math.floor(0.95 * trials)];
+  return simCards([
+    ["Worker 수", `${strag_n}`],
+    ["E[max T]", `${meanMax.toFixed(2)}× Median`],
+    ["P95 max T", `${p95.toFixed(2)}× Median`],
+    ["이상적 병렬 대비", `${(meanMax).toFixed(2)}× 느림`]
+  ]);
+}
+```
+
 ### 5.3 Agent Parallelism과 GPU Parallelism {#sec-rag-agent-parallelism-gpu-parallelism}
 
 두 개념을 혼동하지 않아야 한다.
@@ -861,7 +892,7 @@ Agent 10개를 `asyncio.gather()`로 실행했다고 해서 GPU 연산 능력이
 
 동일한 Serving Engine을 사용한다면 여러 Agent의 요청이 Continuous Batching에 의해 처리될 수 있다.
 
-Batching으로 GPU 전체 Throughput은 증가할 수 있지만, 각 Agent의 TPOT가 증가할 수도 있다.
+Batching으로 GPU 전체 Throughput은 증가할 수 있지만, Batch가 커지면 각 Agent의 TPOT도 늘어날 수 있다. [@sec-serve-batch-size-throughput]의 Decode 분석을 단순화하면 $\text{TPOT}(B)\approx\max(t_{\text{mem}},B\cdot t_{\text{comp}})$이다. $B$는 동시 요청 수, $t_{\text{mem}}$은 Weight와 KV Cache를 읽는 시간, $t_{\text{comp}}$는 요청 하나의 연산 시간이다. 예를 들어 $t_{\text{mem}}=20$ ms, 요청당 $t_{\text{comp}}=2$ ms이면 $B=4$까지는 20 ms로 Memory-bound지만, $B=16$에서는 32 ms로 Compute-bound가 된다. 이 단순 모델에서는 $B=16$일 때 요청당 TPOT가 1.6배가 된다. 실제 효과는 모델, 하드웨어와 스케줄링에 따라 달라진다. GPU를 분리하거나 Continuous Batching과 Chunked Prefill([@sec-serve-chunked-prefill])을 적용한 뒤 지연시간과 처리량을 함께 측정한다.
 
 ### 5.4 GPU Serving과 Multi-Agent의 결합
 
@@ -881,6 +912,17 @@ flowchart TB
 
 [@sec-gpu-roofline]의 GPU 연산, [@sec-serving-engine]의 추론 엔진, [@sec-multidimensional-parallelism]의 분산 병렬화, [@sec-model-specialization]의 모델 특화에서 다루는 기술이 모두 이 구조에 들어간다.
 
+Agent 워크로드는 일반 Chat과 부하의 모양이 다르다.
+
+| 특성 | 일반 Chat | Agent 시스템 | Serving 설계에 미치는 영향 |
+| --- | --- | --- | --- |
+| 호출 간 대기 | 없음 | Tool 실행·승인 대기로 수 초~수 분 | 대기 중 KV Cache를 유지·Offload·폐기할지 결정 |
+| Prefix 공유 | 요청마다 다름 | Supervisor가 같은 System Prompt·Tool Schema로 하위 Agent를 여러 개 호출 | 공통 Prefix를 RadixAttention·Prefix Cache로 공유 |
+| 출력 길이 | 긴 답변 | 짧은 판단·Tool Argument가 많음 | TTFT 비중이 커지고 TPOT 영향은 작아짐 |
+| 도착 패턴 | 사용자 요청 | 병렬 하위 Agent가 동시에 도착 | Queueing과 Batch 크기 증가 |
+
+Tool 대기 중 KV Cache를 GPU에 그대로 두면 다른 요청이 쓸 메모리를 점유한다. CPU나 외부 저장 계층으로 내리면 GPU 메모리는 회수되지만 다시 올릴 때 전송 비용이 든다. 폐기하면 메모리와 전송 비용은 없지만 재개 시 Prefix를 다시 Prefill해야 한다. 대기가 짧으면 유지, 길면 Offload, 재개 가능성이 낮으면 폐기가 유리하다. [@sec-serve-preemption]의 Preemption과 KV Connector 정책을 Agent의 예상 대기 시간에 맞춰 조정하는 이유다. Supervisor가 같은 Prefix로 하위 Agent를 띄우는 구조는 [@sec-serve-radix-attention]의 Prefix Cache가 가장 잘 맞는 경우이므로, 하위 Agent의 System Prompt와 Tool 목록을 같은 순서로 고정한다.
+
 ### 5.5 Distillation을 이용한 Agent 최적화
 
 강력한 Multi-Agent 시스템이 생성한 작업 기록을 학습 데이터로 사용해 작은 Agent를 만들 수도 있다.
@@ -892,6 +934,26 @@ Behavior Cloning Objective는,
 $$ \mathcal L_{\text{BC}} = -\sum_t \log\pi_\theta(a_t|h_t) $$
 
 이다.
+
+BC는 Teacher가 방문한 상태만 학습한다. Agent는 여러 Step을 지나므로 Student가 한 번 Teacher와 다른 Action을 하면 학습 데이터에 없는 상태로 들어가고, 그 상태에서 오류가 다시 커진다. 이것을 **Compounding Error**라고 하며, Step당 오류가 $\epsilon$이면 $T$ Step 후 누적 오차가 $O(\epsilon T^2)$까지 커질 수 있다(Ross & Bagnell, 2011). 지식 증류 장의 Exposure Bias와 같은 현상이고, 해법도 같다([@sec-kd-off-vs-on-policy]). Student가 실제로 방문한 상태에서 Teacher에게 다시 Label을 받아 학습 데이터에 추가한다(DAgger).
+
+```python
+# 반복 전에 누적 Dataset을 준비한다.
+dataset = []
+
+# 1) Student로 Rollout하며 방문 상태 수집
+states = []
+for task in tasks:
+    states += rollout(student, task)
+
+# 2) 방문 상태에서 Teacher가 Action을 Labeling
+dataset.extend((s, teacher.act(s)) for s in states)
+
+# 3) Student 재학습 후 1)로 돌아가 반복
+student.fit(dataset)
+```
+
+Student의 분포에서 데이터를 모으는 On-policy Distillation([@sec-kd-on-policy])과 같은 원리다. 비용은 Teacher 호출이 늘어나는 것이고, 대신 배포 시 마주칠 상태를 학습 데이터가 덮게 된다.
 
 예를 들어 복잡한 Supervisor가 반복적으로 내리는 Routing 결정을 수집한 뒤 작은 Classifier나 Student LLM을 학습시키는 것이다.
 

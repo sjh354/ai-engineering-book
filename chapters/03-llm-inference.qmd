@@ -139,6 +139,10 @@ MLA는 Key와 Value를 따로 저장하지 않고 Latent와 공유 RoPE Key만 �
 
 $$ M_{\text{KV}}^{\text{MLA}}=LBS(d_c+d_R)b $$
 
+여기서 $d_c$는 Latent 차원, $d_R$은 공유 RoPE Key 차원, $b$는 원소당 Byte 수다.
+
+예를 들어 DeepSeek-V3의 $d_c=512$, $d_R=64$, $L=61$ 구성에서 Context 131,072 Token, Batch 1, BF16이면 $61\times131{,}072\times576\times2\approx9.21$ GB다. Head마다 Key와 Value를 따로 저장하는 MHA보다 Cache가 작은 이유는 [@sec-tf-mla-kv-cache]에서 비교한다.
+
 Batch의 각 Sequence 길이가 다르면 $BS$ 대신 실제 Token 길이의 합을 사용할 수 있다.
 
 ### 1.5 KV Cache Memory Calculator {#sec-infer-kv-cache-memory-calculator}
@@ -184,7 +188,7 @@ Model Weight, Activation, Workspace, Quantization Metadata, Padding 및 Allocato
 | 32K            | 4 GiB   | 32 GiB  |
 | 128K           | 16 GiB  | 128 GiB |
 
-Model Weight는 동일한 모델을 사용하는 요청끼리 공유할 수 있지만, KV Cache는 일반적으로 각 요청의 Context에 따라 별도로 필요하다.
+KV Cache는 Model Weight, Activation, Workspace와 같은 HBM을 나눠 쓴다. Model Weight는 동일한 모델을 사용하는 요청끼리 공유할 수 있지만, KV Cache는 일반적으로 각 요청의 Context에 따라 별도로 필요하다.
 
 이것이 Long Context와 높은 동시 사용자 수를 지원하는 Serving Engine에서 KV Cache 관리가 중요한 이유다.
 
@@ -548,14 +552,15 @@ viewof roof_gpu = Inputs.select(new Map([
   ["A100 80GB", {peak: 312e12, bw: 2039, mem: 80}],
   ["H100 SXM", {peak: 989e12, bw: 3350, mem: 80}],
   ["H200", {peak: 989e12, bw: 4800, mem: 141}],
-  ["B200", {peak: 2250e12, bw: 8000, mem: 180}]
+  ["B200", {peak: 2250e12, bw: 7700, mem: 180}]
 ]), {label: "GPU"})
 viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]]), {value: 2, label: "Weight Precision"})
+viewof roof_kvprec = Inputs.radio(new Map([["BF16", 2], ["FP8", 1]]), {value: 2, label: "KV Cache Precision"})
 ```
 
 ```{ojs}
 {
-  const L = 32, hKV = 8, hQ = 32, dh = 128, kvBytes = 2;
+  const L = 32, hKV = 8, hQ = 32, dh = 128, kvBytes = roof_kvprec;
   const peak = roof_gpu.peak, roof_bw = roof_gpu.bw;
   const weightBytes = roof_params * 1e9 * roof_prec;
   const kvBytesTotal = 2 * L * hKV * dh * kvBytes * roof_ctx * roof_batch;
@@ -583,7 +588,7 @@ viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]
 }
 ```
 
-GPU 프리셋은 dense BF16 Peak, HBM Bandwidth, HBM 용량(A100 80GB: 312 TFLOPS / 2.039 TB/s / 80 GB, H100 SXM: 989 TFLOPS / 3.35 TB/s / 80 GB, H200: 989 TFLOPS / 4.8 TB/s / 141 GB, B200: 2.25 PFLOPS / 8 TB/s / 약 180 GB)의 대략적인 사양이며 SKU에 따라 조금씩 다르다. 최대 Batch는 가중치를 뺀 HBM을 요청당 KV Cache로 나눈 값이고 Activation과 Workspace는 고려하지 않는다. 고정된 GQA 구조, BF16 KV Cache를 가정한 이상적 모델이다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
+GPU 프리셋은 dense BF16 Peak, HBM Bandwidth, HBM 용량(A100 80GB: 312 TFLOPS / 2.039 TB/s / 80 GB, H100 SXM: 989 TFLOPS / 3.35 TB/s / 80 GB, H200: 989 TFLOPS / 4.8 TB/s / 141 GB, B200: 2.25 PFLOPS / 7.7 TB/s / 약 180 GB)의 대략적인 사양이며 SKU에 따라 조금씩 다르다. 최대 Batch는 가중치를 뺀 HBM을 요청당 KV Cache로 나눈 값이고 Activation과 Workspace는 고려하지 않는다. 고정된 GQA 구조를 가정한 이상적 모델이다. Weight Precision을 낮추면 가중치 읽기량이, KV Cache Precision을 FP8로 낮추면 KV 읽기량과 KV 용량이 절반이 된다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
 
 Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요청의 KV Cache를 읽는 비용은 계속 증가한다.
 
@@ -774,7 +779,7 @@ viewof cf_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Conte
 
 짧은 Context에서는 FFN이 연산량의 대부분을 차지할 수 있지만, Context가 충분히 길어지면 Attention Core의 비중이 커진다.
 
-Long Context에서는 KV Cache도 $S$에 비례해 커진다([@sec-infer-kv-cache-tensor-shape]). 2025~2026년에 공개된 모델 상당수는 이 두 비용을 줄이기 위해 모든 Layer에 Full Attention을 쓰지 않는다. 다음 세 절에서 대표적인 구조를 이 장의 식 $M_{\text{KV}}=2LBH_{kv}Sd_hb$와 Attention FLOPs에 대입해 본다.
+Long Context에서는 KV Cache도 $S$에 비례해 커진다([@sec-infer-kv-cache-tensor-shape]). 2025~2026년에 공개된 모델 상당수는 이 두 비용을 줄이기 위해 모든 Layer에 Full Attention을 쓰지 않는다. 대표적인 구조는 [@sec-extended-architectures]에서 같은 계산으로 비교한다.
 
 ## 5. GPU Roofline 기반 LLM 성능 분석 {#sec-infer-gpu-roofline-llm}
 
@@ -878,7 +883,7 @@ Ridge Point는 GPU마다 크게 다르다. 아래는 공개 사양 기준 BF16 D
 | RTX 3090 (FP32 누산) | 71 TFLOPS | 936 GB/s | 약 76 FLOP/B |
 | A100 80GB SXM | 312 TFLOPS | 2.04 TB/s | 약 153 FLOP/B |
 | H100 SXM | 989 TFLOPS | 3.35 TB/s | 약 295 FLOP/B |
-| B200 | 약 2,250 TFLOPS | 약 8 TB/s | 약 281 FLOP/B |
+| B200 | 약 2,250 TFLOPS | 7.7 TB/s | 약 292 FLOP/B |
 
 Weight GEMM이 Compute-bound가 되는 Token 수 $M$은 대략 Ridge Point에 비례하므로, H100에서는 RTX 3090보다 약 4배 큰 Batch가 필요하다. B200은 Bandwidth도 함께 늘어 Ridge Point가 H100과 비슷하다. B200 수치는 제품 구성에 따라 다르므로 NVIDIA 공식 사양표로 확인해야 한다. FP8(Hopper 이후)과 FP4(Blackwell)의 Tensor Core는 Compute 상한을 BF16 대비 각각 약 2배, 4배로 높인다. 따라서 [@sec-infer-quantization]의 Quantization은 Memory 읽기량뿐 아니라 Compute 상한과 Ridge Point도 바꾼다.
 
@@ -889,7 +894,7 @@ Arithmetic Intensity가 이 값보다 작다면 해당 이상적 Roofline에서�
 BF16 Dense Tensor Core · 이론적 Roofline · GPU는 아래에서 선택(기본값 RTX 3090, FP32 누산)
 
 ```{ojs}
-viewof rf_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 8000e9]]]), {label: "GPU"})
+viewof rf_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 7700e9]]]), {label: "GPU"})
 viewof rf_m = Inputs.range([1, 4096], {value: 1, step: 1, transform: Math.log, label: "M — 동시에 처리하는 Token 수"})
 viewof rf_k = Inputs.radio([1024, 4096, 8192], {value: 4096, label: "K — Input Dimension"})
 viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Output Dimension"})
@@ -1008,7 +1013,7 @@ $$ \boxed{ \text{Tokens/s}\lesssim58.5 } $$
 Dense 8B급 구조의 단순 Roofline 모델 · BF16 Tensor Core(FP32 누산) Compute Roof
 
 ```{ojs}
-viewof tp_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 8000e9]]]), {label: "GPU"})
+viewof tp_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 7700e9]]]), {label: "GPU"})
 viewof tp_p = Inputs.radio(new Map([["3B", 3e9], ["7B", 7e9], ["8B", 8e9], ["14B", 14e9], ["32B", 32e9], ["70B", 70e9]]), {value: 8e9, label: "Streaming Weight Parameter 수"})
 viewof tp_bits = Inputs.radio(new Map([["16-bit", 2], ["8-bit", 1], ["4-bit", 0.5]]), {value: 2, label: "Weight Precision"})
 viewof tp_b = Inputs.range([1, 256], {value: 1, step: 1, label: "Batch Size"})
@@ -1190,6 +1195,8 @@ flowchart TB
 | W4A16  | 4-bit  | FP16       | 높은 가중치 압축률        |
 | W8A8   | 8-bit  | 8-bit      | 메모리 및 연산 최적화      |
 | FP8    | FP8 계열 | FP8 계열     | 지원 하드웨어에서 저정밀도 가속 |
+
+이 장의 7B 구성에서 Weight가 14 GB이고 Context 32,768 Token 요청의 KV Cache가 4 GiB라면, W8A16으로 Weight를 7 GB로 줄여도 Decode 한 Step에 읽는 양은 약 18 GB에서 약 11 GB로 1.6배 줄어드는 데 그친다. KV Cache가 그대로 남기 때문이다. Prefill처럼 연산이 병목인 구간에서는 이득이 제한될 수 있다. W8A8 등 하드웨어와 Kernel이 지원하는 저정밀 연산은 연산 시간도 줄일 수 있지만, 실제 효과는 측정해야 한다.
 
 특히 Diffusion Transformer는 많은 이미지 토큰을 한꺼번에 처리하기 때문에 작은 Batch의 LLM Decode와 달리 GEMM의 Arithmetic Intensity가 높을 수 있다.
 
@@ -1635,6 +1642,12 @@ $$ \text{pass@}k=1-(1-p)^k $$
 
 ### 핵심 논문
 
+**[Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361)**
+
+2020 · Kaplan et al.
+
+학습 연산량을 Parameter 수와 Token 수의 곱으로 근사하는 기준을 제시했다. 이 장의 $6P_mN_{\text{tok}}$ 계산에 쓴 식이다.
+
 **[GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](https://arxiv.org/abs/2210.17323)**
 
 2022 · Frantar et al.
@@ -1670,6 +1683,12 @@ Key는 Channel 방향, Value는 Token 방향으로 묶어 KV Cache를 2-bit로 �
 2024 · Muralidharan et al.
 
 Minitron 논문이다. Pruning한 모델을 원래 모델의 Logit으로 Distillation해서 적은 Token으로 성능을 회복한다.
+
+**[DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)**
+
+2024 · DeepSeek-AI
+
+MLA와 FP8 학습, MoE 구성을 설명한다. 이 장의 MLA KV Cache 예시에 쓴 차원의 근거다.
 
 **[Chain-of-Thought Prompting Elicits Reasoning in Large Language Models](https://arxiv.org/abs/2201.11903)**
 

@@ -228,6 +228,16 @@ Attention은 요청마다 Context 길이와 Block Table이 달라서 Graph에 �
 
 CUDA Graph는 모델의 FLOPs 자체를 줄이지 않는다. CPU-GPU 실행 오버헤드를 줄이는 기술이라는 점을 기억해야 한다.
 
+### 2.4 CPU 오버헤드를 줄이는 다른 기법
+
+CUDA Graph는 Kernel Launch 비용을 줄이지만, 매 iteration마다 입력 Tensor를 새로 만들고 Scheduler를 실행하는 CPU 비용은 남는다. 이를 줄이는 기법이 Persistent Batch와 Async Scheduling이다.
+
+**Persistent Batch**는 iteration 사이에 입력 Buffer를 유지하고, 이번 step에서 바뀐 Token만 기존 Buffer의 해당 위치에 써 넣는 방식이다. 매 step마다 `input_ids`, `positions`, `slot_mapping` 같은 Tensor를 새로 할당하고 복사하지 않아도 되므로 CPU와 H2D 전송 비용이 줄어든다. vLLM V1은 이 구조를 사용한다([vLLM V1 소개](https://vllm.ai/blog/2025-01-27-v1-alpha-release)).
+
+**Async Scheduling**은 CPU가 다음 iteration의 Scheduler와 Sampling 준비를 GPU가 현재 iteration의 모델을 실행하는 동안 겹치는 기법이다. SGLang의 Overlap Scheduler와 vLLM V1의 Async Scheduling이 이에 해당한다. [@sec-cluster-serving]의 GPU Profiling 절 Timeline에서 "Idle Gap (CPU 병목)"은 Scheduler, Sampling, 입력 구성이 GPU 실행과 겹치지 않아 생기는 구간이며, Async Scheduling은 이 Gap을 줄인다.
+
+두 기법 모두 정확성 조건이 있다. Persistent Batch는 Buffer 크기가 바뀌는 요청(새 Prefill, Preemption)을 별도로 처리해야 하고, Async Scheduling은 Sampling 결과가 다음 iteration의 입력이 되므로 요청 취소나 Preemption이 겹칠 때 순서를 보장해야 한다.
+
 ## 3. vLLM vs SGLang vs TensorRT-LLM {#sec-serve-engine-comparison}
 
 ### 3.1 세 엔진의 설계 철학
@@ -364,6 +374,21 @@ Context가 8,192인 요청 32개를 동시에 처리한다면 KV Cache만 32 GiB
 - **External Fragmentation:** 전체 여유 공간은 충분하지만 연속된 큰 공간이 부족한 문제
 - **Over-reservation:** 미래에 생성할 토큰을 위해 현재 필요하지 않은 메모리까지 확보하는 문제
 
+```{mermaid}
+flowchart LR
+  subgraph MEM["GPU KV 공간"]
+    direction LR
+    A["요청 A 종료<br/>빈 3 Block"]
+    B["요청 B 사용 중<br/>5 Block"]
+    C["요청 C 종료<br/>빈 2 Block"]
+  end
+  D["새 요청<br/>4 Block 연속 필요"] -.->|"빈 Block은 5개지만<br/>연속되지 않아 할당 실패"| MEM
+```
+
+위 그림은 External Fragmentation을 보여 준다. 빈 Block의 총합은 5개로 새 요청의 4 Block보다 많지만, 두 빈 구간이 떨어져 있어 연속 할당 방식으로는 받을 수 없다. PagedAttention은 Block을 물리적으로 흩어 놓아도 Block Table로 논리적 연속성을 만들 수 있으므로 이 문제를 없앤다.
+
+PagedAttention 논문은 기존 시스템이 KV Cache 메모리의 60\~80%를 단편화와 과다 예약으로 낭비하며, 실제 Token 상태가 차지하는 비율은 20.4\~38.2%에 불과하다고 보고한다. 같은 실험에서 vLLM은 Token 상태가 96.3%를 차지해 낭비를 4% 미만으로 줄였다(Kwon et al., "Efficient Memory Management for Large Language Model Serving with PagedAttention", SOSP 2023, [arXiv:2309.06180](https://arxiv.org/abs/2309.06180)).
+
 이 문제를 해결하기 위해 등장한 것이 PagedAttention이다.
 
 ### 4.3 PagedAttention의 핵심 아이디어
@@ -409,7 +434,7 @@ Request A의 논리적으로 연속된 KV Cache가 실제 GPU에서는 3번, 0�
 
 이때 Serving Engine은 GPU 하드웨어의 페이지 테이블을 쓰지 않고 자체적인 Block Table을 유지한다.
 
-Block Size를 $S$라고 하면 토큰 $t$의 저장 위치는 다음과 같다.
+Block Size를 $S$라고 하면 토큰 $t$의 저장 위치는 다음과 같다. 여기서 $S$는 Block Size이며, [@sec-transformer]의 기호 표에서 시퀀스 길이로 쓰는 $S$와 다른 기호다.
 
 $$ l=\left\lfloor\frac{t}{S}\right\rfloor $$
 
@@ -441,7 +466,20 @@ Block Size가 16이라면 앞서 정의한 모델에서 블록 하나의 전체 
 
 $$ 16\times128\text{ KiB}=2\text{ MiB} $$
 
-GPU에 20 GiB의 KV Cache 공간이 있다면 10,240개의 Block을 확보할 수 있다.
+GPU에 20 GiB의 KV Cache 공간이 있다면 10,240개의 Block을 확보할 수 있다. 이 20 GiB는 계산을 쉽게 하려고 잡은 예시값이다. 실제 엔진은 서버 시작 시 다음 순서로 KV 공간을 정한다.
+
+| 항목 | A100 80GB 예시 |
+| --- | --- |
+| HBM 용량 | 80 GB |
+| `gpu-memory-utilization` 0.90 | 72 GB |
+| BF16 가중치 (7B) | 14 GB |
+| Activation·Workspace·CUDA Graph (가정값) | 약 5 GB |
+| KV Cache에 남는 공간 | 약 53 GB |
+| Block 하나의 전체 Layer KV (Block Size 16) | 2 MiB |
+| 확보 가능한 Block 수 | 약 25,000 (53 GB ÷ 2 MiB) |
+| Context 2,048 요청의 KV (256 MiB) 기준 최대 동시 요청 | 약 200 |
+
+앞의 20 GiB 예시는 Block 10,240개, Context 2,048 요청 약 80개에 해당한다. 실제 값은 모델 크기, Context 길이, Activation과 CUDA Graph 사용량에 따라 달라지며, 엔진은 시작 로그에 "KV cache 용량"과 "최대 동시 요청 수"를 출력한다. [@sec-cluster-serving]에서 설명하는 vLLM 서버 실행의 `gpu-memory-utilization`은 이 예산에서 HBM 용량에 곱해지는 비율이다.
 
 ### 4.5 PagedAttention 메모리 할당 시뮬레이터 {#sec-serve-pagedattention}
 
@@ -921,7 +959,7 @@ Batch를 아무리 키워도 Throughput은 $1000/0.15\approx6{,}667$ tokens/s를
 
 이것이 Serving에서 Throughput만으로 성능을 평가하면 안 되는 이유다.
 
-### 6.4 Ragged Batch와 Flattening
+### 6.4 Ragged Batch와 Flattening {#sec-serve-ragged-batch}
 
 실제 요청들은 Context Length가 모두 다르다.
 
@@ -960,6 +998,8 @@ positions = [
 Linear layer는 10개의 토큰을 한꺼번에 처리한다.
 
 Attention layer에서는 sequence boundary와 Block Table을 이용하여 다른 요청의 토큰을 참조하지 않도록 한다.
+
+Orca(2022)는 이렇게 Linear는 요청을 합쳐서 처리하고 Attention은 요청별로 처리하는 방식을 Selective Batching이라고 불렀다. 이 절의 Flattening은 같은 아이디어를 구현한 것이다.
 
 같은 구조에 Decode 요청과 Chunked Prefill 요청도 함께 넣을 수 있다. 이때는 이번 step에서 계산할 Query 토큰 수와 Attention이 읽어야 할 전체 Context 길이가 달라진다.
 
@@ -1337,7 +1377,7 @@ flowchart TB
 
 작은 모델이 후보 토큰을 여러 개 생성하고 큰 모델이 이를 검증한다.
 
-여기서 Target Model은 후보 토큰을 이미 알고 있기 때문에 Teacher Forcing과 유사하게 여러 위치를 병렬로 계산할 수 있다.
+여기서 Target Model은 후보 토큰을 이미 알고 있기 때문에 Teacher Forcing과 유사하게 여러 위치를 병렬로 계산할 수 있다. Teacher Forcing은 학습할 때 이전 위치의 정답 Token을 입력으로 넣어 다음 Token들을 한 번에 계산하는 방식이다. 추론에서는 정답이 없지만, Speculative Decoding에서는 Draft가 만든 후보를 정답처럼 입력에 넣어 검증하므로 같은 병렬 계산이 가능하다.
 
 ### 9.3 Lossless Speculative Sampling의 수학 {#sec-serve-lossless-speculative-sampling}
 
@@ -1422,9 +1462,11 @@ def verify_token(p, q, draft_token):
 
 모든 후보가 채택되면 Target Model에서 추가 토큰 하나를 샘플링할 수 있다.
 
-거절된 후보의 KV Cache는 논리적으로 Rollback해야 한다.
+거절된 후보의 KV Cache는 논리적으로 Rollback해야 한다. 한 구현 방식에서는 Paged KV Cache의 이미 쓴 Slot을 즉시 지우지 않는다. 요청의 `num_computed_tokens`를 마지막으로 채택된 Token 위치로 되돌리고, 그 뒤 Slot은 다음 step이 덮어쓰게 둔다. 후보를 위해 새로 할당한 Block 중 마지막 Block을 넘어선 것만 Block Table에서 떼어 반환한다. 따라서 Rollback 비용은 Token 수에 비례하는 메모리 복사가 아니라 장부 갱신에 가깝다.
 
-### 9.5 예상 Speedup 계산
+배치 안에서 요청마다 채택 길이가 다르므로 다음 step의 Query 길이도 요청마다 달라진다. 즉 [@sec-serve-ragged-batch]의 Ragged Batch가 Decode에서도 생긴다. CUDA Graph 재사용에는 캡처한 실행 형태에 맞는 입력이 필요하므로([@sec-serve-cuda-graph-batching]), Speculative Decoding을 쓰는 엔진은 채택 길이별 Graph를 준비하거나 검증 구간을 Graph 밖에 두는 식으로 대응한다.
+
+### 9.5 예상 Speedup 계산 {#sec-serve-speedup}
 
 Draft 후보 개수를 $k$라고 하자. [@sec-serve-lossless-speculative-sampling]의 채택 확률 $\beta$는 Context마다 다르지만, 여기서는 모든 위치에서 같은 값 $\alpha$를 갖고 위치별 채택이 서로 독립이라고 단순화한다. $i$번째 후보는 앞의 후보가 모두 채택되어야 검증되므로, $i$번째 후보까지 채택될 확률은 $\alpha^i$다.
 
@@ -1509,6 +1551,10 @@ Speculative Decoding이 항상 빠른 것은 아니다. Draft Model의 비용, T
 | EAGLE                  | Target의 feature 정보를 활용한 후보 예측 |
 | Tree speculation       | 여러 후보 경로를 트리 형태로 검증           |
 | Multi-token prediction | 학습 단계부터 미래 토큰 예측 능력 부여        |
+
+Tree speculation은 후보를 트리로 만들고, 여러 분기를 한 번의 Target forward로 검증한다. 이때 각 위치가 어떤 조상 후보까지만 볼 수 있는지를 나타내는 Tree Attention Mask가 필요하다. 예를 들어 두 갈래 트리에서 둘째 가지의 Token은 첫째 가지의 Token을 참조하면 안 되므로, Mask 행렬의 해당 원소를 음의 무한대로 둔다. EAGLE-2·3와 Medusa가 이런 Tree 검증을 사용한다.
+
+모델이 학습한 Draft Head를 쓰는 방식도 있다. EAGLE-3는 Target의 여러 Layer Feature를 융합해 Draft를 만들고([arXiv:2503.01840](https://arxiv.org/abs/2503.01840)), DeepSeek-V3의 MTP Head는 다음 Token을 추가로 예측하도록 학습되어 Speculative Decoding의 Draft로 쓰인다([arXiv:2412.19437](https://arxiv.org/abs/2412.19437)). n-gram·suffix 방식은 코드 편집처럼 반복이 많은 Agent 워크로드에서 여전히 유용하다. 방식별 연도와 엔진 지원은 버전에 따라 달라지므로, 도입 전에 해당 엔진 문서에서 확인해야 한다.
 
 이 기술은 [@sec-knowledge-distillation]의 Knowledge Distillation과도 연결된다. Target Model과 유사한 분포를 가지면서 훨씬 저렴한 Draft Model을 만들 수 있다면 Speculative Decoding의 효율을 높일 수 있기 때문이다. [@sec-serve-lossless-speculative-sampling]의 $\beta=1-\mathrm{TV}(p,q)$에 Pinsker 부등식 $\mathrm{TV}(p,q)\le\sqrt{\mathrm{KL}(p\Vert q)/2}$를 적용하면 $\beta\ge1-\sqrt{\mathrm{KL}(p\Vert q)/2}$이므로, Distillation으로 Target과 Draft 사이의 KL Divergence를 줄이면 채택률의 하한이 올라간다.
 
@@ -2044,6 +2090,48 @@ Draft 후보를 채택 확률 $a(x)$로 검증하면 출력 분포가 Target 분
 
 :::
 
+**11. 이 장의 7B 모델(Context 2,048에서 요청당 KV Cache 256 MiB)로 Context 4,096 요청 50개를 동시에 처리하려면 KV Cache가 얼마나 필요한가?**
+
+- 약 6.25 GiB
+- 약 12.5 GiB
+- 약 25 GiB
+- 약 50 GiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 25 GiB
+
+해설([@sec-serve-kv-cache]): Context 4,096의 KV Cache는 $256\text{ MiB}\times2=512\text{ MiB}$다. 50개면 $50\times512\text{ MiB}=25\text{ GiB}$다.
+
+:::
+
+**12. $\alpha=0.8$, Draft 후보 $k=4$일 때 한 번의 검증에서 기대하는 출력 Token 수는?**
+
+- 약 2.0
+- 약 2.95
+- 약 3.36
+- 약 4.0
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 3.36
+
+해설([@sec-serve-speedup]): $E[N]=(1-\alpha^{k+1})/(1-\alpha)=(1-0.8^5)/0.2=(1-0.32768)/0.2\approx3.36$이다. 첫 Token과 채택된 후보들을 합한 값이다.
+
+:::
+
+**13. CUDA Graph가 Prefill보다 Decode에서 효과가 큰 이유로 가장 알맞은 것은?**
+
+- Decode가 더 많은 FLOPs를 수행해서
+- Decode는 Kernel이 짧고 반복적이라 Launch 비용 비중이 커서
+- Prefill은 CUDA Graph를 지원하지 않아서
+- Decode는 Weight를 읽지 않아서
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Decode는 Kernel이 짧고 반복적이라 Launch 비용 비중이 커서
+
+해설([@sec-serve-cuda-graph]): Decode는 Token 하나를 처리하므로 Kernel 하나가 짧고, Layer마다 수백 개 Kernel을 반복 실행한다. GPU 시간 대비 CPU Launch 비용의 비중이 커서 CUDA Graph의 이득이 크다. Prefill은 Kernel이 길고 Prompt마다 Shape가 달라 Graph로 고정하기 어렵다.
+
+:::
+
 ## 실습 프로젝트
 
 ### 과제 1. Mini Serving Engine
@@ -2094,6 +2182,12 @@ vLLM의 기반 논문. KV Cache를 운영체제의 Paging과 유사하게 관리
 
 Draft Model과 Target Model을 이용한 확률적으로 정확한 Speculative Sampling.
 
+**[Accelerating Large Language Model Decoding with Speculative Sampling](https://arxiv.org/abs/2302.01318)**
+
+2023 · Chen et al.
+
+이 장의 Lossless 채택·보정 절차의 원출처 중 하나다.
+
 **[SGLang: Efficient Execution of Structured Language Model Programs](https://arxiv.org/abs/2312.07104)**
 
 2024 · Zheng et al.
@@ -2111,6 +2205,30 @@ Chunked Prefill과 Prefill-Decode 혼합 배치를 통한 Latency-Throughput 최
 2024 · Li et al.
 
 Feature 기반 Speculative Decoding을 이해하기 위한 논문.
+
+**[vAttention: Dynamic Memory Management for Serving LLMs without PagedAttention](https://arxiv.org/abs/2405.04437)**
+
+2024 · Prabhu et al.
+
+CUDA Virtual Memory API로 연속 주소를 유지하는 PagedAttention의 대안.
+
+**[Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](https://arxiv.org/abs/2401.10774)**
+
+2024 · Cai et al.
+
+여러 Decoding Head와 Tree 검증으로 Draft Model 없이 Speculative Decoding을 수행한다.
+
+**[EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](https://arxiv.org/abs/2406.16858)**
+
+2024 · Li et al.
+
+Draft Tree를 Context에 따라 동적으로 만들어 채택률을 높인다.
+
+**[EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test](https://arxiv.org/abs/2503.01840)**
+
+2025 · Li et al.
+
+Target의 여러 Layer Feature를 융합하는 Draft Head로 EAGLE-2보다 빠른 추론을 달성한다.
 
 ### 공식 문서와 코드
 

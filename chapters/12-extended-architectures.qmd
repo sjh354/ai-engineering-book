@@ -197,26 +197,38 @@ viewof os_done = Inputs.button([["초기화", () => 0], ["다음 Tile 계산", (
     {scores: [6, 2], values: [4, 6]}
   ];
   let m = -Infinity, l = 0, u = 0;
+  const corrs = [];
   for (const t of tiles.slice(0, os_done)) {
     const mNew = Math.max(m, ...t.scores);
     const corr = Number.isFinite(m) ? Math.exp(m - mNew) : 0;
     l = corr * l + d3.sum(t.scores, (s) => Math.exp(s - mNew));
     u = corr * u + d3.sum(t.scores, (s, j) => Math.exp(s - mNew) * t.values[j]);
     m = mNew;
+    corrs.push(corr);
   }
+  const allScores = tiles.flatMap((t) => t.scores);
+  const allValues = tiles.flatMap((t) => t.values);
+  const mAll = d3.max(allScores);
+  const exAll = allScores.map((s) => Math.exp(s - mAll));
+  const lAll = d3.sum(exAll);
+  const full = d3.sum(exAll, (e, j) => e * allValues[j]) / lAll;
   const tileCards = html`<div class="sim-grid">${tiles.map((t, i) => html`<div class="sim-card">
     <div class="sim-label">Tile ${i + 1}</div>
     <div>Scores <b>[${t.scores.join(", ")}]</b></div>
     <div>Values <b>[${t.values.join(", ")}]</b></div>
+    <div>보정 계수 <b>${i < os_done ? corrs[i].toFixed(4) : "—"}</b></div>
     <div class="sim-label">${i < os_done ? "처리 완료" : "대기"}</div></div>`)}</div>`;
   return html`${tileCards}${simCards([
     ["Running Max", Number.isFinite(m) ? `${m}` : "-∞"],
     ["Normalizer ℓ", l.toFixed(4)],
     ["Accumulator u", u.toFixed(4)],
-    ["현재까지의 Attention Output", l > 0 ? (u / l).toFixed(5) : "—"]
+    ["현재까지의 Attention Output", l > 0 ? (u / l).toFixed(5) : "—"],
+    ["전체 Softmax 정답", full.toFixed(5)]
   ])}`;
 }
 ```
+
+Tile을 모두 처리하면 현재 Output과 전체 Softmax 정답이 같아진다. 보정 계수 $e^{m_{\text{old}}-m_{\text{new}}}$는 새 Max가 커질 때 이전 누적값을 다시 Scale하는 값이다. Mask로 어떤 Block의 Score가 모두 $-\infty$이면 $m_{\text{new}}$도 $-\infty$가 되어 $e^{-\infty-(-\infty)}$가 NaN이 된다. 아직 유효한 Score가 없으면 누적 상태를 유지하고 그 Block을 건너뛴다. 이미 유효한 Score가 있으면 이후의 완전 Mask Block은 기존 누적값을 그대로 유지한다. 모든 Block이 Mask된 행은 별도로 정의해 처리해야 한다.
 
 이 방법은 전체 Score Matrix를 저장할 필요 없이 Running Max, Normalizer, Output Accumulator만 유지하면 된다.
 
@@ -279,6 +291,8 @@ torch.testing.assert_close(
 
 이 코드는 FlashAttention의 수학적 원리를 구현한 것이지 고성능 GPU Kernel은 아니다.
 
+Mask로 모든 Score가 $-\infty$인 Block이 들어오면 `correction = exp(-inf - (-inf))`가 NaN이 된다. [@sec-arch-online-softmax]처럼 유효한 Score가 없는 초기 Block은 건너뛰고, 기존 누적값이 있는 경우에는 이를 유지한다. 완전히 Mask된 행의 출력은 별도로 정의한다.
+
 실제 FlashAttention은 여러 Query Tile을 동시에 처리하고, K/V Tile의 데이터 재사용과 메모리 이동을 최적화하며, 이러한 연산을 CUDA Kernel 내부에서 수행한다.
 
 ### 2.6 FlashAttention은 왜 빠른가? {#sec-arch-flashattention-why-fast}
@@ -295,7 +309,9 @@ $$ O\left(\frac{S^2d_h^2}{M}\right) $$
 
 FlashAttention은 FLOPs가 아니라 IO Complexity를 줄인다. [@sec-gpu-roofline]의 Roofline Model에서 보면 동일한 유효 연산량을 더 적은 메모리 이동으로 처리하므로 Arithmetic Intensity가 증가하고, [@sec-cuda-triton]의 Tiling과 Fusion으로 실행 효율을 높이는 것이다.
 
-표준 구현은 Score와 Softmax 결과를 HBM에 쓰고 읽으므로 HBM 접근이 $\Theta(Sd+S^2)$이다. $d_h=128$, SRAM이 $M\approx5\times10^4$ 원소라고 가정하면 $d_h^2/M\approx0.33$이므로 FlashAttention의 $S^2d_h^2/M$은 $S^2$ 항의 약 1/3 수준이다. 상수 인자를 무시한 대략적인 비교이며, 실제 감소 폭은 Kernel과 GPU에 따라 달라진다.
+표준 구현은 Score와 Softmax 결과를 HBM에 쓰고 읽으므로 HBM 접근이 $\Theta(Sd+S^2)$이다. $S=8192$, $d_h=128$, BF16에서 Head 하나의 Score 행렬은 $8192^2\times2$ B $\approx$ 128 MiB이고, 이 행렬과 Softmax 결과를 쓰고 다시 읽으면 Head당 약 512 MiB가 HBM을 오간다. $Q$·$K$·$V$·$O$는 각각 $8192\times128\times2$ B $\approx$ 2 MiB다. FlashAttention도 이 네 Tensor를 Tile로 나눠 읽고 각 출력 Tile마다 필요한 $K$·$V$ Tile을 다시 읽으므로, I/O는 이 크기만으로 정해지지 않고 SRAM 크기 $M$과 Tile 크기에 의존한다. SRAM이 작을수록 재읽기가 늘어난다.
+
+$d_h=128$, SRAM이 $M\approx5\times10^4$ 원소라고 가정하면 $d_h^2/M\approx0.33$이므로 FlashAttention의 $S^2d_h^2/M$은 $S^2$ 항의 약 1/3 수준이다. 이는 점근식의 항을 비교한 값일 뿐 실제 트래픽의 비율을 정하지 않는다. 실제 감소 폭은 Kernel과 GPU에 따라 달라진다.
 
 #### Backward와 Recomputation
 
@@ -487,11 +503,23 @@ $$ x_t=\alpha_tx_0+\sigma_t\epsilon $$
 
 $$ \epsilon\sim\mathcal N(0,I) $$
 
+VP(Variance Preserving)라는 이름은 $\alpha_t^2+\sigma_t^2=1$에서 나온다. $t=1$이 Noise, $t=0$이 Data이고, Sampling은 $t$가 줄어드는 방향으로 진행한다.
+
 일반적인 Noise prediction 학습은:
 
 $$ \mathcal L_{\epsilon} =\mathbb E \left[ \|\epsilon-\epsilon_\theta(x_t,t,c)\|^2 \right] $$
 
 여기서 $c$는 Text conditioning이다.
+
+Flow Matching과 Rectified Flow는 같은 경로를 Velocity로 표현한다. 선형 경로 $x_t=(1-t)x_0+t\epsilon$로 두면
+
+$$ v=\frac{dx_t}{dt}=\epsilon-x_0 $$
+
+이고, 학습 목적은 Velocity장을 이 Target에 맞추는 것이다.
+
+$$ \mathcal L_v=\mathbb E\left[\|v_\theta(x_t,t,c)-(\epsilon-x_0)\|^2\right] $$
+
+Noise prediction과 Velocity는 같은 경로를 다른 매개변수로 표현한 것이다. $x_0$를 알고 있다면 $v=\epsilon-x_0$이고, 모델이 $\epsilon_\theta$를 예측하면 $v_\theta=(\epsilon_\theta-x_t)/(1-t)$로 변환한다. Rectified Flow는 이 표현에서 궤적을 직선에 가깝게 만드는 Reflow 절차를 더한다.
 
 Teacher는 작은 시간 간격을 반복적으로 이동하면서 Noise를 제거한다.
 
@@ -499,7 +527,7 @@ Step Distillation의 목적은 Student가 더 큰 시간 간격을 한 번에 �
 
 ## 이해도 확인
 
-**Q6. FlashAttention의 주요 최적화 원리는?**
+**1. FlashAttention의 주요 최적화 원리는?**
 
 - Attention의 모든 곱셈을 제거한다
 - Attention을 항상 O(N) 연산으로 바꾼다
@@ -513,55 +541,91 @@ Step Distillation의 목적은 Student가 더 큰 시간 간격을 한 번에 �
 
 :::
 
-**Q11. FlashAttention이 빠른 가장 중요한 이유는?**
+**2. 작은 Batch의 Decode에서 Flash-Decoding으로 추가 병렬화를 고려하는 이유는?**
 
-- Attention의 결과를 무작위로 근사하기 때문에
-- 모든 연산량을 선형으로 바꾸기 때문에
-- 전체 Score Matrix의 HBM Materialization을 피하고 IO를 최적화하기 때문에
-- KV Cache를 무조건 제거하기 때문에
+- Query 길이가 1이라 Query·Batch 방향 병렬화만으로는 SM을 충분히 채우지 못하기 때문에
+- Softmax를 생략할 수 없기 때문에
+- KV Cache가 VRAM에 들어가지 않기 때문에
+- Backward를 계산할 수 없기 때문에
 
 ::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 전체 Score Matrix의 HBM Materialization을 피하고 IO를 최적화하기 때문에
+정답: Query 길이가 1이라 Query·Batch 방향 병렬화만으로는 SM을 충분히 채우지 못하기 때문에
 
-해설([@sec-arch-flashattention-why-fast]): FlashAttention은 Dense Attention의 연산 복잡도를 바꾸지 않는다. 대신 $S\times S$ 중간 행렬을 HBM에 쓰지 않고 Tile 단위로 처리해서 IO Complexity를 줄인다.
+해설([@sec-arch-flashattention-why-fast]): FlashAttention은 Query Tile과 Batch 방향으로 병렬화한다. 작은 Batch의 Decode에서는 KV를 Sequence 방향으로 나눠 병렬 처리하고 부분 결과를 Online Softmax로 합치는 Flash-Decoding을 고려할 수 있다. 효과는 하드웨어와 요청 조건에 따라 다르다.
+
+:::
+
+**3. Online Softmax에서 새 Tile의 Max가 $m_{\text{new}}$로 커졌을 때 이전 누적값 $\ell,u$에 곱하는 보정 계수는?**
+
+- $e^{m_{\text{new}}-m_{\text{old}}}$
+- $e^{m_{\text{old}}-m_{\text{new}}}$
+- $m_{\text{new}}-m_{\text{old}}$
+- 항상 1
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: $e^{m_{\text{old}}-m_{\text{new}}}$
+
+해설([@sec-arch-online-softmax]): 이전 누적값은 $m_{\text{old}}$를 기준으로 계산됐으므로, 새 기준 $m_{\text{new}}$에 맞추려면 $e^{m_{\text{old}}-m_{\text{new}}}$를 곱한다. 새 Max가 더 크면 이 값은 1보다 작다.
+
+:::
+
+**4. $S=8192$, $d_h=128$, BF16에서 Head 하나의 표준 Attention 구현이 Score와 Softmax 결과를 각각 HBM에 쓰고 다시 읽을 때 HBM 트래픽은?**
+
+- 약 64 MiB
+- 약 128 MiB
+- 약 512 MiB
+- 약 1 GiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 512 MiB
+
+해설([@sec-arch-flashattention-why-fast]): $S\times S$ 행렬 하나가 $8192^2\times2$ B $\approx$ 128 MiB이고, Score와 Softmax 결과를 쓰고 읽는 왕복이 각각 2회씩이므로 $4\times128$ MiB $\approx$ 512 MiB다. FlashAttention은 이 $S^2$ 크기 행렬을 HBM에 남기지 않는다.
+
+:::
+
+**5. VP Diffusion에서 $\alpha_t^2+\sigma_t^2=1$이 유지된다는 것의 의미는?**
+
+- Data의 분산이 1일 때 $x_t$의 분산도 1로 유지된다
+- 모든 Step에서 $x_t$가 $x_0$와 같아진다
+- Noise의 세기가 Step마다 두 배가 된다
+- Velocity가 항상 0이 된다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Data의 분산이 1일 때 $x_t$의 분산도 1로 유지된다
+
+해설([@sec-arch-diffusion]): $x_t=\alpha_tx_0+\sigma_t\epsilon$이고 $\epsilon$이 독립인 표준 정규분포이므로 $\operatorname{Var}(x_t)=\alpha_t^2\operatorname{Var}(x_0)+\sigma_t^2$이다. $\alpha_t^2+\sigma_t^2=1$이면 Data의 분산이 1일 때 $x_t$의 분산도 1로 유지된다.
 
 :::
 
 ## 참고 자료 {#sec-arch-references}
 
-| 연도 | 논문 | 핵심 내용 |
-| ---- | ---- | ---- |
-| 2022 | FlashAttention | IO-aware Exact Attention과 Tiling |
+### 핵심 논문
+
+**[FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135) (2022)**
+
+Tiling, Fusion, Online Softmax로 $S\times S$ 중간 행렬의 HBM 접근을 줄인 IO-aware Exact Attention.
+
+**[Online normalizer calculation for softmax](https://arxiv.org/abs/1805.02867) (2018)**
+
+Running Max와 보정 계수로 Softmax를 한 번에 계산하는 Online Softmax의 원리.
+
+**[FlashAttention-2](https://arxiv.org/abs/2307.08691) (2023)**
+
+Block과 Warp 간 작업 분배를 개선해 GPU 활용률을 높인 버전.
+
+**[Flash-Decoding for long-context inference](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) (2023)**
+
+Decode에서 KV를 Split해 병렬로 처리하고 Online Softmax로 합치는 Split-KV 방법.
+
+**[FlashAttention-3](https://arxiv.org/abs/2407.08608) (2024)**
+
+Hopper의 TMA·WGMMA 비동기 실행과 FP8을 활용한 최적화.
+
+### 공식 문서와 코드
 
 | 자료                                                                                                                                          | 학습 내용                       |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | [FlashAttention GitHub](https://github.com/Dao-AILab/flash-attention)                                                | 실제 CUDA Attention Kernel    |
 | [FlashMLA](https://github.com/deepseek-ai/FlashMLA)                                                                  | MLA 전용 고성능 Kernel           |
 | [Triton Fused Attention Tutorial](https://triton-lang.org/main/getting-started/tutorials/06-fused-attention.html)    | FlashAttention 계열 Triton 구현 |
-
-### 핵심 논문
-
-**[FlashAttention](https://arxiv.org/abs/2205.14135) (2022)**
-
-메모리 계층 구조와 IO-aware Optimization이 실제 Transformer에 적용된 대표 사례.
-
-**[FlashAttention-2](https://arxiv.org/abs/2307.08691) (2023)**
-
-GPU 작업 분배와 병렬화 전략을 개선하여 성능을 높이는 방법.
-
-### 핵심 논문
-
-**[FlashAttention](https://arxiv.org/abs/2205.14135) (2022)**
-
-Tiling, Fusion, Online Softmax를 실제 Transformer 연산에 적용한 대표 논문.
-
-**[FlashAttention-3](https://arxiv.org/abs/2407.08608) (2024)**
-
-Hopper의 비동기 실행, Warp Specialization 및 저정밀도 연산을 활용한 최적화.
-
-### 2022
-
-**[FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135)**
-
-Attention의 HBM 접근 비용을 줄이는 Tiling 및 IO-aware 알고리즘.
 

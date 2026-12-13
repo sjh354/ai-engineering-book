@@ -275,9 +275,9 @@ $$ \boxed{\eta=\frac{m}{m+P-1}} $$
 
 Pipeline Bubble 비율은
 
-$$ \boxed{\beta=\frac{P-1}{m+P-1}} $$
+$$ \boxed{f_{\text{bubble}}=\frac{P-1}{m+P-1}} $$
 
-이다.
+이다. 이 장은 Bubble 비율을 $f_{\text{bubble}}$로 쓴다. [@sec-comm-alpha-beta]의 $\beta$(Byte당 전송 시간)와 기호가 겹치지 않게 하기 위해서이며, 다른 장의 Pipeline 비용 모델도 같은 비율을 $f_{\text{bubble}}$로 쓴다.
 
 일부 논문에서는 Bubble Overhead를 실제 연산 시간 대비 유휴 시간인 $(P-1)/m$으로 표현하기도 한다. 분모가 다르므로 구분해야 한다.
 
@@ -486,6 +486,8 @@ Stage Index가 $i$일 때 Warmup Forward 개수는
 $$ w_i=\min(m,P-i-1) $$
 
 이다.
+
+$w_i$가 $P-i-1$인 이유는 Stage $i$와 마지막 Stage 사이에 $P-i-1$개의 경계가 있기 때문이다. Stage $i$가 Microbatch 0의 Forward를 보낸 뒤 그 Gradient가 돌아오려면 이 경계들을 왕복해야 하고, 그동안 Stage $i$는 최대 $P-i-1$개의 Forward를 처리할 수 있다. 이 개수를 $w_i$로 두고 먼저 실행한 뒤 Forward와 Backward를 하나씩 번갈아 실행한다. 마지막 Stage는 $w_i=0$이라 Microbatch 0의 Forward와 Backward를 바로 이어서 실행한다. Cooldown에서 남는 Backward 개수도 같은 $w_i$다.
 
 그 이후에는 Forward 하나와 Backward 하나를 반복하고, 마지막에 남은 Backward를 처리한다.
 
@@ -1159,7 +1161,9 @@ $A$는 Microbatch 하나의 Activation, $m$은 Microbatch 개수다. Naive PP는
 
 일반적인 1F1B Pipeline은 Forward와 Backward를 교차 실행하여 GPU에 동시에 저장하는 Activation을 줄이지만, Pipeline bubble 자체는 GPipe와 같다([@sec-pp-gpipe]).
 
-DualPipe는 양방향 Pipeline scheduling과 연산 분해를 이용해 MoE의 통신까지 효과적으로 겹치도록 설계된 방식이다.
+DualPipe는 양방향 Pipeline scheduling과 연산 분해를 이용해 MoE의 통신까지 효과적으로 겹치도록 설계된 방식이다. 핵심은 한 Microbatch의 Forward Chunk와 다른 Microbatch의 Backward Chunk를 짝지어 동시에 실행하는 것이다. Forward는 Attention·Dispatch·MLP·Combine으로, Backward는 그 역순으로 나누고, 서로 다른 방향(Stage 0→끝, 끝→0)에서 흐르는 Microbatch를 맞붙여 한 GPU가 Forward 연산과 Backward 연산을 함께 수행하게 한다. 그러면 MoE의 All-to-All Dispatch/Combine이 상대 방향 Microbatch의 연산 뒤에 숨는다. DeepSeek-V3 보고서는 노드 간 EP 때문에 연산 대 통신 비율이 약 1:1에 이르는 상황을 이 구조로 해결했다고 설명한다([DeepSeek-V3](https://arxiv.org/abs/2412.19437) 3.3.2절).
+
+대가는 Parameter 사본을 2벌 유지하는 것이다. 양방향 Schedule에서는 한 GPU가 정방향과 역방향의 서로 다른 Stage를 동시에 맡을 수 있어, 두 Stage의 Weight를 함께 보관해야 한다. 그래서 DualPipe는 Parameter 메모리에 여유가 있는 MoE 모델에서 유리하다. Bubble은 1F1B보다 줄지만 Zero Bubble처럼 없애지는 않는다. [@sec-pp-zero-bubble-scheduling]의 Zero Bubble 절과 함께 보면 "무엇을 겹쳐 무엇을 남기는가"가 비교된다.
 
 #### MoE 통신 Overlap의 개념
 
@@ -1204,6 +1208,8 @@ DualPipe는 양방향 Pipeline scheduling과 연산 분해를 이용해 MoE의 �
 | Adam First Moment  | 4               |
 | Adam Second Moment | 4               |
 | 합계                 | 16              |
+
+PP는 Step마다 Microbatch $m$개의 Gradient를 누적하므로, BF16으로 누적하면 작은 Gradient가 큰 Gradient에 묻혀 정밀도가 떨어질 수 있다. 프레임워크가 FP32 Gradient Buffer에 누적하면 Gradient가 4 Bytes가 되어 합계가 18 Bytes/Parameter가 된다. Distributed Optimizer로 Gradient Buffer까지 DP Group에 샤딩하면 이 4 Bytes도 DP Degree $D$로 나뉜다. 구현이 BF16 누적을 쓰는지 FP32 누적을 쓰는지는 Optimizer와 Gradient Clipping 결과에 영향을 주므로, 메모리를 계산할 때 확인해야 한다.
 
 균등하게 PP를 적용하면,
 
@@ -1364,7 +1370,7 @@ $$ \boxed{ V_{\text{PP}}=2m(P-1)B_{\mu} SHb } $$
 
 $$ t_{\text{comm}}=\alpha+\frac{Q}{BW} $$
 
-[@sec-distributed-basics]에서 배운 Latency와 Bandwidth 모델을 그대로 적용할 수 있다.
+[@sec-distributed-basics]에서 배운 Latency와 Bandwidth 모델을 그대로 적용할 수 있다. $\beta=1/BW$로 두면 $t_{\text{comm}}=\alpha+\beta Q$이며, 여기서 $\beta$는 Byte당 전송 시간이다([@sec-comm-alpha-beta]).
 
 ### 11.3 PP 통신 비용 계산기
 
@@ -1379,8 +1385,10 @@ viewof comm_bw = Inputs.radio(
   new Map([
     ["3 GB/s — 저속 연결", 3],
     ["25 GB/s — PCIe급", 25],
-    ["50 GB/s — 고속 네트워크급", 50],
-    ["200 GB/s — 고속 GPU Interconnect급", 200]
+    ["50 GB/s — 400 Gb/s InfiniBand NIC", 50],
+    ["100 GB/s — 800 Gb/s InfiniBand NIC", 100],
+    ["450 GB/s — H100 NVLink 4 단방향", 450],
+    ["900 GB/s — B200 NVLink 5 단방향", 900]
   ]),
   {value: 25, label: "Effective Bandwidth (가정값)"}
 )
@@ -1400,7 +1408,7 @@ viewof comm_bw = Inputs.radio(
 }
 ```
 
-BF16, Round-robin 배치, 전체 Hidden State 전송 기준. Latency와 통신 중첩은 제외했다.
+BF16, Round-robin 배치, 전체 Hidden State 전송 기준. Latency와 통신 중첩은 제외했다. 대역폭 선택지는 400/800 Gb/s InfiniBand NIC와 H100/B200 NVLink의 GPU당 단방향 값이며, 실제 Effective Bandwidth는 Topology와 혼잡도에 따라 이보다 낮다.
 
 ### 11.4 PP는 왜 노드 사이에 배치하기 좋은가?
 
@@ -1424,7 +1432,14 @@ viewof mc_tp = Inputs.range([1, 8], {value: 4, step: 1, label: "TP"})
 viewof mc_pp = Inputs.range([1, 16], {value: 4, step: 1, label: "PP"})
 viewof mc_dp = Inputs.range([1, 64], {value: 4, step: 1, label: "DP"})
 viewof mc_shard = Inputs.radio(["DDP", "ZeRO-1", "FSDP Full Shard"], {value: "ZeRO-1", label: "Data Parallel 방식"})
-viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 GiB", 80], ["141 GiB", 141]]), {value: 80, label: "GPU당 Memory Budget"})
+viewof mc_budget = Inputs.radio(new Map([
+  ["24 GB — RTX 3090/4090급 (≈22 GiB)", 22],
+  ["40 GB — A100 40GB (≈37 GiB)", 37],
+  ["80 GB — A100/H100 80GB (≈75 GiB)", 75],
+  ["141 GB — H200 (≈131 GiB)", 131],
+  ["180 GB — B200 (≈168 GiB)", 168],
+  ["288 GB — B300 (≈268 GiB)", 268]
+]), {value: 75, label: "GPU당 Memory Budget"})
 ```
 
 ```{ojs}
@@ -1461,7 +1476,7 @@ viewof mc_budget = Inputs.radio(new Map([["24 GiB", 24], ["48 GiB", 48], ["80 Gi
 }
 ```
 
-16 Bytes/Parameter, 균등 분할 가정. ZeRO-1은 Master Weight와 Adam State만 DP Group에 분할한다. FSDP Full Shard 값은 PP와 결합할 때 Step 동안 유지하는 Unsharded Parameter와 Gradient([@sec-mdp-fsdp-pp])를 넣지 않은 하한이다. Activation과 일시적인 All-Gather Memory는 제외했다.
+16 Bytes/Parameter, 균등 분할 가정. ZeRO-1은 Master Weight와 Adam State만 DP Group에 분할한다. FSDP Full Shard 값은 PP와 결합할 때 Step 동안 유지하는 Unsharded Parameter와 Gradient([@sec-mdp-fsdp-pp])를 넣지 않은 하한이다. Activation과 일시적인 All-Gather Memory는 제외했다. Memory Budget은 GPU 제품의 10진 GB 표기를 GiB로 환산한 근사값이다(예: H100 80 GB ≈ 74.5 GiB).
 
 실제 Peak Memory는 다음과 같이 계산해야 한다.
 
@@ -1559,6 +1574,20 @@ torchrun --standalone \
   manual_pp.py
 ```
 
+이 코드는 1F1B가 아니라 모든 Microbatch의 Forward를 먼저 끝낸 뒤 Backward를 실행하는 GPipe 순서다. `manual_pp.py`의 `torch.manual_seed(42 + rank)`는 Stage마다 다른 Shard를 초기화하기 위한 것이므로, 단일 GPU 기준값과 비교하려면 같은 Seed로 만든 전체 모델에서 각 Stage에 해당하는 Parameter만 잘라 Rank에 복사해야 한다. 그다음 같은 입력과 Target으로 Full Model과 PP를 실행하고 Loss와 Shard별 Gradient를 비교한다.
+
+```python
+# Build ref_grad_shard from a single-GPU run, then compare on each rank
+torch.testing.assert_close(
+    pp_grad_shard,
+    ref_grad_shard,
+    rtol=1e-5,
+    atol=1e-6,
+)
+```
+
+Gradient를 비교할 때는 `optimizer.step()` 이전에 확인해야 한다. Step 이후에는 Optimizer State가 섞여 Parameter가 달라진다.
+
 ### 13.1 Autograd는 어떻게 연결되는가?
 
 가장 중요한 부분은 다음 코드다.
@@ -1614,7 +1643,25 @@ for request in requests:
     request.wait()
 ```
 
-상대 Rank에서도 대응되는 Send/Recv를 올바른 순서로 등록해야 한다.
+상대 Rank에도 같은 Tensor의 Send/Recv를 짝으로 등록해야 한다.
+
+Stage $i$와 Stage $i+1$이 1F1B 정상상태에서 등록하는 목록은 다음과 같다.
+
+```python
+# Stage i: send activation to the next stage, receive its gradient
+ops_i = [
+    dist.P2POp(dist.isend, activation, i + 1),
+    dist.P2POp(dist.irecv, grad_buffer, i + 1),
+]
+
+# Stage i+1: receive activation from the previous stage, send the gradient back
+ops_next = [
+    dist.P2POp(dist.irecv, activation, i),
+    dist.P2POp(dist.isend, grad, i),
+]
+```
+
+`batch_isend_irecv`는 한 목록 안에서 Send와 Recv의 상대 순서를 무시하므로, 두 Rank가 Send를 먼저 등록하든 Recv를 먼저 등록하든 Deadlock이 생기지 않는다. 순서를 맞춰야 하는 것은 같은 상대 Rank와 같은 방향으로 여러 Tensor를 주고받을 때다. 이때는 양쪽이 같은 순서로 `P2POp`을 나열해야 Tensor가 올바르게 짝지어진다.
 
 ## 14. PyTorch Pipeline Runtime 구현
 
@@ -1782,6 +1829,8 @@ torchrun --standalone --nproc_per_node=4 \
 
 Virtual Stage를 사용하는 Schedule은 GPU마다 여러 `PipelineStage` 객체를 생성해 전달하는 구조다.
 
+PyTorch 2.15 문서(2026-09-22 갱신, [Pipeline Parallelism](https://docs.pytorch.org/docs/2.15/distributed.pipelining.html))도 이 Alpha 표기를 유지하며, 위 표의 Schedule 클래스를 제공한다. Megatron-LM은 Virtual Stage 설정에 `--num-layers-per-virtual-pipeline-stage`를 계속 사용한다([MoE README](https://github.com/NVIDIA/Megatron-LM/blob/main/megatron/core/transformer/moe/README.md)). 버전에 따라 API와 옵션이 바뀔 수 있으므로 실행 전에 설치된 버전의 문서를 확인한다.
+
 ## 15. Pipeline Parallelism의 성능 최적화
 
 ### 15.1 Stage Imbalance
@@ -1898,9 +1947,9 @@ viewof vo_a = Inputs.range([0, 5], {value: 0.5, step: 0.1, label: "노출된 통
 
 **① Microbatch와 Pipeline Bubble**
 
-$$ B_{\text{global}}=D\cdot m\cdot B_{\mu},\quad \eta=\frac{m}{m+P-1},\quad \beta=\frac{P-1}{m+P-1} $$
+$$ B_{\text{global}}=D\cdot m\cdot B_{\mu},\quad \eta=\frac{m}{m+P-1},\quad f_{\text{bubble}}=\frac{P-1}{m+P-1} $$
 
-Microbatch 수 $m$을 늘릴수록 Bubble 비율 $\beta$가 줄어든다. TP와 PP Degree는 Global Batch 계산에 곱하지 않는다.
+Microbatch 수 $m$을 늘릴수록 Bubble 비율 $f_{\text{bubble}}$가 줄어든다. TP와 PP Degree는 Global Batch 계산에 곱하지 않는다.
 
 **② Interleaved 1F1B**
 

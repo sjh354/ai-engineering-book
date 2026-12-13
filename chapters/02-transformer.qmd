@@ -534,6 +534,12 @@ $$ \operatorname{Var} \left(\frac{q\cdot k}{\sqrt{d_h}}\right)=1 $$
 
 그래서 Scaling을 적용하는 것이다.
 
+Softmax의 Jacobian은
+
+$$ \frac{\partial p}{\partial z}=\operatorname{diag}(p)-pp^T $$
+
+이다. $p$가 One-hot에 가까우면 $p_i(1-p_i)$와 $-p_ip_j$가 모두 0에 가까워져 Gradient가 거의 사라진다. 앞에서 가정한 독립적이고 분산이 1인 성분에 대해 Scaling은 Logit의 분산이 Head Dimension에 비례해 커지는 것을 억제하여 포화 가능성을 낮춘다.
+
 #### Attention Scaling 효과
 
 ```{ojs}
@@ -550,6 +556,7 @@ viewof scl_mode = Inputs.radio(["Scaling 적용", "Scaling 미적용"], {value: 
   const ex = scores.map((s) => Math.exp(s - m));
   const sum = d3.sum(ex);
   const rows = scores.map((s, j) => ({key: `K${j + 1}`, weight: ex[j] / sum}));
+  const sd = Math.sqrt(d3.mean(scores, (s) => s * s) - d3.mean(scores) ** 2);
   const chart = Plot.plot({
     height: 200,
     marginLeft: 45,
@@ -558,13 +565,13 @@ viewof scl_mode = Inputs.radio(["Scaling 적용", "Scaling 미적용"], {value: 
     marks: [Plot.barY(rows, {x: "key", y: (r) => 100 * r.weight, fill: "#4c78a8"}), Plot.ruleY([0])]
   });
   return html`${chart}${simCards([
-    ["Score 표준편차", `${factor === 1 ? "1" : "√" + scl_dh + " ≈ " + factor.toFixed(1)}`],
+    ["Score 표준편차", `${sd.toFixed(2)}`],
     ["가장 큰 Weight", `${(100 * d3.max(rows, (r) => r.weight)).toFixed(1)}%`]
   ])}`;
 }
 ```
 
-분산 증가를 단순화하여 표현한 예시. Scaling을 제거하면 Head Dimension이 커질수록 Softmax가 포화될 수 있다.
+분산 증가를 단순화하여 표현한 예시. 기준 Score 배열의 표준편차는 약 0.78이고, Scaling을 적용하지 않으면 $\sqrt{d_h}$를 곱한 값이 된다. Head Dimension이 커질수록 Softmax가 포화될 수 있다.
 
 ### 5.6 Attention의 FLOPs
 
@@ -774,6 +781,10 @@ $$ h_{kv}(i)=\left\lfloor\frac{i}{g}\right\rfloor $$
 이다.
 
 GQA는 KV 표현의 다양성과 추론 비용 사이에서 균형을 잡기 위한 구조다.
+
+MQA는 KV Head를 1개로 줄여 Cache를 $1/H_q$로 만드는 대신, Key/Value 표현이 하나로 합쳐져 품질이 떨어지고 학습이 불안정해질 수 있다. GQA는 KV Head를 $H_{kv}$개 남겨 이 손실을 줄인다. [GQA 논문](https://arxiv.org/abs/2305.13245)(Ainslie et al., 2023)은 이미 학습한 MHA Checkpoint의 KV Head들을 평균 Pooling으로 묶고, 원래 학습량의 약 5%만 추가 학습하는 Uptraining으로 GQA를 만드는 방법을 제시했다.
+
+GQA는 Tensor Parallelism과도 직접 연결된다. Head 단위로 균등하게 분할하는 구현에서 TP 크기가 $H_{kv}$보다 크면 KV Head를 여러 GPU에 복제하는 방식이 쓰인다. MLA의 Latent는 Head들이 공유하므로 일반적인 Head 단위 분할과 달리 처리해야 하며, Attention에 DP를 적용하는 구성도 쓰인다. 자세한 분할 조건은 [@sec-tp-gqa-tp], Serving에서의 두 구성 비교는 [@sec-cluster-dp-attention-wide-ep]에서 다룬다.
 
 #### MHA · GQA · MQA 구조 비교
 
@@ -1230,11 +1241,21 @@ torch.testing.assert_close(
 
 Mask가 없는 Self-Attention은 입력 Token을 재배열하면 출력도 대응하여 재배열되는 Permutation Equivariance 성질을 가진다.
 
-$$ \operatorname{Attn}(PX) =P\operatorname{Attn}(X) $$
+$$ \operatorname{Attn}(\Pi X) =\Pi\operatorname{Attn}(X) $$
 
-여기서 $P$는 Permutation Matrix이다.
+여기서 $\Pi$는 Permutation Matrix이다.
 
 Causal Mask가 순서에 따른 접근 제약을 제공하기는 하지만, Token 간 거리와 위치를 직접 표현하기 위해 별도의 Positional Encoding을 사용한다.
+
+| 방식 | 위치 정보를 넣는 곳 | 상대 위치 | 긴 길이 확장 | 대표 모델 |
+| --- | --- | --- | --- | --- |
+| Sinusoidal | 입력 Embedding에 더함 | 간접 | 제한적 | 원 Transformer |
+| Learned Absolute | 입력 Embedding에 더함 | 간접 | 어려움 | GPT-2, BERT |
+| ALiBi | Attention Score에 거리 비례 Bias | 직접 | 상대적으로 좋음 | BLOOM, MPT |
+| RoPE | Q, K를 회전 | 직접 | Base·Scaling으로 확장 | Llama, Qwen |
+| NoPE | 넣지 않음 | Causal Mask에 의존 | - | 일부 실험 모델 |
+
+Causal Mask만으로도 암묵적인 위치 정보가 생긴다는 연구([Haviv et al., 2022](https://arxiv.org/abs/2204.13317))가 있고, 일부 최신 모델은 Layer마다 RoPE를 넣거나 빼는 혼합 구성을 쓴다. 이 책의 분석은 대부분 RoPE를 기준으로 한다.
 
 ### 9.2 기존 Positional Encoding
 
@@ -1664,6 +1685,10 @@ $$ \operatorname{RMS}(x) =\sqrt{\frac1D\sum_i x_i^2+\epsilon} $$
 $$ \boxed{ \operatorname{RMSNorm}(x) =\gamma\odot\frac{x}{\operatorname{RMS}(x)} } $$
 
 RMSNorm은 LayerNorm의 Re-centering 과정을 생략하고 Re-scaling 성질을 유지하는 접근법이다.
+
+원 논문(Zhang & Sennrich, 2019)은 평균을 빼지 않아도 성능이 비슷하다는 실험 결과를 제시했다. Re-centering을 생략하면 Reduction이 하나 줄고, LayerNorm의 Bias Parameter도 필요 없어진다. LayerNorm이 $O(BSD)$의 Reduction 두 번(평균, 분산)을 하는 데 비해 RMSNorm은 제곱합 한 번만 계산한다.
+
+Checkpoint를 불러올 때는 구현 차이를 확인해야 한다. Hugging Face의 Llama 구현은 Norm 결과를 입력 dtype으로 되돌린 뒤 Weight를 곱하고, Gemma는 $\gamma$ 대신 $(1+\gamma)$를 곱한다. Weight 이름과 Shape가 같아도 이 차이를 반영하지 않으면 출력이 달라진다.
 
 #### LayerNorm vs RMSNorm
 
@@ -2388,6 +2413,7 @@ mini-llm/
 | 2020 | GLU Variants Improve Transformer | SwiGLU 등 Gated FFN 구조 |
 | 2021 | RoFormer: Enhanced Transformer with Rotary Position Embedding | RoPE의 상대 위치 표현 원리 |
 | 2023 | GQA: Training Generalized Multi-Query Transformer Models | MHA와 MQA 사이의 Grouped Query 구조 |
+| 2023 | YaRN: Efficient Context Window Extension of Large Language Models | RoPE 주파수 보간과 Context 확장 |
 | 2024 | DeepSeek-V2 | MLA, Low-rank KV Compression, Decoupled RoPE |
 
 Token 입출력 관련 논문은 다음과 같다.

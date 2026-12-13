@@ -219,6 +219,16 @@ $$ z/\tau=[4,2,1] $$
 
 다른 클래스의 상대적인 확률이 더 유의미하게 나타난다.
 
+실제 값을 계산하면 차이가 분명해진다.
+
+| Token | Logit | $\tau=1$ | $\tau=5$ |
+| --- | --- | --- | --- |
+| A | 20 | 0.99995 | 0.844 |
+| B | 10 | $4.54\times10^{-5}$ | 0.114 |
+| C | 5 | $3.06\times10^{-7}$ | 0.042 |
+
+$\tau=1$에서는 B와 C의 확률이 사실상 0이지만, $\tau=5$에서는 B가 11.4%, C가 4.2%로 학습 가능한 신호가 된다.
+
 두 클래스의 확률 비율을 계산하면 원리가 명확해진다.
 
 $$ \frac{p_i^{(\tau)}}{p_j^{(\tau)}} =e^{(z_i-z_j)/\tau} $$
@@ -859,6 +869,16 @@ $$ D_{KL}(p\|q) $$
 
 첫 번째 인자가 Student의 Log probability이고 두 번째 인자가 Teacher의 Probability라는 점이 직관적인 수학 표기 순서와 다르다.
 
+`reduction` 기본값도 주의해야 한다. PyTorch의 `F.kl_div`는 기본이 `reduction="mean"`이고, 이때는 전체 원소를 $B\cdot S\cdot V$로 나누므로 위치별 KL을 Batch와 위치로 평균한 값에 $1/V$를 곱한 값이 된다.
+
+| `reduction` | 반환값 | 수학적 KL과의 관계 |
+| --- | --- | --- |
+| `"none"` + `sum(dim=-1)` | 위치별 KL | 정확하다. 본문 코드가 쓰는 방식 |
+| `"batchmean"` | Batch 합을 Batch 크기로 나눈 값 | 2D `[B,V]`에서는 정확하다. 3D `[B,S,V]`에서는 위치 수 $S$만큼 커진다 |
+| `"mean"` (기본값) | 전체 원소 평균 | 위치별 KL 평균의 $1/V$ |
+
+본문 `forward_kl`이 `reduction="none"` 뒤에 `sum(dim=-1)`을 하는 이유가 여기 있다. 독자가 이를 생략하거나 기본값으로 바꾸면 Loss가 조용히 작아져 학습률을 잘못 잡게 된다. 2D `[B,V]`에서 Batch 평균을 내려면 `batchmean`을 쓸 수 있지만, 3D `[B,S,V]`에서는 `batchmean`이 Batch 크기로만 나누므로 `sum(dim=-1).mean()`으로 위치와 Batch를 함께 평균한다.
+
 ### 6.2 Reverse KL과 JSD 구현 {#sec-kd-reverse-kl-jsd}
 
 ```python
@@ -1028,6 +1048,7 @@ uv pip install torch transformers datasets accelerate
 ```
 
 ```python
+import torch
 from transformers import (
     AutoTokenizer,
     AutoModelForCausalLM,
@@ -1041,22 +1062,15 @@ student_tokenizer = AutoTokenizer.from_pretrained(
     student_id
 )
 
-assert tokenizer.get_vocab() == student_tokenizer.get_vocab()
-
 teacher = AutoModelForCausalLM.from_pretrained(
     teacher_id,
-    torch_dtype=torch.bfloat16,
+    dtype=torch.bfloat16,
 ).cuda()
 
 student = AutoModelForCausalLM.from_pretrained(
     student_id,
-    torch_dtype=torch.bfloat16,
+    dtype=torch.bfloat16,
 ).cuda()
-
-assert (
-    teacher.config.vocab_size
-    == student.config.vocab_size
-)
 
 teacher.requires_grad_(False)
 
@@ -1065,6 +1079,41 @@ optimizer = torch.optim.AdamW(
     lr=2e-5,
 )
 ```
+
+`torch_dtype`는 transformers 4.56 무렵부터 `dtype`으로 바뀌었고, 2026년 기준으로는 `dtype=`이 표준이다. 구버전 예제를 그대로 복사하면 경고가 나거나 인자가 무시될 수 있다.
+
+Vocabulary 크기도 `config.vocab_size`로 비교하면 안 된다. 같은 Family라도 Embedding padding과 추가 Token 때문에 값이 다를 수 있다. Qwen2.5는 0.5B·1.5B가 151,936이고 7B는 152,064다.
+
+크기만 맞추는 것으로는 부족하다. Token ID가 같아도 서로 다른 Token을 가리키면 Loss가 조용히 틀린다. 그래서 아래 코드는 공통 구간의 ID→Token 문자열이 모두 같은지 먼저 검사하고, 하나라도 다르면 학습을 시작하지 않는다.
+
+```python
+t_id2tok = {i: tok for tok, i in tokenizer.get_vocab().items()}
+s_id2tok = {
+    i: tok for tok, i in student_tokenizer.get_vocab().items()
+}
+
+V = min(len(tokenizer), len(student_tokenizer))
+mismatch = [
+    i for i in range(V)
+    if i not in t_id2tok or i not in s_id2tok or t_id2tok[i] != s_id2tok[i]
+]
+if mismatch:
+    i = mismatch[0]
+    raise ValueError(
+        f"Token ID {i}: Teacher={t_id2tok.get(i)!r}, "
+        f"Student={s_id2tok.get(i)!r}. "
+        "Use the cross-tokenizer methods covered later."
+    )
+
+```
+
+앞의 `train_step`에서 두 모델을 호출하기 전에 입력 ID가 모두 $V$ 미만인지 검사하고, Logit을 얻은 뒤 각각 `[..., :V]`로 잘라야 한다. Label도 $V$ 미만이어야 한다. 잘라낸 뒤의 Softmax는 공통 구간에서 다시 정규화되므로, 구간 밖의 실제 Token 확률을 반영하지 못한다.
+
+이 검사는 "두 Tokenizer가 같은 ID에 같은 Token 문자열을 배정했는가"를 확인한다. 통과하면 같은 `input_ids`가 두 모델에서 같은 Token 열을 뜻하므로 위치별 Logit을 직접 비교할 수 있다. 통과하지 못하면 이 코드로 학습하지 말고 [@sec-kd-cross-tokenizer]의 Cross-tokenizer 방법을 쓰거나, 공통 Token 문자열을 기준으로 양쪽 Logit을 재배열해야 한다.
+
+검증이 확인하는 범위에는 한계가 있다. Token 문자열이 같아도 Normalization이나 특수 Token 정책이 다르면 같은 Text가 다른 위치로 Tokenize될 수 있으므로, 실제 학습 Batch에서 두 Tokenizer의 `input_ids`가 같은지도 한 번 확인하는 것이 안전하다. 공통 구간 밖의 Padding row는 학습 대상 Token이 아니므로 버린다.
+
+Chat 모델끼리 Distillation할 때는 Chat template과 특수 Token도 같아야 한다. 한쪽만 Template이 다르면 같은 Text가 다른 Token 열로 바뀌어 위치가 어긋난다. 실습 모델은 예시이며, 최신 Family를 쓰려면 Qwen3 0.6B·1.7B처럼 Teacher와 Student를 같은 세대로 맞추는 편이 안전하다.
 
 위 코드는 간단한 BF16 학습 예시다. Optimizer state의 FP32 유지가 필요한 실험에서는 FP32 master parameter를 사용하는 mixed-precision 구성이나 FSDP 등의 별도 설정을 적용해야 한다.
 
@@ -1366,7 +1415,7 @@ Teacher가 고정되어 있으므로 첫 번째 항은 상수다.
 
 단, Greedy decoding, Top-p filtering, Best-of-N, rejection sampling을 사용하면 원래 Teacher 분포가 아닌 변형된 분포에서 학습하게 된다.
 
-### 8.3 White-box vs Black-box Distillation
+### 8.3 White-box vs Black-box Distillation {#sec-kd-white-box-black-box}
 
 | 항목              | White-box KD       | Gray-box KD (Top-k logprob API) | Black-box KD |
 | --------------- | ------------------ | ------------------------------- | ------------ |
@@ -1384,7 +1433,7 @@ Teacher의 응답을 Text로 저장한 후 Student의 Tokenizer로 다시 Tokeni
 
 외부 모델의 응답을 학습에 활용할 때는 해당 모델의 라이선스와 API 이용 조건도 확인해야 한다.
 
-### 8.4 Tokenizer가 다른 Teacher와 Student의 Logit Distillation
+### 8.4 Tokenizer가 다른 Teacher와 Student의 Logit Distillation {#sec-kd-cross-tokenizer}
 
 Teacher와 Student의 Model Family가 다르면 Logit을 쓰고 싶어도 Tokenizer가 달라 Logit KD를 바로 적용하지 못하는 경우가 많다. 문제가 생기는 지점은 두 가지다.
 
@@ -1407,7 +1456,7 @@ Student:  [unbel] [ievably]             (2 Token)
 | Hidden 공간 투영 | Teacher와 Student의 Hidden state를 서로의 공간으로 투영해 같은 Output head로 확률을 계산한 뒤 비교한다. | Dual-Space Knowledge Distillation(DSKD), 2024 |
 | Token 정렬 | 편집 거리로 두 Tokenization의 Token을 짝지은 뒤 짝지어진 위치에서 분포를 맞춘다. | Wan et al. 2024의 Knowledge Fusion(MinED) |
 
-세 방법 모두 같은 Tokenizer를 쓰는 Logit KD보다 구현이 복잡하고, 정렬 과정에서 정보가 손실된다. Tokenizer가 같거나 Vocabulary 일부만 다를 때는 [@sec-kd-model-loading]처럼 공통 Token 범위로 Logit을 잘라 쓰는 편이 단순하다. Cross-tokenizer 방법은 Model Family가 다르고 Logit 신호가 꼭 필요한 경우에 고려한다.
+세 방법 모두 같은 Tokenizer를 쓰는 Logit KD보다 구현이 복잡하고, 정렬 과정에서 정보가 손실된다. Tokenizer가 같거나, [@sec-kd-model-loading]의 ID→Token 매핑 검증을 통과할 만큼 Vocabulary가 겹칠 때는 공통 Token 범위로 Logit을 잘라 쓰는 편이 단순하다. Cross-tokenizer 방법은 Model Family가 다르고 Logit 신호가 꼭 필요한 경우에 고려한다.
 
 ## 9. On-policy Distillation {#sec-kd-on-policy}
 
@@ -1716,12 +1765,17 @@ viewof bon_n = Inputs.range([1, 64], {value: 8, step: 1, label: "Sampling 횟수
   const atLeastOne = 1 - (1 - p) ** bon_n;
   return simCards([
     ["최소 한 개의 정답이 존재할 확률", `${(100 * atLeastOne).toFixed(1)}%`],
+    ["정답 1개당 기대 생성 횟수 1/p", `${(1 / p).toFixed(1)}회`],
     ["생성 Token 비용", `약 ${bon_n}×`]
   ]);
 }
 ```
 
 독립 Sampling과 항상 정확하게 판정하는 Verifier를 가정한다. 실제 모델 응답은 서로 유사할 수 있으며 Verifier도 오류를 범할 수 있다.
+
+정답 1개를 얻는 기대 생성 횟수는 $1/p$다. $p=0.2$면 평균 5회, $p=0.02$면 50회다. 문제마다 $p$가 다르므로 고정 $N$을 쓰면 쉬운 문제에는 Token을 낭비하고 어려운 문제에는 데이터가 생기지 않는다.
+
+Verifier를 통과한 풀이만 남기면 데이터 분포도 난이도 쪽으로 치우친다. $p\approx0$인 어려운 문제는 $N$번을 생성해도 통과 풀이가 거의 없어 데이터셋에서 사라지고, 쉬운 문제는 여러 풀이가 남아 과대표된다. 결과적으로 Student는 쉬운 문제 위주로 학습한다. 문제별로 $1/p$를 추정해 $N$을 조정하거나, 어려운 문제를 별도로 유지하고 Curriculum으로 섞는 방법이 필요하다. 정답률이 너무 낮은 문제는 Teacher의 실패로 보고 제외하되, 그 비율을 기록해 데이터 분포 변화를 추적해야 한다.
 
 Reasoning Distillation에서 Verifier의 품질이 매우 중요한 이유다.
 
@@ -1741,7 +1795,17 @@ $$ \text{Distillation}\neq\text{Weight Pruning} $$
 
 Architecture 자체가 서로 달라도 Sequence-level Distillation은 가능하다.
 
-다만 둘은 다른 기법일 뿐 함께 쓰지 못하는 것은 아니다. 큰 모델을 Pruning해 Student의 초기 Weight를 만들고 Distillation으로 성능을 회복하는 조합도 흔하며, [@sec-train-distillation]에서 Llama 3.2와 Minitron 사례로 다룬다.
+R1의 Distillation은 규모와 결과를 함께 보는 것이 중요하다.
+
+- 학습 데이터는 약 80만 개로, Reasoning 약 60만 개와 비Reasoning 약 20만 개를 섞었다.
+- Student는 Qwen2.5-Math-1.5B·7B, Qwen2.5-14B·32B, Llama-3.1-8B, Llama-3.3-70B-Instruct다. Teacher의 Architecture와 Tokenizer가 다른 모델도 포함된다(Black-box KD의 사례, [@sec-kd-white-box-black-box]).
+- SFT만 했고 RL은 추가로 하지 않았다. 그런데도 같은 Qwen2.5-32B에 직접 대규모 RL을 한 모델보다 Distilled 모델의 추론 성능이 더 높았다고 보고했다.
+
+즉 "Teacher의 탐색 결과를 Sequence로 옮기는 것"만으로 상당한 Reasoning 성능이 전이된다. 다만 Teacher가 생성한 긴 CoT를 작은 Student가 그대로 따라 하면 형식만 모방하고 일반화하지 못할 수 있다. 2025년 이후 연구들은 수천 개 이하의 정제된 예제로도 형식이 전이된다는 결과(s1, LIMO)와, 작은 Student는 긴 CoT보다 짧거나 혼합된 CoT에서 더 잘 배운다는 결과를 함께 보고했다. Student 크기에 맞춰 CoT 길이와 난이도를 조정하는 것이 좋다.
+
+[DeepSeek-R1](https://arxiv.org/abs/2501.12948)의 Distillation 절과 [@sec-training-basics]의 "Reasoning 답변이 길어지기만 함" 실패 사례를 함께 읽으면 균형을 잡을 수 있다.
+
+다만 둘은 다른 기법일 뿐 함께 쓰지 못하는 것은 아니다. 큰 모델을 Pruning해 Student의 초기 Weight를 만들고 Distillation으로 성능을 회복하는 조합도 흔하며, [@sec-infer-pruning-distillation]에서 Llama 3.2와 Minitron 사례로 다룬다.
 
 ## 11. Self-Distillation
 
@@ -1796,13 +1860,13 @@ $$ \boxed{ \theta_T^{(t)} =m\theta_T^{(t-1)} +(1-m)\theta_S^{(t)} } $$
 #### EMA Teacher의 Weight 변화
 
 ```{ojs}
-viewof ema_m = Inputs.range([0.5, 0.99], {value: 0.9, step: 0.01, label: "EMA momentum", format: (x) => x.toFixed(3)})
+viewof ema_m = Inputs.range([0.5, 0.999], {value: 0.9, step: 0.001, label: "EMA momentum", format: (x) => x.toFixed(3)})
 ```
 
 ```{ojs}
 {
-  const steps = d3.range(0, 121);
-  const studentAt = (t) => (t < 30 ? 0 : t < 70 ? 1 : 0.4) + 0.15 * Math.sin(0.9 * t);
+  const steps = d3.range(0, 201);
+  const studentAt = (t) => (t < 50 ? 0 : t < 120 ? 1 : 0.4) + 0.15 * Math.sin(0.9 * t);
   let teacher = studentAt(0);
   const rows = steps.flatMap((t) => {
     const s = studentAt(t);
@@ -1812,7 +1876,7 @@ viewof ema_m = Inputs.range([0.5, 0.99], {value: 0.9, step: 0.01, label: "EMA mo
       {step: t, w: teacher, who: "EMA Teacher"}
     ];
   });
-  return Plot.plot({
+  return html`${Plot.plot({
     height: 260,
     marginLeft: 50,
     marginBottom: 42,
@@ -1820,11 +1884,13 @@ viewof ema_m = Inputs.range([0.5, 0.99], {value: 0.9, step: 0.01, label: "EMA mo
     y: {label: "Weight 값", grid: true},
     color: {legend: true, domain: ["Student", "EMA Teacher"]},
     marks: [Plot.line(rows, {x: "step", y: "w", stroke: "who", strokeWidth: 2})]
-  });
+  })}${simCards([["유효 평균 기간 ≈ 1/(1−m)", `${Math.round(1 / (1 - ema_m))} step`]])}`;
 }
 ```
 
-Momentum이 높을수록 Teacher가 Student의 급격한 Weight 변화를 느리게 반영한다. 단일 가상 파라미터의 변화 예시다.
+Momentum이 높을수록 Teacher가 Student의 급격한 Weight 변화를 느리게 반영한다. $m=0.999$면 유효 평균 기간이 약 1,000 Step이고, $m=0.9$면 약 10 Step이다. 단일 가상 파라미터의 변화 예시다.
+
+같은 구조는 Mean Teacher, BYOL, DINO 같은 Self-supervised 학습에서도 Teacher 역할로 쓰인다.
 
 PyTorch 구현:
 
@@ -1862,6 +1928,12 @@ BatchNorm buffer나 분산 Sharded parameter가 존재한다면 추가적인 처
 
 새로운 데이터, Augmentation, Teacher가 활용하는 추가 Context, 검증 과정 등이 없다면 단순히 자신의 오류를 강화할 수도 있다.
 
+여기서 "Teacher가 활용하는 추가 Context"는 Context Distillation이라는 구체적인 방법을 가리킨다. 같은 모델에 긴 System Prompt나 Few-shot 예시, 검색 문서를 넣은 것을 Teacher로 두고, Context 없이 같은 질문에 답하는 모델을 Student로 학습한다(Askell et al. 2021; Snell et al. 2022).
+
+$$ \min_\theta\ D_{KL}\big(p_\theta(\cdot\mid c,x)\,\|\,p_\theta(\cdot\mid x)\big) $$
+
+Teacher와 Student가 같은 Weight에서 출발하므로 새로운 지식을 넣는 것이 아니라, Prompt에 있던 행동 지침을 Weight로 옮기는 것이다. 추론 시 긴 Prompt를 넣지 않아도 되므로 Prefill 연산과 KV Cache가 줄어든다([@sec-llm-inference], [@sec-serving-engine]). [@sec-agent-context-engineering]의 Context Engineering과도 연결되며, Prompt를 매 요청마다 반복하는 비용이 큰 Serving에서 특히 유용하다.
+
 ### 11.4 Catastrophic Forgetting 방지와의 관계
 
 기존 모델을 Teacher로 고정하고 새로운 Task를 학습하는 Student에 KD loss를 적용할 수 있다.
@@ -1871,6 +1943,10 @@ $$ \boxed{ \mathcal L= \mathcal L_{\text{new task}} +\lambda D_{KL}(p_{\text{old
 이렇게 하면 새로운 Task를 학습하면서 기존 모델의 출력 분포에서 지나치게 벗어나는 것을 제한할 수 있다.
 
 이것이 다음 Chapter의 Model Specialization 및 Continual Learning과 연결되는 핵심이다.
+
+이 식은 Learning without Forgetting(LwF, Li & Hoiem 2016)으로 알려져 있다. [@sec-model-specialization]이 같은 형태를 Catastrophic Forgetting 완화 관점에서 다시 다룬다.
+
+KL의 방향도 용도에 따라 다르다. LwF는 기존 모델을 기준으로 $D_{KL}(p_{\text{old}}\|p_{\text{new}})$를 쓰지만, RLHF의 Reference-policy penalty는 $D_{KL}(p_\theta\|p_{\text{ref}})$, 즉 반대 방향을 쓴다. 전자는 기존 분포가 높은 영역을 Student가 놓치지 않게 하고, 후자는 새 Policy가 Reference에서 벗어나는 것을 벌점으로 준다.
 
 다만 새로운 Task 데이터에 대해서만 KL을 적용하면 기존 일반 능력을 충분히 보존하지 못할 수 있다. 기존 Domain을 대표하는 Replay data도 중요하다.
 
@@ -1911,7 +1987,7 @@ Apple의 [Distillation Scaling Laws](https://arxiv.org/abs/2502.08606)(Busbridge
 
 ## 12. Diffusion Step Distillation
 
-FLUX.2 Klein 4B처럼 4-step 정도로 이미지를 생성하는 모델을 이해하는 데 필요한 내용이다.
+[FLUX.2 \[klein\]](https://bfl.ai/blog/flux2-klein-towards-interactive-visual-intelligence)의 Step-distilled 변형처럼 적은 step으로 이미지를 생성하는 모델을 이해하는 데 필요한 내용이다. Klein은 4-step으로 증류한 변형과 증류하지 않은 Base 변형을 함께 제공한다.
 
 LLM의 Knowledge Distillation이 주로 모델 크기나 Token당 연산량을 줄이는 데 사용된다면, Diffusion에서는 **동일한 모델 크기를 유지하면서 반복 실행 횟수를 줄이는 것**도 중요한 목표다.
 
@@ -1946,6 +2022,8 @@ $$ 64\rightarrow32\rightarrow16 \rightarrow8\rightarrow4\rightarrow2\rightarrow1
 ### 12.2 Flow Matching 관점에서의 Step Distillation
 
 FLUX 계열과 같은 Flow 기반 모델을 이해하려면 ODE 관점이 유용하다.
+
+이 장은 [@sec-arch-diffusion]과 같이 $t=1$이 Noise, $t=0$이 Data이고 Euler step의 $h<0$이 감소 방향인 관례를 쓴다. Velocity $v=\epsilon-x_0$와 Noise prediction의 관계도 그 절에서 정의한다. 이 장의 $v_T$는 Teacher의 Velocity다.
 
 $$ \frac{dx_t}{dt}=v_\theta(x_t,t,c) $$
 
@@ -2013,6 +2091,18 @@ $$ v_{\text{target}} =\frac12 \left[ v_T(x_t,t) +v_T(x_1,t+h) \right] $$
 
 기존 모델의 Sampling step을 무작정 줄이는 것과 큰 Step을 수행하도록 모델 자체를 학습시키는 것은 다르다.
 
+큰 Step에서 오차가 커지는 이유는 궤적의 곡률이다. Euler는 현재 위치의 접선으로 다음 점을 근사하므로, 궤적이 휘어 있으면 Step이 클수록 실제 경로에서 벗어난다. Reflow는 Teacher의 궤적을 따라가며 (Noise, Data) 쌍을 다시 만들고 그 쌍을 잇는 직선을 학습해 궤적을 곧게 편다. InstaFlow 등이 이 방식을 few-step 생성에 썼다. 궤적이 직선에 가까워지면 단순 Euler도 큰 Step에서 정확해진다.
+
+앞의 Student는 $(x_t,t)$만 입력으로 받으므로 학습한 Step 크기 $2h$에서만 맞는다. Step 크기를 조건으로 받는 Shortcut Model은 $v_\theta(x_t,t,d)$처럼 $d$를 추가 입력해, 한 모델이 여러 Step 크기에서 목표 이동을 내도록 학습한다. 여기서 $d>0$은 $t$가 줄어드는 방향의 Step 크기다. 이 장의 관례에서 $v$는 $t$가 증가하는(Noise 쪽) 방향이므로, $t-d$로 가려면 $v$를 빼야 한다.
+
+$$ x_{t-d}=x_t-d\,v_\theta(x_t,t,d) $$
+
+MeanFlow는 한 구간의 평균 Velocity를 직접 학습한다.
+
+$$ u(z_t,r,t)=\frac{1}{t-r}\int_r^t v(z_s,s)\,ds $$
+
+여기서 $z_s$는 $s=t$에서 $z_t$를 지나는 궤적이다. $r<t$이고 $u$는 $t$가 증가하는 방향의 평균 Velocity다. $t$에서 $r$로 이동할 때는 $x_r=x_t-(t-r)\,u(z_t,r,t)$를 쓴다. 두 방법 모두 "한 번의 호출로 더 큰 구간을 이동"한다는 점에서 Step Distillation의 연장이고, 궤적 곡률과 Step 크기 조건을 명시적으로 다룬다. Shortcut과 MeanFlow 식은 원 논문의 전체 학습 목적과 가중치를 재현하지 않은 단순화한 형태다.
+
 위 수식은 Flow 기반 Step Distillation을 이해하기 위한 단순화된 Euler 예제이며, 특정 FLUX 모델의 실제 학습 레시피를 재현한 것은 아니다.
 
 ### 12.3 Consistency Models
@@ -2030,6 +2120,17 @@ $$ \boxed{ f_\theta(x_t,t) \approx f_\theta(x_s,s) } $$
 $$ \mathcal L_{\text{consistency}} =d\left( f_\theta(x_t,t), f_{\bar\theta}(\hat x_s,s) \right) $$
 
 여기서 $\hat x_s$는 Teacher solver 등으로 계산한 인접 Trajectory point이며, $\bar\theta$는 Target network를 나타낸다.
+
+학습 방법은 Teacher가 필요한지에 따라 나뉜다.
+
+| 구분 | 인접 점 $\hat x_s$를 만드는 방법 | Teacher | 특징 |
+| --- | --- | --- | --- |
+| Consistency Distillation(CD) | 사전학습된 Teacher의 ODE Solver 사용 | 필요 | 기존 모델을 few-step으로 압축 |
+| Consistency Training(CT) | 현재 모델의 Euler step으로 근사 | 불필요 | 처음부터 학습, Teacher 없이 가능 |
+
+CD는 경계 조건 $f_\theta(x_\epsilon,\epsilon)=x_\epsilon$을 만족해야 한다. 이를 위해 skip connection으로 $x_\epsilon$ 항을 더하는 Skip parameterization을 쓴다. $x_\epsilon$은 $\epsilon$만큼 Noise가 남은 아주 작은 시간의 상태다. 학습 후에는 여러 Step을 이어 붙이는 Multi-step Consistency Sampling으로 품질을 높일 수 있다.
+
+LCM은 CD를 Latent 공간에 적용한 것이고, LCM-LoRA는 그 학습을 LoRA로 옮겨 적은 비용으로 적용한다. 연속 시간으로 확장한 sCM(2024)은 이산 Timestep 사이를 연속적으로 다뤄 Step 수 선택의 자유도를 높인다. 이 절의 방법들은 [@sec-kd-references] 논문 표와 함께 읽으면 계보가 정리된다.
 
 ### 12.4 Distribution Matching과 Adversarial Distillation {#sec-kd-distribution-matching-adversarial-distillation}
 
@@ -2125,15 +2226,17 @@ viewof diff_teacher = Inputs.range([1, 100], {value: 28, step: 1, label: "Teache
 viewof diff_student = Inputs.range([1, 50], {value: 4, step: 1, label: "Student NFE"})
 viewof diff_ms = Inputs.range([10, 1000], {value: 150, step: 10, label: "모델 1회 실행 시간 (ms)"})
 viewof diff_fixed = Inputs.range([0, 5000], {value: 600, step: 50, label: "Text encoder / VAE 등 고정 비용 (ms)"})
+viewof diff_cfg = Inputs.toggle({label: "Teacher가 CFG 사용 (Step당 호출 2배)", value: false})
 ```
 
 ```{ojs}
 {
-  const tT = (diff_fixed + diff_teacher * diff_ms) / 1000;
+  const teacherCalls = diff_teacher * (diff_cfg ? 2 : 1);
+  const tT = (diff_fixed + teacherCalls * diff_ms) / 1000;
   const tS = (diff_fixed + diff_student * diff_ms) / 1000;
   const rows = [
     {model: "Teacher", part: "고정 비용", s: diff_fixed / 1000},
-    {model: "Teacher", part: "Denoising", s: (diff_teacher * diff_ms) / 1000},
+    {model: "Teacher", part: "Denoising", s: (teacherCalls * diff_ms) / 1000},
     {model: "Student", part: "고정 비용", s: diff_fixed / 1000},
     {model: "Student", part: "Denoising", s: (diff_student * diff_ms) / 1000}
   ];
@@ -2151,15 +2254,18 @@ viewof diff_fixed = Inputs.range([0, 5000], {value: 600, step: 50, label: "Text 
     ]
   });
   return html`${chart}${simCards([
+    ["Teacher 실제 호출", `${teacherCalls}회`],
     ["Teacher", `${tT.toFixed(2)} s`],
     ["Student", `${tS.toFixed(2)} s`],
-    ["NFE 감소 배수", `${(diff_teacher / diff_student).toFixed(2)}×`],
+    ["NFE 감소 배수", `${(teacherCalls / diff_student).toFixed(2)}×`],
     ["전체 추론 Speedup", `${(tT / tS).toFixed(2)}×`]
   ])}`;
 }
 ```
 
 Teacher와 Student의 모델 1회 실행 비용이 같다는 가정이다.
+
+CFG를 쓰는 Teacher는 Conditional과 Unconditional을 각각 계산하므로 Step당 모델 호출이 2회다. 28 Step이면 실제 NFE는 56이다. Guidance Distillation은 이 두 호출을 Student 한 번으로 접는 것이므로, Step Distillation과 효과가 다르다. 계산기에서 CFG를 켜면 Teacher 시간이 두 배가 되어 Speedup이 커지는데, 그만큼 Guidance Distillation이 줄여야 할 몫이 크다는 뜻이다. FLUX.1 [dev]는 Guidance scale을 입력으로 받는 Guidance-distilled 모델이고, FLUX.1 [schnell]은 1\~4 Step용 LADD 모델이다.
 
 [@sec-distributed-basics]에서 공부한 Amdahl's Law와 동일한 원리가 적용된다.
 
@@ -2372,6 +2478,21 @@ $$ [B,S,V]\rightarrow[C,V] $$
 
 실제 Peak memory를 줄이려면 Activation checkpointing, custom autograd, fused linear loss 또는 적절한 chunk-wise backward 설계가 필요하다.
 
+이때 앞에서 유도한 닫힌 형태의 Gradient가 해법의 핵심이다. Logit $z$에 대한 Gradient가 $(q-p)/\tau$로 정해져 있으므로, 모든 Logit을 저장한 뒤 Backward에서 계산할 필요가 없다. Chunk마다 Logit을 만들고 곧바로 Hidden과 LM Head Weight에 대한 Gradient로 바꾼 뒤 Logit을 버린다.
+
+```python
+# chunk: [C, H], W_lm: [V, H], p_chunk: [C, V]
+z = chunk @ W_lm.T                      # [C, V]
+log_q = torch.log_softmax(z / tau, dim=-1)
+q = log_q.exp()
+g = (q - p_chunk) / tau                 # dL/dz, [C, V]
+grad_hidden += g @ W_lm                 # [C, H]
+grad_W += g.T @ chunk                   # [V, H]
+loss += (q * (log_q - log_p_chunk)).sum()  # keep scalar only
+```
+
+`p_chunk`는 Teacher 분포이고, `grad_hidden`과 `grad_W`는 누적한다. Logit과 Softmax 확률을 동시에 들고 있지 않으므로 Peak memory가 $O(BSV)$에서 $O(CV)$로 줄어든다. Liger Kernel의 Fused Linear Cross-Entropy·JSD와 Cut Cross-Entropy가 이 원리를 쓴다. 직접 구현할 때는 Softmax의 수치 안정성을 위해 Chunk 안에서 Max를 빼고, `logsumexp`를 Teacher Target과 공유해야 한다.
+
 이것이 단순히 Loop로 분할하는 것과 메모리 효율적인 Kernel을 구현하는 것의 차이다.
 
 ### 13.5 Tensor Parallel Vocabulary Distillation
@@ -2417,6 +2538,10 @@ $$ \boxed{ L=\operatorname{AllReduce}_{\text{sum}}(L_i) } $$
 이렇게 하면 전체 Vocabulary Logit을 모든 GPU에 All-Gather할 필요가 없다.
 
 Teacher와 Student의 Vocabulary shard 배치가 일치한다는 가정이 필요하며, 실제 Backward에는 Autograd-aware collective 또는 직접 구현한 Gradient 처리가 필요하다.
+
+Teacher Logit도 Vocabulary로 Shard되어 있다면 Student와 같은 방식으로 $p_j$를 정규화해야 한다. Teacher Logit을 $u_j$라 하면 Teacher shard의 Local max와 sum을 All-Reduce해 Global $m_T$, $s_T$를 만든 뒤 $p_j=e^{u_j-m_T}/s_T$를 계산한다. 두 모델의 Shard 경계가 다르면 Token ID를 기준으로 재배치하거나 공통 범위만 사용한다.
+
+Global $m_T$, $s_T$를 한 번 구한 뒤에는 Backward Gradient $(q_j-p_j)/\tau$를 각 Rank가 자기 Shard에서 Local로 계산할 수 있다. $p_j$가 이미 정규화되어 있으므로 추가 All-Reduce가 필요 없다. "직접 구현한 Gradient 처리"란 이 Local 계산과 Shard별 Weight Gradient accumulation을 뜻한다. [@sec-distributed-operations]의 Vocabulary Parallelism과 [@sec-tensor-parallelism]의 Vocabulary Parallel Cross-Entropy 구현을 함께 읽으면 좋다.
 
 ## 14. Offline Logit Cache와 분산 Distillation 시스템
 
@@ -2494,7 +2619,16 @@ viewof cache_k = Inputs.range([1, 512], {value: 64, step: 1, label: "Top-K"})
 
 하지만 Top-K만 저장하고 그 안에서 Softmax를 다시 계산하면 Teacher의 원래 확률 분포가 변경된다.
 
-### 14.4 Tail Probability 보존
+예를 들어 원래 확률이 40/25/15/20%이고 Top-3를 저장하면, 남은 20%를 버리고 다시 정규화해 50/31.25/18.75%가 된다. 꼬리 Token은 확률이 0이 되어 Student가 그 안의 확률 배분에 대해 아무 신호도 받지 못한다. 이것이 결정적 Top-K 절단의 편향이다.
+
+이를 줄이는 방법이 두 가지 있다.
+
+- **Tail bucket:** [@sec-kd-tail-probability]에서처럼 꼬리 전체를 하나의 Bucket으로 묶어 질량을 보존한다.
+- **Sampling 기반 Sparse target:** Teacher 분포에서 Token을 무작위로 뽑아 저장하고 중요도 가중치를 곱해, 기대값이 전체 KL과 같아지게 한다. Sparse Logit Sampling 계열 연구가 이 방향을 다뤘다. 저장 개수는 Top-K와 비슷하지만 어떤 Token이 뽑힐지가 매번 달라진다.
+
+어느 쪽이든 Logit만 저장하면 정규화 상수 $\sum_j e^{u_j}$가 사라진다. Log-probability나 `logsumexp`를 함께 저장해야 $p_{\text{tail}}=1-\sum_{i\in K}p_i$를 복원할 수 있다. [@sec-kd-tail-probability]의 Bucket 계산이 성립하려면 이 값이 Cache에 있어야 한다.
+
+### 14.4 Tail Probability 보존 {#sec-kd-tail-probability}
 
 Teacher의 Top-K Token 집합을 $K$라고 하면:
 
@@ -2584,14 +2718,18 @@ viewof bw_k = Inputs.radio([32, 64, 128, 256], {value: 64, label: "압축된 Tar
   const V = 128256;
   const full = (bw_r * V * 2 * 8) / 1e9;
   const topk = (bw_r * bw_k * (4 + 2) * 8) / 1e9;
+  const sampled = (bw_r * 4 * 8) / 1e6;
   return simCards([
     ["Full BF16 logits", `${full.toFixed(2)} Gbps`],
-    ["Top-K ID + BF16 값", `${topk.toFixed(3)} Gbps`]
+    ["Top-K ID + BF16 값", `${topk.toFixed(3)} Gbps`],
+    ["샘플 Token logprob 1개 (FP32)", `${sampled.toFixed(2)} Mbps`]
   ]);
 }
 ```
 
 Vocabulary=128256, 프로토콜 및 기타 metadata 제외. Top-K 압축에는 학습 신호 손실이라는 Trade-off가 존재한다.
+
+샘플 Token logprob만 보내는 방식은 Token당 값 하나면 되므로 대역폭이 사실상 무시할 수준이다. 대신 위치마다 Token 하나로 KL을 추정하므로 분산이 크고, 같은 품질을 얻으려면 Rollout을 더 많이 해야 한다([@sec-kd-on-policy-implementation]). 전체 Logit, Top-K, 샘플 Token은 "전송량 ↔ 분산"의 Trade-off다.
 
 따라서 Teacher와 Student를 별도 GPU Pool에 배치하는 경우에는 단순한 모델 연산량뿐 아니라 Target 전송 비용까지 고려해야 한다.
 

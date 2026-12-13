@@ -1598,7 +1598,60 @@ $$ S_{\max}= \frac{L+C}{\max(L,C)} $$
 
 Load와 Compute 시간이 동일할 때 최대 2배에 접근할 수 있다.
 
-이것은 [@sec-gpu-roofline]에서 배운 Roofline Model의 시간 하한과 연결된다.
+이것은 [@sec-gpu-roofline]에서 배운 Roofline Model의 시간 하한과 연결된다. Tile이 $N$개이면 전체 Load 시간은 $NL$, 전체 Compute 시간은 $NC$이므로 겹칠 수 있는 Pipeline의 하한은 $\max(NL,NC)$에 가깝다. Roofline의 $\max(Q/BW,F/P_{\text{peak}})$와 같은 구조다.
+
+#### Stage가 2개보다 많이 필요한 이유
+
+지금까지의 모델은 Load 시간 $L$과 Compute 시간 $C$만 쓴다. 이 모델에서 Buffer가 2개면 $L+C+(N-1)\max(L,C)$를 항상 달성하므로 Stage를 3개 이상 늘릴 이유가 없다. 실제로는 Load에 걸리는 Latency $\Lambda$가 전송 시간 $L$보다 길고, 여러 Load를 겹쳐 발행할 수 있다.
+
+Global Memory Load를 발행한 뒤 데이터가 도착하기까지 수백~수천 Cycle이 걸린다. 반면 같은 Load가 대역폭을 점유하는 시간은 그보다 짧다. Compute 하나가 끝나기 전에 여러 Tile의 Load를 미리 발행해 두지 않으면, 데이터가 도착할 때까지 Compute Lane이 빈다.
+
+정상상태에서 Tile 하나를 처리하는 주기 $t_{\text{steady}}$는 다음 세 조건을 모두 만족해야 한다.
+
+- Compute: $t_{\text{steady}}\geq C$
+- Load 대역폭: $t_{\text{steady}}\geq L$
+- Latency: $(S-1)t_{\text{steady}}\geq\Lambda$
+
+Stage $S$에서 Load $S-1$개를 동시에 진행시키고 다른 제약이 없다는 이상적인 모델에서는 세 조건을 합치면
+
+$$ t_{\text{steady}}=\max\left(C,\ L,\ \frac{\Lambda}{S-1}\right) $$
+
+이다. Compute Lane과 Load 대역폭의 활용률은 각각 $U_{\text{compute}}=C/t_{\text{steady}}$, $U_{\text{load}}=L/t_{\text{steady}}$다. Latency가 더 이상 병목이 되지 않는 데 필요한 Stage 수는 $t_0=\max(C,L)$로 두고
+
+$$ S_{\text{need}}=\left\lceil\frac{\Lambda}{t_0}\right\rceil+1 $$
+
+이다. $\Lambda=600$, $L=100$, $C=200$ Cycle이면 $S=2$일 때 $t_{\text{steady}}=600$, $U_{\text{compute}}=33\%$이고, $S=3$이면 $t_{\text{steady}}=300$, $U_{\text{compute}}=67\%$, $S=4$면 $t_{\text{steady}}=200$, $U_{\text{compute}}=100\%$다. $S=2$에서는 Compute가 200 Cycle 일하고 400 Cycle 쉬지만, $S=3$에서는 여러 Load가 겹쳐 발행되므로 대기가 100 Cycle로 줄어든다.
+
+이 모델은 Load Engine 하나가 Tile을 하나씩 전송하고, Load를 가능한 한 일찍 발행하며, Tile 수 $N$이 충분히 크고 다른 Stall이 없다고 가정한다. $\Lambda=L$이고 $S=2$이면 $t_{\text{steady}}=\max(L,C)$가 되어 [@sec-kernel-double-buffering-analysis]의 $L+C+(N-1)\max(L,C)$와 같아진다. 실제 $\Lambda$는 $L$보다 큰 경우가 많으므로 [@sec-kernel-double-buffering-analysis]의 이상적 모델은 Latency가 이미 숨겨진 경우에 해당한다.
+
+#### Pipeline Stage Calculator
+
+Load Latency $\Lambda$, 전송 $L$, Compute $C$, Stage $S$의 정상상태 모델 · Load는 가능한 한 일찍 발행
+
+```{ojs}
+viewof ps_lat = Inputs.range([100, 1200], {value: 600, step: 50, label: "Load Latency Λ (Cycle)"})
+viewof ps_load = Inputs.range([10, 500], {value: 100, step: 10, label: "Tile Load 전송 L (Cycle)"})
+viewof ps_comp = Inputs.range([50, 500], {value: 200, step: 25, label: "Tile Compute C (Cycle)"})
+viewof ps_stage = Inputs.range([2, 6], {value: 2, step: 1, label: "Pipeline Stage 수"})
+```
+
+```{ojs}
+{
+  const t0 = Math.max(ps_comp, ps_load);
+  const period = Math.max(t0, ps_lat / (ps_stage - 1));
+  const util = ps_comp / period;
+  const loadUtil = ps_load / period;
+  const need = Math.ceil(ps_lat / t0) + 1;
+  return html`${simCards([
+    ["정상상태 Tile 주기", `${period.toFixed(0)} Cycle`],
+    ["Compute Lane 활용률", `${(100 * util).toFixed(0)}%`],
+    ["Load 대역폭 활용률", `${(100 * loadUtil).toFixed(0)}%`],
+    ["Latency를 숨기는 Stage", `${need}`],
+    ["Stage 부족분", `${Math.max(0, need - ps_stage)}`],
+    ["Tile당 유휴 Cycle", `${Math.max(0, period - ps_comp).toFixed(0)}`]
+  ])}<p>Stage를 늘리면 주기가 줄지만 Buffer가 차지하는 Shared Memory가 늘어 Occupancy가 낮아진다.</p>`;
+}
+```
 
 ### 9.3 Double Buffering {#sec-kernel-double-buffering}
 
@@ -1612,11 +1665,11 @@ Load와 Compute 시간이 동일할 때 최대 2배에 접근할 수 있다.
 
 Ampere에서는 `cp.async` 명령어를 활용해 Global Memory에서 Shared Memory로 데이터를 비동기적으로 복사할 수 있다.
 
-일반적인 Load/Store 경로에서 중간 Register를 거치는 부담도 줄일 수 있다.
+일반적인 Load/Store 경로에서 중간 Register를 거치는 부담도 줄일 수 있다. `cp.async.commit_group`은 Load 묶음을 만들고 `cp.async.wait_group`은 도착을 기다린다. Stage 수만큼 묶음을 미리 발행한 뒤 가장 오래된 묶음부터 기다리는 구조다.
 
 Hopper의 TMA(Tensor Memory Accelerator)는 다차원 Tensor의 데이터 이동을 보다 전문적인 하드웨어 기능으로 처리할 수 있다([@sec-kernel-hopper-tensor-core]).
 
-Triton의 `num_stages`라는 설정은 이러한 Software Pipelining과 관련된 중요한 컴파일 옵션이다.
+Triton의 `num_stages`는 Loop 안의 `tl.load`를 몇 Iteration 앞서 발행할지 정하는 Software Pipelining 깊이에 해당하는 컴파일 옵션이다.
 
 다만 Stage 수를 증가시키면 Buffer를 더 많이 사용하므로 Shared Memory 사용량이 증가할 수 있다. 여기서 다시 Occupancy와 Trade-off가 발생한다.
 
@@ -1984,6 +2037,14 @@ TTIR에서는 Tensor 수준의 연산을 표현하고, TTGIR에서는 해당 Ten
 - CTA(Block) 내부 Warp들의 배치
 - 어느 차원을 우선적으로 배치하는지
 
+이 값을 실제 원소 격자로 풀면 다음과 같다. `sizePerThread`, `threadsPerWarp`, `warpsPerCTA`를 차원별로 곱하면 Layout 하나가 덮는 Tile 크기가 나온다.
+
+$$ \text{shape}=[1\times4\times4,\ 4\times8\times1]=[16,32] $$
+
+Thread 수는 $4\times8\times4=128$개이고, Thread 하나가 $1\times4=4$개 원소를 가지므로 $128\times4=512$개로 16×32 Tile과 일치한다. `order=[1,0]`은 열 차원을 먼저 배치한다는 뜻이므로, Thread 하나의 4개 원소는 같은 행에서 연속된다. FP32라면 16 Byte이므로, 주소가 16 Byte 경계에 정렬되어 있고 Compiler가 Vectorization을 선택하면 `LDG.E.128` 같은 128-bit Load가 생성될 수 있다. Mask나 Stride 때문에 연속성이 깨지거나 정렬을 보장할 수 없으면 더 작은 단위의 Load로 나뉠 수 있다. [@sec-kernel-cuda-triton]의 "1,024개 원소를 128 Thread가 나누어 처리"는 이 16×32 Tile이 행 방향으로 두 번 반복된 경우다.
+
+Tile보다 큰 Tensor는 이 Pattern을 차원 방향으로 반복해 덮는다. 이때 `#mma`, `#dot_op`, `#shared`처럼 연산에 맞는 다른 Layout이 필요해지고, `convert_layout`은 Layout 조합에 따라 Shared Memory를 거치는 왕복을 만들 수 있다. 같은 변환이 Warp Shuffle이나 즉시 변환으로 처리되는 경우도 있으며, 비용은 Layout과 Backend에 따라 다르다. [@sec-kernel-fusion-slow]의 "비효율적인 Layout 변환"은 이런 비용이 커지는 경우를 가리킨다. 최신 Triton은 여러 Layout을 Linear Layout 하나로 표현하는 방향으로 바뀌고 있으나, `sizePerThread`·`threadsPerWarp`·`warpsPerCTA`의 의미는 그대로 유지된다.
+
 Triton을 깊이 공부할 때는 단순히 Python DSL을 작성하는 수준을 넘어 **TTGIR Layout과 실제 SASS를 연결해서 이해하는 것**이 중요하다.
 
 ## 12. Triton Kernel 직접 구현
@@ -2009,6 +2070,20 @@ print(torch.cuda.is_available())
 print(torch.cuda.get_device_name())
 print(triton.__version__)
 ```
+
+::: {.callout-note title="GPU가 없을 때"}
+
+`TRITON_INTERPRET=1`을 설정하면 Triton Kernel을 CPU에서 NumPy로 해석 실행할 수 있다.
+
+```bash
+TRITON_INTERPRET=1 python add.py
+```
+
+속도는 느리지만 Mask, Index 계산, 경계 처리가 맞는지 GPU 없이 확인할 수 있다. Kernel 안에서는 `tl.device_print("x", x)`, `tl.static_print(...)`, `tl.static_assert(cond)`로 값을 찍고 가정을 검사한다. CUDA Kernel의 잘못된 메모리 접근은 `compute-sanitizer --tool memcheck ./transpose`로 확인한다.
+
+Triton이 컴파일한 결과는 기본적으로 `~/.triton/cache`에 남는다. 캐시를 다른 곳에 두려면 `TRITON_CACHE_DIR`을 지정한다. [@sec-kernel-aot-jit-compilation]에서 본 JIT Compilation의 Cache다.
+
+:::
 
 ### 12.2 Vector Addition
 
@@ -2386,7 +2461,25 @@ Program ID를 적절하게 매핑하면 인접한 Block들이 동일한 입력 T
 
 이것이 Triton 공식 Matrix Multiplication Tutorial에서 Grouped Ordering을 사용하는 이유 중 하나다.
 
-[@sec-kernel-block-tile]에서는 Block Tile의 Intensity가 Ridge Point보다 낮은데도 대형 GEMM이 Compute-bound가 되는 이유를, 동시에 실행되는 Block 묶음이 DRAM에서 볼 때 큰 Tile 하나처럼 동작한다는 점으로 설명했다. Grouped Ordering은 이 묶음을 정사각에 가깝게 만들어 $I_{\text{DRAM}}$을 높인다. 위 시뮬레이터에서 Program 9개를 처리한 시점을 보면 Row-major는 입력 Tile 8개(A 2개, B 6개)가 필요하고 Grouped Ordering은 6개(A 3개, B 3개)가 필요하다. 같은 연산을 하면서 DRAM에서 가져와야 하는 입력 Tile이 25% 줄어든 것이다.
+[@sec-kernel-triton-matmul-implementation]에서는 2차원 Grid를 썼으므로 Grouped Ordering을 적용하려면 Grid를 1차원으로 바꾸고 Program ID에서 Tile 좌표를 계산해야 한다. Triton Tutorial의 Mapping은 다음과 같다.
+
+```python
+pid = tl.program_id(0)
+num_pid_m = tl.cdiv(M, BLOCK_M)
+num_pid_n = tl.cdiv(N, BLOCK_N)
+num_pid_in_group = GROUP_M * num_pid_n
+group_id = pid // num_pid_in_group
+first_pid_m = group_id * GROUP_M
+group_size_m = min(num_pid_m - first_pid_m, GROUP_M)
+pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+pid_n = (pid % num_pid_in_group) // group_size_m
+```
+
+`GROUP_M`은 한 번에 묶을 출력 Tile 행 수다. Wrapper의 Grid도 `(triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N),)`로 1차원이 된다. `GROUP_M=1`이면 Row-major와 같고, 값을 키우면 정사각에 가까운 묶음이 만들어진다.
+
+시뮬레이터의 Program 진행 값은 한 Wave에 동시에 실행되는 Block 수로 놓고 읽으면 된다. [@sec-kernel-wave-quantization-tail-effect]에서 본 것처럼 실제 Block은 Wave 단위로 배치되므로, Program 9개가 아니라 Wave 하나(예: RTX 3090의 82개)가 필요로 하는 A 행과 B 열 Tile 수가 L2 재사용량을 결정한다.
+
+[@sec-kernel-block-tile]에서는 Block Tile의 Intensity가 Ridge Point보다 낮은데도 대형 GEMM이 Compute-bound가 되는 이유를, 동시에 실행되는 Block 묶음이 DRAM에서 볼 때 큰 Tile 하나처럼 동작한다는 점으로 설명했다. Grouped Ordering은 이 묶음을 정사각에 가깝게 만들어 $I_{\text{DRAM}}$을 높인다. 시뮬레이터가 6×6 Tile로 작아 Program 9개를 기준으로 비교했지만, 실제로는 Wave 하나의 Block 수를 기준으로 읽는다. Program 9개를 처리한 시점에서 Row-major는 입력 Tile 8개(A 2개, B 6개)가 필요하고 Grouped Ordering은 6개(A 3개, B 3개)가 필요하다. 같은 연산을 하면서 DRAM에서 가져와야 하는 입력 Tile이 25% 줄어든 것이다.
 
 ## 14. Auto-tuning {#sec-kernel-auto-tuning}
 
@@ -2565,6 +2658,23 @@ BATCH_BUCKETS = [
 
 Padding 비용과 컴파일 재사용 효과를 비교하여 적절한 Bucket을 결정하는 것이 중요하다.
 
+`@triton.autotune`의 `key=["M", "N", "K"]`를 그대로 두면 Continuous Batching에서 M이 바뀔 때마다 모든 Configuration을 다시 컴파일하고 측정한다. 위 Bucket 권고를 코드로 옮기려면 Wrapper에서 M을 Bucket 값으로 올리고, `key`에는 원래 M 대신 Bucket을 넣는다.
+
+다음은 전달 방식을 보여 주는 의사 코드다.
+
+```text
+@triton.autotune(configs=configs, key=["M_BUCKET", "N", "K"])
+@triton.jit
+def matmul_kernel(..., M_BUCKET, ...):
+    ...
+
+M_BUCKET = triton.next_power_of_2(m)
+```
+
+Triton은 `constexpr`가 아닌 정수 인자도 값이 1인지, 16의 배수인지에 따라 별도 Kernel로 특수화한다. Stride나 크기가 이 조건을 넘나들면 예상하지 못한 재컴파일이 생긴다. 자주 바뀌는 인자는 `@triton.jit(do_not_specialize=["stride_m"])`처럼 특수화에서 제외한다.
+
+Auto-tuning은 같은 Kernel을 여러 번 실행한다. 출력에 누적하는 Kernel(Split-K의 `tl.atomic_add` 등)은 이전 실행의 값이 남아 결과가 틀릴 수 있으므로, `triton.autotune(..., reset_to_zero=["c_ptr"])`로 출력을 초기화하거나 `restore_value`로 원래 값을 복원한다. 어떤 Configuration이 선택됐는지는 `TRITON_PRINT_AUTOTUNING=1`로 확인할 수 있다.
+
 또한 Auto-tuning은 성능 최적화 도구이지 정확성 검증 도구는 아니다. 모든 Configuration이 올바른 결과를 생성하는지 별도로 검증해야 한다.
 
 ## 15. Kernel Fusion도 같은 원리다
@@ -2604,7 +2714,7 @@ FP32 원소 하나를 기준으로 scale과 bias의 읽기 비용을 무시하�
 
 물론 실제 DRAM 접근량은 Cache Hit 여부에 따라 달라진다.
 
-## 16. Kernel Fusion
+## 16. Kernel Fusion {#sec-kernel-fusion}
 
 Kernel Fusion은 AI 모델 최적화에서 매우 실용적인 기술이다.
 
@@ -2639,6 +2749,12 @@ $$ t_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
 Fusion은 데이터 이동량뿐 아니라 Kernel Launch 횟수도 줄일 수 있다.
 
 작은 Tensor에서는 Launch Overhead의 감소가 특히 중요할 수 있다.
+
+$\tau$는 GPU Kernel Launch 기준 약 3~5 μs이고, PyTorch Eager에서 연산 하나를 발행하는 CPU Overhead는 약 5~20 μs다. 후자는 GPU가 놀고 있어도 CPU가 다음 연산을 준비하느라 생기는 비용이다. $\tau=5$ μs, $BW=1$ TB/s를 넣으면 Launch Overhead 절감 $2\tau$와 메모리 이동 절감 $16N/BW$가 같아지는 원소 수는
+
+$$ N^*=\frac{2\tau BW}{16}\approx6.3\times10^5 $$
+
+이다. FP32라면 약 2.5 MB보다 작은 Tensor에서는 Fusion의 이득 가운데 Launch Overhead 감소가 더 크고, 그보다 크면 메모리 이동량 감소가 더 크다. [@sec-kernel-torch-compile-comparison]에서 쓰는 $N=2^{24}$(FP32 64 MiB) 예에서는 Unfused가 $3\tau+24N/BW\approx0.42$ ms, Fused가 $\tau+8N/BW\approx0.14$ ms로 약 3배 차이가 날 것으로 예상한다. 실제 값은 측정으로 확인한다.
 
 ### 16.3 실제 Triton Fusion 구현
 
@@ -2689,7 +2805,7 @@ def fused(x, scale, bias):
 
 이 예제에서는 Scale과 Bias를 컴파일 시점 상수로 처리했다. 값이 자주 변경되는 서비스에서는 매번 특수화된 Kernel이 생성되지 않도록 Runtime Scalar로 전달하는 방법도 고려해야 한다.
 
-### 16.4 RMSNorm 구현 원리
+### 16.4 RMSNorm 구현 원리 {#sec-kernel-rmsnorm}
 
 LLM에서 많이 사용하는 RMSNorm을 생각해 보자.
 
@@ -2774,7 +2890,21 @@ rmsnorm_kernel[(rows,)](
 
 매우 큰 Hidden Dimension에서는 Register Pressure나 Reduction 비용 때문에 다른 분할 방식이 필요할 수 있다.
 
-### 16.5 Fusion이 오히려 느려지는 경우
+#### Reduction은 어떻게 실행될까
+
+`tl.sum(x * x, axis=0)`은 하나의 명령어가 아니다. Thread가 가진 원소를 먼저 더하고, Warp 안에서는 Shuffle 명령으로 Thread 사이를 합친 뒤, 여러 Warp에 걸친 합은 Shared Memory를 통해 모은다. Warp 하나의 Reduction은 다음 CUDA Code와 같은 Butterfly Pattern이다.
+
+```cpp
+for (int offset = 16; offset > 0; offset >>= 1) {
+    val += __shfl_xor_sync(0xffffffff, val, offset);
+}
+```
+
+32개 Thread가 5단계(16, 8, 4, 2, 1)를 거치면서 모든 Thread가 전체 합을 갖게 된다. BLOCK이 1,024개 원소라면 Thread 하나가 8개를 먼저 더하고, 32개 Thread의 Shuffle 결과를 Shared Memory에 모아 Warp 간 합을 한 번 더 한다. "Reduction 비용"은 이 Shuffle과 Shared Memory 왕복, 그리고 `__syncthreads` 대기를 가리킨다.
+
+Fused RMSNorm이 빠른 이유도 여기에 있다. 분리 구현은 `x²`, `mean`, `rsqrt`, `x × rstd`, `× w`의 Kernel 5개가 각각 입력과 출력을 HBM에 읽고 쓰므로 최소 5번의 왕복이 생긴다. Fused Kernel은 `x`를 한 번 읽고 `y`를 한 번 쓰며, 중간값은 Register와 Shared Memory에만 둔다. 모든 원소를 두 번만 옮기는 것이다. Softmax의 Max 빼기와 Online 버전은 [@sec-arch-online-softmax]에서 다룬다.
+
+### 16.5 Fusion이 오히려 느려지는 경우 {#sec-kernel-fusion-slow}
 
 Fusion에도 Trade-off가 존재한다.
 
@@ -2807,6 +2937,8 @@ Kernel 작성 언어는 개발자가 직접 지정하는 단위로 구분할 수
 | Triton | Program 하나가 처리하는 Tile ([@sec-kernel-cuda-triton]) | Thread 배치, Layout, Shared Memory 변환 |
 
 위에서 아래로 갈수록 개발자가 쓰는 코드는 짧아지고 제어할 수 있는 범위는 줄어든다. 다만 이 순서는 대략적인 경향이며, 같은 도구 안에서도 하위 수준 기능이 열려 있다. 예를 들어 Triton은 [@sec-kernel-hopper-tensor-core]에서 본 것처럼 저수준 언어인 Gluon을 따로 두고 있다.
+
+이 밖에 NVIDIA의 [cuTile Python](https://github.com/NVIDIA/cutile-python)은 CUDA Tile IR 위에서 Tile 단위 Kernel을 Python으로 작성하고, PyTorch의 [Helion](https://github.com/pytorch/helion)은 PyTorch에 가까운 고수준 Code를 Triton Code로 Compile한다. 두 도구도 개발자가 직접 지정하는 단위를 기준으로 위 표와 같은 방식으로 비교할 수 있으나, 버전과 지원 범위는 빠르게 바뀌므로 도입 전에 저장소를 확인한다.
 
 #### CUTLASS와 CuTe
 
@@ -2937,7 +3069,24 @@ TorchInductor는 여러 연산을 Fusion하거나 Triton Kernel을 생성할 수
 
 모든 연산을 Triton으로 바꾸는 것은 아니다.
 
-### 18.2 직접 비교하기
+`torch.compile()`은 `mode`에 따라 최적화 전략이 달라진다.
+
+| Mode | 특징 | 관련 절 |
+| --- | --- | --- |
+| `default` | Fusion과 Kernel 생성을 기본으로 수행 | [@sec-kernel-fusion] |
+| `reduce-overhead` | CUDA Graph로 Launch Overhead를 줄임 | [@sec-kernel-cuda-graph-kernel-fusion] |
+| `max-autotune` | Triton GEMM Template과 cuBLAS를 측정해 더 빠른 쪽을 고름 | [@sec-kernel-auto-tuning] |
+| `max-autotune-no-cudagraphs` | `max-autotune`과 같지만 CUDA Graph를 쓰지 않음 | [@sec-kernel-cuda-graph-kernel-fusion] |
+
+`max-autotune`은 [@sec-kernel-auto-tuning]의 절차를 PyTorch 수준에서 다시 하는 것이고, `reduce-overhead`는 같은 CUDA Graph를 자동으로 적용하는 것이다. CUDA Graph의 동작과 제약은 [@sec-serve-cuda-graph]에서 다룬다. 두 Mode 모두 Shape가 바뀌면 다시 Compile하거나 Graph를 다시 Capture하므로, [@sec-kernel-auto-tuning-practice]에서 본 Bucket 문제가 여기서도 똑같이 나타난다. Graph Break와 재컴파일은 다음 명령으로 확인한다.
+
+```bash
+TORCH_LOGS="graph_breaks,recompiles" python compile_test.py
+```
+
+CUDA Graph는 고정 Shape와 고정 메모리 주소를 요구하므로 Continuous Batching과 충돌한다. 이 문제는 [@sec-serve-cuda-graph-batching]에서 다룬다.
+
+### 18.2 직접 비교하기 {#sec-kernel-torch-compile-comparison}
 
 ```python
 import torch
@@ -3307,6 +3456,8 @@ gpu-roofline-lab/
 - [ ] Roofline 기반 성능 보고서 작성
 
 #### 단계별 기록 항목
+
+Fused Softmax는 [@sec-arch-online-softmax]와 Triton 공식 Fused Softmax Tutorial을 참고한다. Max 빼기, 누적합, 온라인 보정을 직접 구현해 보면 [@sec-kernel-rmsnorm]에서 다룬 Reduction 비용이 어디서 생기는지 확인할 수 있다.
 
 특히 추천하는 실습은 **동일한 GEMM을 Naive CUDA → Shared Memory CUDA → Tensor Core CUDA → Triton → Auto-tuned Triton 순서로 구현하는 것**이다.
 

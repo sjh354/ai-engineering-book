@@ -239,6 +239,16 @@ LLM Agent 시스템에서 발생하는 실패는 다음과 같이 나눌 수 있
 
 단순한 Retry는 네트워크 오류에는 유효하지만 잘못된 계획에는 효과가 없을 수 있다.
 
+이 표는 시스템 관점의 분류다. 실제 Multi-Agent 실행 기록 1,600여 개를 분석한 MAST(Multi-Agent System Failure Taxonomy, Cemri et al., 2025, [*Why Do Multi-Agent LLM Systems Fail?*](https://arxiv.org/abs/2503.13657))는 실패를 14개 유형, 3개 범주로 나눈다. v3 기준 비중과 대응 개념은 다음과 같다.
+
+| MAST 범주 | 대표 실패 유형 | 대응 개념 |
+|---|---|---|
+| System Design (약 44%) | 작업·역할 명세 위반, Step 반복, 종료 조건 미인지 | Planner 검증([@sec-mas-decomposition-criteria]), State Machine([@sec-mas-agent-state-machine]), Step Limit |
+| Inter-Agent Misalignment (약 32%) | Clarification 요청 실패, 정보 은닉, 다른 Agent 입력 무시, 추론-행동 불일치 | Message Schema([@sec-mas-agent-message-protocol]), Supervisor, 공유 Transcript |
+| Task Verification (약 24%) | 조기 종료, 검증 누락·불완전, 잘못된 검증 | Evaluator([@sec-mas-debate-evaluator-optimizer]), Verifying([@sec-mas-agent-state-machine]), 외부 Test·Verifier([@sec-sw-testing]) |
+
+특히 검증 범주는 비중이 작아 보이지만 "조기 종료"와 "검증 누락"이 함께 들어 있어, Agent가 스스로 끝났다고 판단하는 지점을 Runtime이 통제해야 한다는 [@sec-mas-agent-state-machine]의 설계와 직접 연결된다. MAST의 범주 이름과 비중은 논문 버전에 따라 조금씩 다르므로, 인용할 때는 버전을 함께 밝힌다.
+
 ## 3. 신뢰성 패턴 {#sec-sw-reliability}
 
 위 표의 Infrastructure Failure와 Resource Failure는 코드로 대응 방법을 정할 수 있는 실패다. 이 절은 외부 LLM API를 호출하는 코드에 넣는 다섯 가지 패턴 가운데 Retry, Timeout, Circuit Breaker, Fallback을 다루고, 나머지 하나인 Idempotency는 [@sec-sw-idempotency]에서 다룬다. 예제는 `reliability.py` 하나에 모았고, 마지막에 전체 코드를 싣는다.

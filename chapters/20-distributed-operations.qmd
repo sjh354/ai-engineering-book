@@ -409,6 +409,8 @@ NCCL은 메시지 크기에 따라 Algorithm과 Protocol을 변경할 수 있으
 | `NCCL_ALGO`           | 통신 Algorithm 제한             |
 | `NCCL_PROTO`          | 통신 Protocol 제한              |
 | `NCCL_TOPO_DUMP_FILE` | Topology 정보 저장              |
+| `NCCL_NET_GDR_LEVEL`  | GPUDirect RDMA를 허용할 PCIe 거리 |
+| `NCCL_MIN_CTAS` / `NCCL_MAX_CTAS` | 통신 Kernel이 쓸 CTA(Channel) 수 범위 (2.17 이상) |
 
 예를 들어:
 
@@ -578,6 +580,16 @@ HBM 및 Network의 Byte당 연산량이 동일한 비율로 변화한다고 가�
 
 GPU의 Tensor Core 성능이 아무리 높더라도 GPU 간 통신이 병목이면 그 성능을 활용할 수 없다.
 
+실제 Parallelism에 적용하면 다음과 같다. 먼저 $P_{\text{peak}}$를 100% 달성하고, 통신을 전혀 숨기지 않으며, 링크가 이상적 대역폭 $B_{\text{network}}$를 낸다는 기준선을 둔다. DP에서 GPU당 Step 연산량을 $F\approx6P_mN_{\text{tok}}$, Gradient 통신량을 $V_{\text{comm}}\approx2P_mb_g$라 하면 $I_{\text{comm}}\approx3N_{\text{tok}}/b_g$다. $b_g$는 Parameter 하나의 Gradient Byte 수이고, $N_{\text{tok}}$은 GPU당 Step Token 수다. BF16($b_g=2$)이면 $1.5N_{\text{tok}}$ FLOPs/Byte다. $P_{\text{peak}}=1{,}000$ TFLOPS, $B_{\text{network}}=50$ GB/s, 달성 효율 $\eta_c=1$, Overlap $o=0$을 가정하면 통신에 묶이지 않기 위해 $I_{\text{comm}}\gtrsim P_{\text{peak}}/B_{\text{network}}=20{,}000$이 필요하므로, GPU당 Step에 약 13,000 Token 이상이 있어야 한다([@sec-mdp-gpu-token]).
+
+TP의 Forward 한 Layer에서는 $F\approx24BSH^2/T$, 통신량 $V_{\text{comm}}\approx4\frac{T-1}{T}BSHb$이므로 $I_{\text{comm}}\approx\frac{6H}{(T-1)b}$다. $H=4{,}096$, $T=4$, BF16이면 약 4,096 FLOPs/Byte다. 같은 이상적 기준에서 NVLink 450GB/s의 Ridge Point는 $1{,}000/0.45\approx2{,}222$이므로 Compute-bound이고, 50GB/s 네트워크의 Ridge Point는 20,000이므로 서버 사이에 두면 통신이 병목이 된다. 이 비교는 [@sec-mdp-tp-comm-example]의 통신 시간 계산과 같은 결론이다.
+
+이 두 계산은 기준선이다. 실제 임계값은 달성 연산 효율 $\eta_c$(MFU), Overlap 비율 $o$(0은 Overlap 없음, 1은 완벽한 Overlap), 유효 대역폭 $B_{\text{eff}}$를 반영해
+
+$$ I_{\text{comm}}\gtrsim \frac{P_{\text{peak}}\,\eta_c\,(1-o)}{B_{\text{eff}}} $$
+
+로 비교해야 한다. $\eta_c$와 $o$는 요구 Intensity를 낮추고, $B_{\text{eff}}<B_{\text{network}}$는 높인다. 예를 들어 $\eta_c=0.4$, $o=0.5$, $B_{\text{eff}}=40$GB/s이면 DP 기준은 20,000에서 5,000으로 낮아진다(대역폭이 이상적인 50GB/s이면 4,000). 따라서 13,000 Token과 4,096 FLOPs/Byte는 이상적 기준선이며, 실제 배치에서는 측정한 MFU, Overlap, 유효 대역폭으로 다시 계산해야 한다.
+
 ### 2.2 LLM Decode에서 TP Scaling 시뮬레이션
 
 7B BF16 모델의 가중치 읽기 비용과 Tensor Parallelism의 통신 비용을 결합해 보자.
@@ -586,11 +598,14 @@ GPU의 Tensor Core 성능이 아무리 높더라도 GPU 간 통신이 병목이�
 
 7B BF16 · 32 Layers · Hidden Size 4096 · GPU당 HBM 2 TB/s
 
+앞 절의 Roofline은 H100급 HBM 3TB/s를, 이 시뮬레이터는 A100급 2TB/s를 가정한다. 같은 모델이라도 HBM 대역폭이 다르면 Weight Loading 시간이 달라지므로 두 절의 수치를 직접 비교할 때는 이 차이를 고려해야 한다.
+
 ```{ojs}
 viewof tp_size = Inputs.radio([1, 2, 4, 8, 16], {value: 4, label: "Tensor Parallel Size"})
 viewof tp_batch = Inputs.range([1, 256], {value: 1, step: 1, label: "Batch Size"})
 viewof tp_bw = Inputs.range([10, 900], {value: 50, step: 10, label: "Interconnect Bandwidth (GB/s)"})
-viewof tp_alpha = Inputs.range([0.5, 20], {value: 1.5, step: 0.5, label: "Ring Step Startup Latency (μs)"})
+viewof tp_alpha = Inputs.range([0.5, 20], {value: 1.5, step: 0.5, label: "Collective Startup Latency (μs)"})
+viewof tp_algo = Inputs.radio(["Ring", "One-shot"], {value: "Ring", label: "All-Reduce Algorithm"})
 ```
 
 ```{ojs}
@@ -598,13 +613,17 @@ viewof tp_alpha = Inputs.range([0.5, 20], {value: 1.5, step: 0.5, label: "Ring S
   const params = 7e9, bytesPerParam = 2, layers = 32, hidden = 4096, hbm = 2e12;
   const weightMs = (params * bytesPerParam / tp_size) / hbm * 1e3;
   const msg = tp_batch * hidden * bytesPerParam;
-  const ringUs = tp_size === 1 ? 0 : 2 * (tp_size - 1) * tp_alpha + 2 * (tp_size - 1) / tp_size * msg / (tp_bw * 1e9) * 1e6;
-  const commMs = 2 * layers * ringUs / 1e3;
+  const xferUs = msg / (tp_bw * 1e9) * 1e6;
+  const ringUs = tp_size === 1 ? 0 : 2 * (tp_size - 1) * tp_alpha + 2 * (tp_size - 1) / tp_size * xferUs;
+  const oneUs = tp_size === 1 ? 0 : tp_alpha + (tp_size - 1) * xferUs;
+  const algoUs = tp_algo === "One-shot" ? oneUs : ringUs;
+  const commMs = 2 * layers * algoUs / 1e3;
   const stepMs = weightMs + commMs;
   const singleMs = (params * bytesPerParam) / hbm * 1e3;
   const speedup = singleMs / stepMs;
   return html`<p>Weight Loading: ${weightMs.toFixed(2)} ms · Communication: ${commMs.toFixed(2)} ms</p>
   ${simCards([
+    [`Collective 하나 (${tp_algo})`, `${algoUs.toFixed(2)} μs`],
     ["Decode Step", `${stepMs.toFixed(2)} ms`],
     ["사용자당 생성 속도", `${(1000 / stepMs).toFixed(1)} tokens/s`],
     ["단일 GPU 대비 Speedup", `${speedup.toFixed(2)}×`],
@@ -613,9 +632,9 @@ viewof tp_alpha = Inputs.range([0.5, 20], {value: 1.5, step: 0.5, label: "Ring S
 }
 ```
 
-Layer당 두 번의 Ring All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정한다. KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다.
+Layer당 두 번의 All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정한다. KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다. Ring은 [@sec-comm-collective]의 식을, One-shot은 [@sec-comm-tensor-parallel-decode-latency]의 식을 쓴다.
 
-Startup Latency 기본값 1.5μs는 TP=4에서 Collective 하나가 [@sec-comm-tensor-parallel-decode-latency]과 같은 약 10μs가 되도록 잡은 값이다. Ring All-Reduce는 $2(N-1)$단계로 이루어지므로 TP=4에서는 $2\times3\times1.5=9$μs에 전송 시간이 더해진다. TP Size를 키우면 단계 수가 늘어나 Collective 하나의 지연 시간도 함께 커진다.
+Startup Latency 기본값 1.5μs는 TP=4 Ring에서 Collective 하나가 [@sec-comm-tensor-parallel-decode-latency]과 같은 약 10μs가 되도록 잡은 값이다. Ring All-Reduce는 $2(T-1)$단계로 이루어지므로 TP=4에서는 $2\times3\times1.5=9$μs에 전송 시간이 더해진다. Algorithm을 One-shot으로 바꾸면 같은 $\alpha$에서도 단계가 하나뿐이라 작은 메시지의 지연이 크게 줄어든다. TP Size를 키우면 Ring은 단계 수가 늘어나지만 One-shot은 $\alpha$ 항이 그대로다.
 
 이 시뮬레이터에서 TP Size를 증가시켜 보면 어느 순간부터 GPU를 추가해도 성능이 감소할 수 있다는 것을 확인할 수 있다.
 
@@ -705,6 +724,8 @@ viewof mfu_tps = Inputs.range([1000, 1000000], {value: 50000, step: 1000, label:
 ```
 
 Attention의 Sequence Length 의존 연산 등을 제외한 6P 근사다. Sparsity를 적용한 Peak FLOPS와 혼용하지 않아야 한다.
+
+긴 Sequence에서는 Attention 항을 무시할 수 없다. Token당 Attention FLOPs를 $12LHS$로 근사하는 방식이 널리 쓰인다. $L=32$, $H=4{,}096$, $S=8{,}192$인 7B 모델이면 $12\cdot32\cdot4{,}096\cdot8{,}192\approx1.3\times10^{10}$ FLOPs/Token으로, $6P_m\approx4.2\times10^{10}$의 약 30%다. 6P만으로 MFU를 계산하면 분자(모델 FLOPs)가 과소평가되어 MFU가 낮게 나온다. Attention 항을 포함하는 보정은 모델 구조와 Sequence Length에 의존하므로, 보고할 때 어떤 근사를 썼는지 밝혀야 한다.
 
 MFU는 GPU Utilization과 다르다.
 
@@ -1540,7 +1561,37 @@ Tensor 크기와 타입이 다르면 Hang이나 오류가 발생할 수 있고, 
 
 Collective Communication에서는 참여하는 Rank들의 호출 순서와 연산 종류, 호환되는 Shape 및 dtype이 일치해야 한다.
 
-### 13.1 Checkpoint 저장
+### 13.1 Collective는 CPU에서 비동기다
+
+NCCL Collective는 CPU 입장에서 비동기다. `dist.all_reduce`는 Stream에 작업을 넣고 바로 반환하므로, 잘못된 호출은 그 지점이 아니라 이후의 `.item()`, `torch.cuda.synchronize()`, 또는 다음 Collective에서 Hang으로 드러난다. 따라서 "멈춘 줄"의 코드만 보면 원인을 찾기 어렵다.
+
+Timeout과 진단 도구를 함께 켜 두면 원인 Rank를 빨리 찾을 수 있다.
+
+```python
+from datetime import timedelta
+
+dist.init_process_group(
+    backend="nccl",
+    timeout=timedelta(minutes=10),
+)
+```
+
+```bash
+TORCH_NCCL_ASYNC_ERROR_HANDLING=1 \
+TORCH_NCCL_TRACE_BUFFER_SIZE=2000 \
+TORCH_NCCL_DUMP_ON_TIMEOUT=1 \
+TORCH_DISTRIBUTED_DEBUG=DETAIL \
+torchrun --standalone --nproc-per-node=4 bench_allreduce.py
+```
+
+- `TORCH_NCCL_ASYNC_ERROR_HANDLING`은 Watchdog이 비동기 오류를 감지했을 때 Communicator를 중단할지 정한다.
+- `TORCH_NCCL_TRACE_BUFFER_SIZE`는 Flight Recorder의 Ring Buffer 크기다. 각 Rank의 마지막 Collective들을 기록한다.
+- `TORCH_NCCL_DUMP_ON_TIMEOUT`은 Timeout 시 Rank별 Trace를 File로 덤프한다.
+- `TORCH_DISTRIBUTED_DEBUG=DETAIL`은 Process Group 생성과 Collective 호출을 상세히 Logging한다.
+
+Flight Recorder Dump에는 Rank마다 Collective Sequence 번호가 있다. 한 Rank의 번호가 다른 Rank보다 앞서 있으면 그 Rank가 다음 Collective를 호출했는데 상대가 호출하지 않은 것이므로, 두 Rank의 마지막 일치 지점 다음 코드를 비교하면 원인을 찾을 수 있다. 환경변수 이름과 기본값은 PyTorch 버전에 따라 다르므로 [PyTorch NCCL 환경변수 문서](https://docs.pytorch.org/docs/main/torch_nccl_environment_variables.html)를 확인해야 한다.
+
+### 13.2 Checkpoint 저장
 
 DDP에서는 일반적으로 Rank 0의 모델과 Optimizer State를 저장할 수 있다.
 

@@ -226,18 +226,36 @@ vllm bench serve \
   --random-input-len 2048 \
   --random-output-len 256 \
   --num-prompts 200 \
+  --request-rate 10 \
+  --goodput ttft:500 tpot:50
+```
+
+설치한 vLLM 버전에 따라 CLI 옵션이 달라질 수 있으므로 `vllm bench serve --help`로 확인하면 된다. `--goodput`은 TTFT 500 ms, TPOT 50 ms를 SLO로 두고 그 안에 끝난 요청만 세어 Request Goodput을 출력한다([vLLM Bench Serve 문서](https://docs.vllm.ai/en/stable/cli/bench/serve)). [@sec-cluster-goodput]의 SLO 예시와 같은 값이다.
+
+Request Rate를 1 → 2 → 4 → 8 → 16 → 32 → 64로 바꾸면서 측정한다.
+
+각 실험에서 기록할 값은 TTFT, TPOT, ITL, Output Throughput, Request Goodput이다. KV Cache 사용률과 Preemption 횟수는 Benchmark 출력이 아니라 Server의 Prometheus Endpoint에서 읽는다. Metric 이름은 버전에 따라 바뀌므로 먼저 어떤 이름이 있는지 확인한다.
+
+```bash
+curl -s http://localhost:8000/metrics | grep -iE "kv_cache|preempt"
+```
+
+Prefix Cache 실험([@sec-cluster-recommended-experiments]의 체크리스트)에는 `random` Dataset 대신 공통 Prefix를 가진 Dataset을 쓴다. Prefix 512 Token, Suffix 128 Token, Prefix 5종이면 다음과 같다.
+
+```bash
+vllm bench serve \
+  --backend vllm \
+  --model Qwen/Qwen2.5-1.5B-Instruct \
+  --dataset-name prefix_repetition \
+  --prefix-repetition-prefix-len 512 \
+  --prefix-repetition-suffix-len 128 \
+  --prefix-repetition-num-prefixes 5 \
+  --prefix-repetition-output-len 128 \
+  --num-prompts 200 \
   --request-rate 10
 ```
 
-설치한 vLLM 버전에 따라 CLI 옵션이 달라질 수 있으므로 `vllm bench serve --help`로 확인하면 된다.
-
-Request Rate를 다음과 같이 바꾸면서 측정하자.
-
-```
-1 → 2 → 4 → 8 → 16 → 32 → 64
-```
-
-각 실험에서 기록할 값은 TTFT, TPOT, ITL, Output Throughput, Request Goodput, GPU Memory Usage, KV Cache Usage, Preemption 횟수다.
+`random` Dataset은 요청마다 Prefix가 거의 겹치지 않으므로 Prefix Cache 효과를 측정하기 어렵다.
 
 ### 3.3 GPU Profiling
 
@@ -402,7 +420,19 @@ Disaggregation이 유리하려면 Prefill과 Decode를 분리해서 얻는 이�
 
 전송과 계산을 overlap하거나 layer 단위로 KV Cache를 전달하는 방법도 존재한다.
 
-## 5. Inference에서의 Tensor Parallelism
+## 5. 클러스터 단위 Serving {#sec-cluster-cluster-serving}
+
+지금까지는 모델 하나가 GPU 한 장 또는 한 GPU Group에서 실행되는 경우를 주로 다루었다. 실제 서비스는 여러 모델 인스턴스를 클러스터에 배치하고 요청을 나눈다. 이때 세 가지가 추가로 필요하다.
+
+**인스턴스 내부 병렬화.** 70B Dense 모델이 한 GPU의 가용 메모리에 들어가지 않으면 TP로 나눌 수 있고, MoE 모델은 Expert를 EP로 나누면서 Attention에 DP를 적용하는 구성도 있다. 인스턴스 내부 병렬화는 [@sec-cluster-inference-tp]와 [@sec-cluster-dp-attention-wide-ep]에서 다룬다.
+
+**Prefix-aware Routing.** [@sec-serve-vllm-block-hash]에서 본 Block Hash처럼 Prefix Cache는 같은 인스턴스에 요청이 도착해야 적중한다. 여러 인스턴스에 요청을 무작위로 분산하면 같은 System Prompt가 인스턴스마다 중복 저장되고, 각 인스턴스의 Cache Hit 비율은 그만큼 낮아진다. Prefix-aware Router는 요청의 Prefix Hash를 보고 그 Prefix를 이미 가진 인스턴스로 보낸다. KV Cache 사용량과 Queue 길이를 함께 고려해 과부하를 피하는 부하 분산도 필요하다. NVIDIA Dynamo, llm-d, SGLang Router가 이 역할을 하는 구성 요소다(2026년 말 기준).
+
+**KV Cache 계층 저장.** GPU HBM이 부족할 때 KV Cache를 CPU Memory, SSD, 원격 Storage로 내려 두고 필요할 때 다시 올린다. LMCache, SGLang HiCache, Mooncake Store가 대표적인 구현이다. 긴 Context를 반복해서 읽는 Agent 워크로드에서는 Prefix Caching의 실질적인 확장이 된다. [@sec-serve-preemption]에서 본 KV Connector·Offloading과 같은 계층이다.
+
+이 세 가지는 서로 맞물린다. Prefix-aware Routing이 Cache Hit를 만들고, KV 계층 저장이 그 Cache를 GPU 밖으로 확장하며, 인스턴스 내부 TP·EP가 큰 모델을 한 인스턴스에 올린다.
+
+## 6. Inference에서의 Tensor Parallelism {#sec-cluster-inference-tp}
 
 학습과 추론에서 TP를 사용하는 이유에는 차이가 있다.
 
@@ -415,7 +445,7 @@ Disaggregation이 유리하려면 Prefill과 Decode를 분리해서 얻는 이�
 | 단일 요청 Latency 개선 | 부차적                | 중요        |
 | 주요 통신            | Forward + Backward | Forward   |
 
-### 5.1 Prefill
+### 6.1 Prefill
 
 Prefill에서는 여러 토큰을 한 번에 처리한다.
 
@@ -423,7 +453,7 @@ $$ M=B\times S $$
 
 큰 GEMM이 수행되기 때문에 연산량이 많다. TP를 통해 연산을 분할하면 Compute 시간 감소 효과를 얻을 수 있다.
 
-### 5.2 Decode {#sec-cluster-tp-decode}
+### 6.2 Decode {#sec-cluster-tp-decode}
 
 Decode에서는 각 Sequence가 보통 한 개의 새 토큰을 생성한다.
 
@@ -441,7 +471,11 @@ $$ 160\times10\mu s=1.6ms $$
 
 Weight 읽기나 실제 연산을 제외하고도 토큰당 1.6ms의 통신 시간이 발생하는 셈이다.
 
-### 5.3 TP vs 여러 모델 Replica
+이 값이 큰지 판단하려면 Weight 읽기 시간과 비교해야 한다. 70B BF16 모델은 약 140 GB이므로 TP=8이면 GPU당 17.5 GB를 읽는다. HBM 3.35 TB/s인 H100에서 $17.5\text{ GB}/3.35\text{ TB/s}\approx5.2$ms다. 통신 1.6ms는 이론적인 Weight 읽기 시간의 약 30%에 해당한다. 실제로는 HBM 읽기와 NCCL이 메모리·SM 자원을 나누어 쓰고, Kernel Launch와 $\alpha$ 지연도 더해지므로 이 비율은 달라진다. 그래도 "통신이 Weight 읽기의 몇 %인가"를 기준으로 TP Size를 판단할 수 있다.
+
+Decode처럼 메시지가 작을 때는 Ring All-Reduce의 $\alpha$ 항이 지배한다. 그래서 추론 엔진은 One-shot·Two-shot All-Reduce([@sec-comm-tensor-parallel-decode-latency])나 NVLS(NVLink SHARP)처럼 단계 수를 줄인 구현을 쓰고, All-Reduce 직후의 RMSNorm을 같은 Kernel에 융합해 Launch와 메모리 왕복을 줄인다. [@sec-comm-collective]에서 공부한 Collective 최적화가 실제 지연 시간으로 이어지는 지점이다.
+
+### 6.3 TP vs 여러 모델 Replica {#sec-cluster-tp-vs-replica}
 
 모델이 GPU 1개에 충분히 들어간다면 GPU 4개를 사용하는 두 가지 방법을 비교할 수 있다.
 
@@ -464,15 +498,62 @@ Serving에서는 다음 지표를 함께 비교해야 한다.
 
 TP가 단일 요청을 빠르게 처리한다고 해서 전체 서버의 Throughput도 반드시 좋아지는 것은 아니다.
 
-## 6. LLM Serving에서의 Pipeline Parallelism
+핵심 Trade-off는 Weight 복제와 KV Cache 용량이다. 모델이 GPU 한 개에 들어가면 Replica를 늘리는 쪽은 GPU 사이 통신 없이 요청을 병렬 처리할 수 있다. 실제 Throughput은 Batch 크기와 요청 분포에 따라 비교해야 한다. TP는 Weight를 나누어 GPU당 KV Cache에 쓸 수 있는 메모리를 늘리지만, 모델 인스턴스가 하나가 되고 Layer마다 Collective가 붙는다. 모델이 GPU 한 개에 들어가지 않으면 Replica 선택지 자체가 없다.
+
+#### TP vs Replica KV Cache 계산기
+
+```{ojs}
+viewof tpr_model = Inputs.radio(new Map([
+  ["7B BF16 — 16 GB", 16],
+  ["13B BF16 — 26 GB", 26],
+  ["70B BF16 — 140 GB", 140]
+]), {value: 16, label: "모델 크기"})
+viewof tpr_gpus = Inputs.radio([2, 4, 8], {value: 4, label: "GPU 수"})
+viewof tpr_mem = Inputs.radio([24, 48, 80, 141], {value: 80, label: "GPU당 메모리 (GB)"})
+viewof tpr_tp = Inputs.radio([1, 2, 4, 8], {value: 4, label: "Tensor Parallel Size"})
+viewof tpr_kv = Inputs.radio([64, 128, 256], {value: 128, label: "토큰당 KV Cache (KiB)"})
+viewof tpr_ctx = Inputs.radio([4096, 8192, 32768], {value: 8192, label: "Context Length"})
+```
+
+```{ojs}
+{
+  const valid = tpr_tp <= tpr_gpus && tpr_gpus % tpr_tp === 0;
+  if (!valid) {
+    return simCards([
+      ["구성 가능 여부", "불가"],
+      ["이유", "GPU 수가 TP Size로 나누어떨어져야 한다"]
+    ]);
+  }
+  const weights = tpr_model / tpr_tp;
+  const kvPerGpu = Math.max(0, tpr_mem - weights);
+  const totalKv = tpr_gpus * kvPerGpu;
+  const tokens = totalKv * 1e9 / (tpr_kv * 1024);
+  const seqs = tokens / tpr_ctx;
+  const instances = tpr_gpus / tpr_tp;
+  return simCards([
+    ["구성", `TP ${tpr_tp} × Replica ${instances}`],
+    ["GPU당 Weight", `${weights.toFixed(1)} GB`],
+    ["GPU당 KV Cache", `${kvPerGpu.toFixed(1)} GB`],
+    ["전체 KV Cache", `${totalKv.toFixed(0)} GB`],
+    ["최대 동시 Token", `${(tokens / 1e6).toFixed(2)}M`],
+    ["최대 동시 요청 (Context 기준)", `${Math.floor(seqs)}`]
+  ]);
+}
+```
+
+7B BF16(Weight 16 GB)을 80 GB GPU 4장에 올리고 토큰당 KV Cache를 128 KiB, Context를 8,192로 두면, TP=1·Replica 4는 GPU당 KV 64 GB로 전체 256 GB, TP=4는 Weight를 4 GB씩 나눠 GPU당 KV 76 GB로 전체 304 GB를 쓴다. Context 기준 최대 동시 요청은 각각 238개와 283개다. 다만 TP는 Layer마다 Collective를 붙이므로, 같은 KV 용량이면 Replica 쪽이 지연과 처리량에서 단순하다.
+
+Activation, CUDA Graph, 단편화, KV Cache Block 낭비는 제외했다. 토큰당 KV Cache는 모델 구조(Layer 수, KV Head 수, Head Dimension)에 따라 달라지므로 [@sec-serve-kv-cache]의 식으로 계산한 값을 넣어야 한다.
+
+## 7. LLM Serving에서의 Pipeline Parallelism
 
 학습뿐 아니라 [@sec-serving-engine]에서 배운 Model Serving에도 PP를 적용할 수 있다.
 
-### 6.1 Prefill
+### 7.1 Prefill
 
 여러 요청 또는 Chunked Prefill을 동시에 Pipeline에 투입하면 서로 다른 Stage가 서로 다른 요청을 처리할 수 있다.
 
-### 6.2 Decode
+### 7.2 Decode
 
 Autoregressive Decode에서는 다음 Token을 생성하기 위해 이전 Token의 전체 모델 Forward가 완료되어야 한다.
 
@@ -486,13 +567,25 @@ Autoregressive Decode에서는 다음 Token을 생성하기 위해 이전 Token�
 
 $$ M_{\text{KV},i} =2L_iBSh_{\text{KV,local}}d_hb $$
 
+Serving에서 PP를 고르는 기준은 "PP가 TP보다 항상 빠르다"가 아니라, 모델 크기·PP Degree $p$·동시 요청 수·Stage Balance·연결 속도의 조건에 따라 달라진다.
+
+| 항목 | PP가 유리할 수 있는 조건 | PP가 불리할 수 있는 조건 |
+| --- | --- | --- |
+| 단일 요청 Decode Latency | Latency보다 Throughput이 중요하거나, 여러 요청이 Stage를 채울 수 있을 때 | 단일 요청 TPOT가 중요할 때. Stage 수만큼 P2P Hop과 Kernel Launch가 직렬로 더해진다. |
+| 다중 요청 Throughput | 모델이 단일 GPU에 들어가지 않거나, TP를 노드 간으로 확장하는 비용이 PP 경계 P2P보다 클 때 | 모델이 한 GPU에 들어가거나, 동시 요청이 적어 Stage가 놀 때. 같은 GPU 수에서 PP가 항상 TP보다 빠른 것은 아니다. |
+| Pipeline을 채우는 조건 | 독립적인 요청 묶음이 이상적으로 $p$개 이상 동시에 진행될 때 | 동시 요청이 $p$보다 적으면 Bubble이 커진다. |
+| 노드 간 연결 | TP All-Reduce를 노드 간 느린 연결로 보내야 하는 구성 | NVLink 도메인 안에서 TP가 가능한데 PP를 써서 Bubble만 늘리는 구성 |
+| 메모리 | Weight와 KV Cache를 Stage별로 나눠야 할 때 | Stage Imbalance나 Activation 때문에 메모리 이점이 상쇄될 때 |
+
+Serving 엔진은 요청 Batch를 PP Rank에 나누어 넣어 Stage를 채운다. 동시 요청이 적은 저부하에서는 PP Efficiency가 낮고, 요청이 많은 시간대에는 Stage 활용률이 올라간다. 다만 모델이 단일 GPU에 들어가면 PP 없이 DP나 TP만 쓰는 편이 나을 수 있고, Stage 간 연산량이 크게 다르면 PP의 이론 처리량도 낮아진다.
+
 Serving에서 PP는 특히 모델 수용량과 다중 요청 처리량을 확장하는 데 유용하다.
 
-## 7. MoE Serving — Prefill과 Decode의 차이
+## 8. MoE Serving — Prefill과 Decode의 차이
 
 [@sec-serving-engine]에서 공부한 Model Serving Engine 관점으로 돌아가 보자.
 
-### 7.1 Prefill
+### 8.1 Prefill
 
 Prefill에서는 여러 Sequence의 Token을 한 번에 처리한다.
 
@@ -505,7 +598,7 @@ Prefill에서는 여러 Sequence의 Token을 한 번에 처리한다.
 - Dispatch Buffer Memory
 - Load Imbalance
 
-### 7.2 Decode {#sec-cluster-moe-decode}
+### 8.2 Decode {#sec-cluster-moe-decode}
 
 Decode에서는 Sequence 하나당 일반적으로 한 Token씩 처리한다.
 
@@ -523,7 +616,7 @@ Expert 하나당 평균적으로 Token 한 개만 처리한다.
 
 GPU의 Tensor Core Peak FLOPS를 활용하기 어려워지고 Weight Memory Bandwidth와 통신 Latency가 지배적인 병목이 될 수 있다.
 
-### 7.3 Batch가 증가하면 얼마나 많은 Expert가 활성화되는가?
+### 8.3 Batch가 증가하면 얼마나 많은 Expert가 활성화되는가?
 
 Token마다 $K$개의 Expert를 균등하게 선택하고 서로 다른 Token의 선택이 독립적이라고 가정하자.
 
@@ -583,7 +676,7 @@ Batch Size가 증가하면 거의 모든 Expert가 한 번 이상 사용될 수 
 
 물론 여러 Token이 동일한 Expert를 사용하면 Weight Reuse가 가능하므로 Batch 전체의 Weight Traffic이 Token 수에 선형 비례하는 것은 아니다.
 
-### 7.4 Serving 최적화 전략
+### 8.4 Serving 최적화 전략
 
 | 기술                            | 해결하려는 문제                 |
 | ----------------------------- | ------------------------ |
@@ -600,7 +693,7 @@ Batch Size가 증가하면 거의 모든 Expert가 한 번 이상 사용될 수 
 
 Expert Offloading은 전체 Weight를 GPU에 올릴 수 없을 때 사용할 수 있지만, PCIe를 통한 Weight 이동이 느리므로 Cache Miss가 발생하면 Latency가 크게 증가할 수 있다.
 
-### 7.5 DP Attention과 Wide EP {#sec-cluster-dp-attention-wide-ep}
+### 8.5 DP Attention과 Wide EP {#sec-cluster-dp-attention-wide-ep}
 
 [@sec-cluster-moe-decode]의 Decode 문제는 Expert당 Token 수 $n_e$가 너무 작다는 것이다. [@sec-ep-moe-roofline]의 Roofline에서 $AI_e\approx 2n_e/b$였으므로, $n_e$를 키우려면 한 번의 Expert GEMM에 모이는 Token 수, 즉 EP Group 전체의 Decode Batch를 키워야 한다.
 
@@ -699,7 +792,7 @@ viewof wep_q = Inputs.range([1, 256], {value: 8, step: 1, label: "EP Group GPU �
 
 [@sec-ep-expert-gemm-roofline]과 같은 Weight 중심 Roofline 모델이다. All-to-All 시간, Attention 연산, Redundant Expert는 제외했다.
 
-### 7.6 EPLB: Hot Expert 복제와 배치 {#sec-cluster-eplb-hot-expert}
+### 8.6 EPLB: Hot Expert 복제와 배치 {#sec-cluster-eplb-hot-expert}
 
 [@sec-ep-load-imbalance-straggler]에서 본 것처럼 GPU별 Load가 고르지 않으면 가장 많은 Assignment를 받은 GPU가 Straggler가 된다. Serving에서는 학습된 Router를 바꾸면 모델 출력이 달라지므로, Routing은 그대로 두고 GPU 쪽에서 Load를 맞춘다. DeepSeek이 공개한 [EPLB](https://github.com/deepseek-ai/EPLB)(Expert Parallelism Load Balancer)는 두 단계로 이 문제를 푼다.
 
@@ -729,7 +822,7 @@ Hierarchical 정책은 Expert Group 수가 노드 수로 나누어떨어질 때 
 
 vLLM은 `--enable-eplb`로 EPLB의 두 정책을 쓸 수 있고, 대규모 배포에서는 Redundant Expert 32개를 권한다. TensorRT-LLM의 Wide EP는 정적 EPLB와 Online EPLB를 모두 제공한다.
 
-### 7.7 Prefill과 Decode의 Dispatch 방식 {#sec-cluster-prefill-decode-dispatch}
+### 8.7 Prefill과 Decode의 Dispatch 방식 {#sec-cluster-prefill-decode-dispatch}
 
 Prefill과 Decode는 All-to-All의 성격도 다르다.
 
@@ -785,6 +878,34 @@ Decode에서 CPU가 Receive 크기를 받을 때까지 기다리면 Step마다 G
 정답: C. 32개
 
 해설([@sec-cluster-dp-attention-wide-ep]): $n_e=BqK/E=32\times32\times8/256=32$다. GPU당 Batch가 같아도 EP Group을 키우면 한 MoE Layer에 모이는 Token이 늘어 $n_e$가 $q$에 비례해 커진다.
+
+:::
+
+**4. 이 장의 7B 모델(Context 2,048에서 요청당 KV Cache 256 MiB)로 Context 4,096 요청 50개를 동시에 처리하려면 KV Cache가 얼마나 필요한가?**
+
+- 약 6.25 GiB
+- 약 12.5 GiB
+- 약 25 GiB
+- 약 50 GiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 25 GiB
+
+해설([@sec-cluster-queueing-theory]): Context 4,096의 KV Cache는 $256\text{ MiB}\times2=512\text{ MiB}$이고, 50개면 $50\times512\text{ MiB}=25\text{ GiB}$다.
+
+:::
+
+**5. 초당 20개의 요청이 도착하고 요청의 평균 체류 시간이 3초라면, Little's Law로 구한 시스템 내부 평균 요청 수는?**
+
+- 약 6.7
+- 20
+- 60
+- 3
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 60
+
+해설([@sec-cluster-queueing-theory]): $L=\lambda W=20\times3=60$이다. 이 요청들이 모두 Context 2,048의 KV Cache(256 MiB)를 가지면 $60\times256\text{ MiB}=15\text{ GiB}$가 필요하다.
 
 :::
 

@@ -109,7 +109,7 @@ $$ \boxed{g_{\text{global}}=\frac1N\sum_r g_r} $$
 
 즉, 각 GPU에서 계산한 Gradient를 평균 내면 하나의 GPU에서 전체 Batch를 처리한 것과 수학적으로 동일한 Gradient를 얻을 수 있다.
 
-단, Local Batch의 크기와 Loss 정규화가 동일하다는 가정이다. 부동소수점 연산 순서, Dropout, BatchNorm 등에 의해 실제 결과는 달라질 수 있다.
+단, Local Batch의 크기와 Loss 정규화가 동일하다는 가정이다. 부동소수점 연산 순서, Dropout, BatchNorm 등에 의해 실제 결과는 달라질 수 있다. LLM처럼 Sequence마다 유효 Token 수가 다른 경우에는 이 가정이 깨진다. Token 수로 가중한 정규화는 [@sec-dp-loss-normalization]에서 다룬다.
 
 #### DDP Gradient Synchronization 실험
 
@@ -305,6 +305,20 @@ Bucket이 너무 작으면 통신 시작 비용이 증가하고, 너무 크면 B
 
 `gradient_as_bucket_view=True`를 사용하면 Gradient가 통신 Bucket의 메모리를 직접 참조하게 하여 별도의 Gradient 복사본을 줄일 수 있다.
 
+#### DDP 주요 옵션
+
+DDP는 Gradient를 World Size로 나누어 평균 내므로, 각 Rank의 Loss가 같은 방식으로 정규화되어 있다는 전제가 있다. 이 전제가 깨지는 경우는 [@sec-dp-loss-normalization]에서 다룬다. 실무에서 자주 만나는 옵션은 다음과 같다.
+
+| 옵션 | 언제 쓰는가 | 비용·주의점 |
+| --- | --- | --- |
+| `find_unused_parameters=True` | 조건부 분기, MoE Router처럼 Step마다 Gradient를 받지 않는 Parameter가 있을 때 | 매 Iteration Graph를 탐색해 느려진다. 가능하면 모든 Parameter가 Gradient를 받도록 모델을 고치는 편이 낫다 |
+| `static_graph=True` | 위 경우가 첫 Iteration 이후 고정되어 있을 때 | Graph가 바뀌면 오류가 난다. 불필요한 Graph 탐색을 줄일 수 있다 |
+| `broadcast_buffers=True` (기본값) | BatchNorm의 Running Statistics처럼 Buffer를 모든 Rank에서 같게 유지할 때 | Step마다 Buffer를 Broadcast하는 통신이 추가된다. Transformer에는 BatchNorm이 없어 보통 영향이 없다 |
+| `gradient_as_bucket_view=True` | Gradient 메모리와 복사 비용을 줄이고 싶을 때 | Gradient가 Bucket 메모리를 참조하므로 `zero_grad(set_to_none=False)` 사용 시 주의한다 |
+| Communication Hook (`register_comm_hook`) | Gradient 압축이나 All-Reduce 대체가 필요할 때 | BF16·FP16 압축, PowerSGD Low-rank 압축 등이 있다. 압축률과 수렴의 Trade-off를 측정해야 한다 |
+
+BatchNorm을 쓰는 Multi-GPU 학습에서는 Rank별 통계가 달라질 수 있다. 전역 Batch 통계가 필요한 경우 `SyncBatchNorm`을 고려한다. `broadcast_buffers`는 Running Statistics Buffer를 동기화하지만 각 Rank의 Batch 통계를 합산하지는 않는다. Transformer 기반 LLM에서 흔히 쓰는 LayerNorm·RMSNorm은 BatchNorm과 다른 방식으로 정규화한다.
+
 ### 1.4 Gradient Accumulation
 
 GPU 메모리가 부족해서 한 번에 Batch 32를 처리하지 못한다고 가정하자.
@@ -318,8 +332,8 @@ PyTorch에서는 `.backward()`를 호출할 때 기존 `.grad`에 새로운 Grad
 ```python
 optimizer.zero_grad(set_to_none=True)
 
-for micro_batch in micro_batches:
-    output = model(micro_batch)
+for inputs, target in micro_batches:
+    output = model(inputs)
     loss = criterion(output, target)
     (loss / accumulation_steps).backward()
 
@@ -331,6 +345,8 @@ optimizer.step()
 #### Global Batch Size 공식
 
 $$ \boxed{B_{\text{global}}=D\times B_{\mu}\times K} $$
+
+이 식은 모든 Microbatch의 크기와 Loss 정규화가 같다는 가정이다. Variable Length Batch에서는 Sequence마다 유효 Token 수가 달라지므로, Global Batch를 Sequence 수로만 세면 Gradient의 가중치가 어긋난다. 이때는 [@sec-dp-loss-normalization]에서 설명하는 Token 가중 정규화를 함께 적용해야 한다.
 
 #### Global Batch Size 계산기
 
@@ -1072,9 +1088,12 @@ DTensor(
 | Shape 관리    | 상대적으로 복잡                   | 원본 논리적 Shape 유지                  |
 | Prefetch 제어 | 기존 정책 기반                   | 세밀한 제어 가능                        |
 | Checkpoint  | State Dict 정책              | DTensor 및 Distributed Checkpoint |
+| 현재 상태       | Deprecated·유지보수             | 권장                               |
 | 신규 프로젝트     | 기존 코드 유지 시                 | 우선 검토할 방식                        |
 
 FSDP2는 Parameter의 표현 방식과 메모리 관리 방식을 개선한 구현이다. 단순히 FSDP1보다 항상 빠르다는 의미는 아니다.
+
+PyTorch의 FSDP2 Tutorial은 FSDP1(`FullyShardedDataParallel`)을 Deprecated로 표시하고 FSDP2로의 이전을 안내한다. `torch.distributed.fsdp.fully_shard` Import 경로는 PyTorch 2.6부터 제공되므로, 그 이전 버전에서는 `torch.distributed._composable.fsdp` 경로를 써야 한다. [@sec-dp-training-script]의 Import도 PyTorch 2.6 이상을 전제한다.
 
 ## 4. 통신량과 성능의 수학적 분석
 
@@ -1177,9 +1196,9 @@ $$ \beta=\frac1{\text{Bandwidth}} $$
 
 FSDP에서 Transformer Block마다 두 번의 All-Gather와 한 번의 Reduce-Scatter가 발생한다고 가정하면,
 
-$$ t_{\text{comm}}\approx 3L(N-1)\alpha+ \frac{N-1}{N}(2M_w+M_g)\beta $$
+$$ t_{\text{comm}}\approx 3N_g(N-1)\alpha+ \frac{N-1}{N}(2M_w+M_g)\beta $$
 
-$L$은 FSDP 통신 Group의 수다.
+$N_g$는 FSDP 통신 Group의 수다. Layer 수 $L$과는 다른 기호이므로 혼동하지 않는다.
 
 여기서 매우 중요한 결론이 나온다.
 
@@ -1460,23 +1479,48 @@ fully_shard(model, mesh=mesh)
 
 #### Hybrid Sharding Group 설계
 
-70B Model · 64 GPUs · 16 Bytes/Param
+70B Model · 64 GPUs (8 Nodes × 8 GPUs) · 16 Bytes/Param
 
 ```{ojs}
-viewof hsdp_shard = Inputs.radio([4, 8, 16, 32, 64], {value: 8, label: "Sharding Group 크기"})
+viewof hsdp_shard = Inputs.radio([2, 4, 8], {value: 8, label: "Node 내부 Sharding Group 크기 (2·4·8)"})
 ```
 
 ```{ojs}
 {
-  const p = 70, gpus = 64;
+  const p = 70, gpus = 64, nodes = 8, gpusPerNode = 8;
+  const model = 16 * p;                 // GB, 16 bytes per parameter
+  const bf16 = 2 * p;                   // GB, one BF16 copy of parameters
+  const shard = hsdp_shard;
+  const valid = shard > 0 && shard <= gpusPerNode && gpusPerNode % shard === 0;
+  if (!valid) {
+    return simCards([
+      ["이 계산기에서 지원하지 않는 Shard 크기", shard],
+      ["이유", "Shard Group이 Node 경계를 넘으면 Node 내부/Node 간 통신을 나누는 이 근사가 성립하지 않는다"]
+    ]);
+  }
+  const replica = gpus / shard;
+  const nvlink = 450, ib = 50;          // GB/s, per GPU, unidirectional
+  const intra = 3 * (shard - 1) / shard * bf16 / nvlink;
+  const inter = nodes > 1 ? 2 * (nodes - 1) / nodes * (bf16 / shard) / ib : 0;
+  const globalFsdp = 3 * (gpus - 1) / gpus * bf16 / ib;
   return simCards([
-    ["Replica Group 수", gpus / hsdp_shard],
-    ["GPU당 Model State", `${(16 * p / hsdp_shard).toFixed(1)} GB`]
+    ["Replica 수", replica],
+    ["GPU당 Model State", `${(model / shard).toFixed(1)} GB`],
+    ["Node 내부 통신 (NVLink)", `${intra.toFixed(2)} s`],
+    ["Node 간 통신 (IB)", `${inter.toFixed(2)} s`],
+    ["Step당 통신 합계", `${(intra + inter).toFixed(2)} s`],
+    ["Global FSDP (IB 기준)", `${globalFsdp.toFixed(2)} s`]
   ]);
 }
 ```
 
+이 계산기는 **Node당 GPU 8개, 8 Node**를 가정한다. Shard Group이 Node 하나 안에 들어가려면 Shard 크기가 Node당 GPU 수의 약수여야 하므로 2·4·8만 허용한다. 8을 넘거나 8을 나누지 못하는 값은 Shard Group이 Node 경계를 넘어 Node 내부 통신과 Node 간 통신의 구분이 달라지므로, 이 단순 근사 대신 실제 Group 배치와 Topology를 반영해야 한다. Node당 GPU 수가 다른 클러스터는 `gpusPerNode`와 `nodes`를 그에 맞게 바꿔야 한다.
+
+Node 내부 통신은 Parameter All-Gather 2회와 Gradient Reduce-Scatter 1회, Node 간 통신은 같은 Shard의 Gradient All-Reduce 1회로 근사했다. NVLink 450 GB/s, InfiniBand 50 GB/s/GPU, Ring Collective, 겹침 없음, $\alpha$ 항 제외다. Node 간 통신은 같은 Shard를 가진 Replica가 Node마다 하나씩 있다고 보고 Node 수 기준으로 계산했다. Shard가 8보다 작으면 한 Node에 같은 Shard의 Replica가 여러 개 생기므로 실제로는 Node 내부 Reduce가 한 번 더 필요하다.
+
 Sharding Group을 크게 만들면 메모리가 감소하지만 더 느린 Network까지 Parameter 통신 범위가 확대될 수 있다.
+
+수치로 비교하면 다음과 같다. 7B 모델(BF16 기준 14GB)을 2 Node × 8 GPU에 학습할 때, Global FSDP 16개로 묶으면 $3\cdot\frac{15}{16}\cdot14\text{ GB}/50\text{ GB/s}\approx0.79$초가 걸린다. HSDP로 Node 내부 8개만 Shard하면 Node 내부 통신은 $3\cdot\frac78\cdot14/450\approx0.08$초이고, Node 사이는 같은 Shard를 가진 2개 Replica의 Gradient All-Reduce이므로 $2\cdot\frac12\cdot(14/8)/50\approx0.035$초다. 합계 약 0.12초로, Global FSDP의 약 15%다. 메모리는 $16P_m/8$로 Global FSDP의 두 배가 되지만, 느린 링크를 지나는 Parameter 통신을 크게 줄인다. Sharding Group을 4로 더 줄이면 Node 간 All-Reduce 대상 Shard가 커져 통신 시간이 늘어난다.
 
 분산 학습에서 GPU 수만 중요한 것이 아니라 **어떤 GPU끼리 어떤 Collective를 수행하는가**가 중요하다.
 
@@ -2279,7 +2323,7 @@ $B_{\text{crit}}$는 모델, 데이터, 목표 Loss에 따라 달라지는 값�
 
 ## 10. 실무에서 놓치기 쉬운 문제
 
-### 10.1 Loss 정규화
+### 10.1 Loss 정규화 {#sec-dp-loss-normalization}
 
 LLM 학습에서는 각 Rank가 서로 다른 수의 유효 Token을 가질 수 있다.
 
@@ -2300,6 +2344,25 @@ DDP의 기본 Gradient 평균을 고려한다면 각 Rank의 Token Loss Sum을 �
 $$ \mathcal L_r= \frac{N\sum_{i\in D_r}\ell_i} {\sum_r n_r} $$
 
 Gradient Accumulation까지 사용하는 경우 분모는 전체 Accumulation Window의 유효 Token 수를 반영해야 한다.
+
+이 정규화에는 구현상의 비용이 따른다. $\sum_r n_r$을 알아야 Loss를 Scaling할 수 있으므로 Backward 전에 Token 수를 세는 All-Reduce가 한 번 더 필요하다. Gradient Accumulation에서는 Window 전체 Microbatch를 미리 읽어 Token 수를 합산해야 한다.
+
+```python
+local_tokens = batch["attention_mask"].sum()
+total_tokens = local_tokens.clone()
+dist.all_reduce(total_tokens, op=dist.ReduceOp.SUM)
+
+loss_sum = F.cross_entropy(
+    logits.view(-1, vocab),
+    labels.view(-1),
+    reduction="sum",
+    ignore_index=-100,
+)
+loss = loss_sum * dist.get_world_size() / total_tokens
+loss.backward()
+```
+
+Hugging Face Transformers는 2024년 10월 Causal LM Loss를 `reduction="sum"`으로 계산하고 전체 유효 Token 수(`num_items_in_batch`)로 나누도록 고쳤다. Data Parallelism에서 "같은 Loss 함수"를 쓰는 것만으로는 충분하지 않고, 분모가 Global 기준인지 확인해야 한다.
 
 ### 10.2 Gradient Clipping
 
@@ -2404,6 +2467,31 @@ $$ M_{\text{GPU}}=1120/16=70\text{ GB} $$
 GPU당 남는 메모리는 명목상 10GB 정도다.
 
 하지만 Activation, Parameter All-Gather, Gradient Buffer, Optimizer Workspace까지 고려하면 OOM이 발생할 수 있다.
+
+특히 [@sec-dp-training-script] 코드처럼 `Transformer(...).to(device)`로 전체 모델을 먼저 GPU에 만든 뒤 Sharding하면, 70B 모델은 FSDP를 적용하기 전에 이미 OOM이 난다. 큰 모델은 Meta Device에서 구조만 만들고, Sharding한 뒤 실제 메모리를 할당해야 한다.
+
+```python
+import torch
+from torch.distributed.fsdp import fully_shard
+
+with torch.device("meta"):
+    model = Transformer(...)
+
+for block in model.blocks:
+    fully_shard(block, mesh=mesh)
+fully_shard(model, mesh=mesh)
+
+model.to_empty(device="cuda")
+
+
+def init_weights(module):
+    if hasattr(module, "reset_parameters"):
+        module.reset_parameters()
+
+model.apply(init_weights)
+```
+
+`to_empty()`는 Meta Device의 Parameter를 실제 Device에 할당하고, `model.apply`가 각 Submodule의 `reset_parameters()`를 호출해 초기값을 채운다. 사전학습 Weight를 불러올 때는 각 Rank가 자기 Shard만 읽는 Distributed Checkpoint(DCP)를 쓰거나, Rank 0에서 Load한 뒤 Broadcast한다. Checkpoint 저장과 재시작은 [@sec-distributed-operations]에서 다룬다.
 
 가능한 설계는 다음과 같다.
 
@@ -2764,3 +2852,25 @@ pytorch/
 ```
 
 세부 파일 배치는 PyTorch 버전에 따라 달라질 수 있다.
+
+### 더 읽을거리
+
+본문의 계산을 DP 확장의 최신 주제로 이어 갈 때 참고할 자료다.
+
+**[ZeRO++](https://arxiv.org/abs/2306.10209)**
+
+2023 · Wang et al.
+
+계층적 Partition과 양자화로 ZeRO-3의 통신량을 줄인다. qwZ는 Weight All-Gather를 Block 양자화하고, qgZ는 Gradient Reduce-Scatter를 양자화된 All-to-All로 대체하며, hpZ는 Node 안에 Secondary Partition을 두어 Node 간 통신량을 줄인다. HSDP가 Node 경계를 넘는 통신을 줄이는 것과 같은 방향의 접근이다.
+
+**[DiLoCo: Distributed Low-Communication Training of Language Models](https://arxiv.org/abs/2311.08105)**
+
+2023 · Douillard et al.
+
+여러 Replica가 일정 Step마다 Outer Gradient만 교환하는 Local SGD 계열이다. Inner Step 수와 Outer Learning Rate를 새로 조정해야 하지만, GPU 간 링크가 느린 환경에서 DP의 통신 빈도를 크게 낮출 수 있다.
+
+**[Streaming DiLoCo with overlapping communication: Towards a Distributed Free Lunch](https://arxiv.org/abs/2501.18512)**
+
+2025 · Douillard et al.
+
+Parameter를 Fragment로 나누어 순차적으로 동기화하고 통신과 연산을 겹쳐, 낮은 대역폭에서도 학습 시간을 줄인다. 데이터센터 사이처럼 GPU 간 링크가 느린 환경의 DP 후보지만, Inner Step 수와 Outer Learning Rate를 새로 조정해야 한다.

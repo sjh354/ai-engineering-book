@@ -81,6 +81,8 @@ Tensor Shape을 추적해 보면 다음과 같다.
 
 따라서 70억 개의 Parameter가 존재한다면 일반적으로 70억 개의 Parameter Gradient도 필요하다.
 
+여기서 Activation을 저장하는 이유가 분명해진다. $G_W=G_Y^TX$를 계산하려면 Weight Gradient를 구하는 시점에 입력 $X$가 다시 필요하다. $X$는 Forward가 끝나면 사라지므로 Backward 전까지 어딘가에 보관해야 하고, 이것이 Activation Memory다. ReLU나 GELU 같은 비선형 함수도 미분값이 입력에 의존하므로 입력을 저장한다. 반대로 $G_X=G_YW$에는 Weight $W$가 필요하므로, Forward 뒤 Weight를 해제하는 FSDP 같은 방식은 Backward에서 다시 All-Gather한다([@sec-dp-fsdp2-per-parameter-sharding]). "Activation은 $G_W$ 때문에, Parameter 재복원은 $G_X$ 때문에" 필요하다고 정리할 수 있다.
+
 #### 학습은 추론보다 연산량이 얼마나 많은가? {#sec-train-training-vs-inference-flops}
 
 Linear Layer의 GEMM 기준으로 계산하면 다음과 같다.
@@ -837,9 +839,17 @@ QLoRA의 주요 구성 요소는 다음과 같다.
 | LoRA                | 저정밀 Base Weight 대신 Adapter 학습       |
 | Paged Optimizer     | 메모리 급증에 대응하는 Optimizer 메모리 관리       |
 
+NF4가 "정규분포에 적합"하다는 것은 16개 Codebook 값을 정규분포의 분위수에 맞춘다는 뜻이다. 정규분포의 분위수를 바탕으로 Codebook을 만들며, 정확한 값과 0 처리 방식은 구현을 확인해야 한다. 값이 몰려 있는 0 근처에 더 많은 Code를 배치하므로, 균등한 4-bit 정수보다 Weight 분포를 잘 근사한다.
+
+메모리를 계산해 보자. Weight는 4 bit/Parameter다. Block 크기 64마다 FP32 Scale을 두면 Scale overhead가 $32/64=0.5$ bit/Parameter이므로 합계 4.5 bit/Parameter다. Double Quantization은 이 FP32 Scale을 다시 FP8로 양자화하고 Scale의 Scale을 Block 256마다 두므로 $8/64+32/(64\times256)=0.127$ bit/Parameter가 된다.
+
+$$ 4.5\ \text{bit}\times\frac{7\times10^9}{8}\approx3.94\ \text{GB},\qquad 4.127\ \text{bit}\times\frac{7\times10^9}{8}\approx3.61\ \text{GB} $$
+
+7B 모델에서 Double Quantization이 줄이는 메모리는 약 0.33GB다. [@sec-train-full-ft-vs-qlora]의 메모리 비교가 Parameter당 0.5 Byte, 곧 4 bit만 쓰는 이유는 이 Metadata를 제외한 이상적인 값이기 때문이다. Dequantization은 Memory-bound GEMV인 Decode에서는 읽는 Byte를 줄여 이득이지만, Compute-bound인 Prefill이나 학습 GEMM에서는 역양자화 연산이 추가 비용이 된다.
+
 [@sec-gpu-roofline]에서 공부했던 것처럼 메모리 사용량 감소가 반드시 학습 속도 향상을 의미하지는 않는다. Dequantization과 Kernel 효율에 따라 QLoRA가 BF16 LoRA보다 느릴 수도 있다.
 
-### 4.7 Full Fine-tuning vs LoRA vs QLoRA
+### 4.7 Full Fine-tuning vs LoRA vs QLoRA {#sec-train-full-ft-vs-qlora}
 
 7B 모델, LoRA 학습 파라미터 약 40M([@sec-train-hugging-face-peft] 설정, 계산은 그 절 끝에 있다), BF16 Weight와 Gradient, FP32 Master Weight 및 Adam State를 가정하자.
 
@@ -905,7 +915,7 @@ model = AutoModelForCausalLM.from_pretrained(
     model_id,
     quantization_config=quant_config,
     device_map={"": 0},
-    torch_dtype=torch.bfloat16,
+    dtype=torch.bfloat16,
 )
 
 model = prepare_model_for_kbit_training(
@@ -930,6 +940,8 @@ model = get_peft_model(model, lora_config)
 model.print_trainable_parameters()
 ```
 
+`from_pretrained`의 정밀도 인자는 transformers 4.56에서 `torch_dtype`에서 `dtype`으로 바뀌었다. 이전 이름을 쓰면 Deprecation Warning이 나고, 4.56 미만에서는 `dtype=`을 받지 않으므로 `torch_dtype=`으로 되돌려야 한다. 예제 모델 Qwen2.5-7B는 2024년 공개 모델이므로, 그대로 실행할 때는 `transformers`와 `peft` 버전을 함께 고정하는 편이 안전하다. 최신 모델로 바꾸면 아래 파라미터 계산의 hidden 크기와 Layer 수가 달라진다.
+
 `print_trainable_parameters()`가 출력할 값은 모델 구성에서 직접 계산할 수 있다. Qwen2.5-7B의 구성은 hidden 3584, MLP 중간 차원 18944, Layer 28개, KV Head 4개와 Head 차원 128이다. K·V Projection의 출력 차원은 $4\times128=512$다. 이 값은 Hugging Face 모델 카드의 `config.json`에서 가져온 것이므로 실행하는 체크포인트의 값과 다르면 아래 계산도 달라진다. Rank 16, 7개 Projection 전체에 LoRA를 붙이면 Layer당 파라미터 수가 다음과 같다.
 
 | Projection | $d_{\text{in}}\to d_{\text{out}}$ | $r(d_{\text{in}}+d_{\text{out}})$ |
@@ -949,7 +961,7 @@ model.print_trainable_parameters()
 
 그렇다면 아예 작업별 파라미터를 분리하면 어떨까?
 
-### 5.1 Multi-Adapter Architecture
+### 5.1 Multi-Adapter Architecture {#sec-train-multi-adapter}
 
 ```{mermaid}
 flowchart LR
@@ -963,6 +975,17 @@ flowchart LR
 일반 요청에는 Base Model을 그대로 사용하고, 전문 요청에는 해당 Adapter를 활성화한다.
 
 이렇게 하면 일반 능력을 보존하기 위해 모든 전문 Adapter를 동일한 파라미터에 통합할 필요가 없다.
+
+Adapter를 독립적으로 학습한 뒤 요청 단위로 고르는 Router는 Adapter 학습과 분리해 만든다. 구현 방법은 다음과 같다.
+
+| 방식 | 입력 | 학습 데이터 | 특징 |
+| --- | --- | --- | --- |
+| 도메인 분류기 | 요청 Text | 도메인 Label이 붙은 요청 | 빠르고 해석이 쉽지만 Label이 필요 |
+| Embedding 유사도 | 요청 Embedding | Adapter별 대표 예시 몇 개 | Label 없이 시작할 수 있지만 경계가 모호 |
+| 소형 LLM 분류 | 요청 Text | 소량의 Label 또는 선호 데이터 | 유연하지만 호출 비용이 추가 |
+| 피드백 학습 Router | 요청과 실행 결과 | 성공·실패 기록 | 보상을 보고 고르는 점이 [@sec-rag-model-routing]의 문제 설정과 같다 |
+
+요청 단위 Router는 Layer마다 두는 Soft Router([@sec-train-soft-adapter-routing])와 달리 Adapter를 하나만 실행하므로 Serving 비용이 낮다. 대신 요청이 여러 도메인에 걸치면 하나를 골라야 한다는 한계가 있다. LoRAHub, X-LoRA, LoraRetriever 같은 연구는 여러 Adapter를 조합하거나 검색하는 방향을 다룬다.
 
 ### 5.2 Hard Routing과 Soft Routing
 
@@ -1006,7 +1029,19 @@ $$ \frac{\partial\mathcal L}{\partial r_j} = \pi_j \left\langle \nabla_y\mathcal
 
 Router는 현재 Adapter 조합보다 특정 Adapter가 Loss를 더 감소시키는 방향으로 학습된다.
 
-### 5.4 Soft Adapter Routing 구현
+다만 [@sec-train-soft-adapter-routing] 코드처럼 $B=0$으로 초기화하면 학습 초반에 모든 Adapter 출력이 $a_i=0$이다. 그러면 $\sum_i\pi_ia_i=0$이고 위 식은
+
+$$ \frac{\partial\mathcal L}{\partial r_j}=\pi_j\langle\nabla_y\mathcal L,0-0\rangle=0 $$
+
+이 되어 Router Gradient가 정확히 0이다. 초기 Step에서는 Task Loss로 Router를 업데이트할 수 없지만, Adapter의 $B$가 먼저 업데이트되어 출력이 달라지면 이후 Router Gradient가 생길 수 있다. 초기 대칭성과 선택 붕괴를 완화하는 방법은 다음과 같다.
+
+- Adapter를 먼저 독립적으로 학습해 $a_i\neq0$으로 만든 뒤 Router를 학습한다. [@sec-train-multi-adapter]의 요청 단위 Router와 같은 순서다.
+- $B$를 작은 난수로 초기화해 초기에도 출력 차이를 만든다. 대신 초기 출력이 Base와 달라진다.
+- Adapter마다 Auxiliary Loss나 Load Balancing Loss를 두어 선택이 한쪽으로 붕괴하지 않게 한다. [@sec-ep-load-balancing-loss]의 MoE Load Balancing과 같은 역할이다.
+
+Soft Routing은 모든 Adapter를 계산하므로 Adapter 수가 늘면 연산량이 선형으로 늘어난다. Top-k로 제한하면 계산량을 줄일 수 있지만, 초기 Gradient와 선택 붕괴 문제는 선택 및 학습 방식에 따라 달라진다.
+
+### 5.4 Soft Adapter Routing 구현 {#sec-train-soft-adapter-routing}
 
 ```python
 import torch
@@ -1083,6 +1118,17 @@ flowchart TB
 예를 들어 7B BF16 모델의 Weight가 14GB이고 각 Adapter가 약 80MB([@sec-train-hugging-face-peft] 설정의 40.4M 파라미터를 BF16으로 저장)라면, 10개의 전문 모델을 별도로 저장할 경우 140GB가 필요하지만 공유 Base와 Adapter 방식은 약 14.8GB로 Weight를 표현할 수 있다.
 
 물론 KV Cache, Activation, Adapter Kernel Workspace는 별도다.
+
+요청마다 다른 Adapter를 한 Batch에서 처리하려면 Low-rank 연산을 묶어서 실행해야 한다. Punica는 여러 Adapter의 $BAx$를 하나의 Grouped GEMM으로 처리하는 SGMV(Segmented Gather Matrix-Vector)와 BGMV를 제안했고, S-LoRA는 Adapter Weight를 Paged Memory에 두고 요청별로 필요한 Page만 모아 연산한다. vLLM은 `--enable-lora`, `--max-loras`, `--max-lora-rank`로 이 기능을 켠다.
+
+반대로 Adapter를 하나만 쓴다면 선택지가 다르다.
+
+| 배포 방식 | 지연 시간 | GPU 메모리 | Adapter 수 | 적합한 경우 |
+| --- | --- | --- | --- | --- |
+| Base에 병합 | 병합 후 추가 연산 없음 | Base와 같은 크기 | 사실상 1개 | Adapter 하나를 고정 배포 |
+| 비병합 Multi-LoRA | Adapter 연산이 매 Token에 추가 | Base + Adapter별 Weight | 수십~수백 개 | 요청마다 Adapter가 바뀜 |
+
+병합은 Adapter의 $\frac{\alpha}{r}BA$를 Base Weight에 미리 더해 두므로 추론 시 Low-rank 연산이 사라진다. 대신 Adapter마다 별도 Weight 사본이 필요하고, 병합한 모델을 원래 Adapter로 되돌리려면 별도 저장이 필요하다. [@sec-train-qlora]의 QLoRA Adapter를 4-bit Base에 병합하면 병합 결과를 다시 양자화해야 하므로 재양자화 오차가 추가된다. 이 오차를 피하려면 병합 후 BF16으로 배포하거나, 병합하지 않고 비병합 Multi-LoRA로 서빙한다.
 
 또한 Adapter가 다르면 같은 입력 Token이라도 내부 Hidden State와 KV Cache가 달라질 수 있다. Prefix Cache를 재사용할 때 Adapter ID와 Version을 Cache Key에 포함해야 하는 이유다.
 
@@ -1700,6 +1746,18 @@ $$ \bar x\pm s,\qquad s=\sqrt{\frac{\sum(x_i-\bar x)^2}{n-1}} $$
 ## 참고 자료
 
 ### 핵심 논문
+
+**[Mixed Precision Training](https://arxiv.org/abs/1710.03740)**
+
+2017 · Micikevicius et al.
+
+FP16 학습의 Loss Scaling, FP32 Master Weight, FP32로 유지하는 Reduction 연산의 원리를 정리했다.
+
+**[FP8 Formats for Deep Learning](https://arxiv.org/abs/2209.05433)**
+
+2022 · Micikevicius et al.
+
+E4M3와 E5M2의 선택 기준과 Scaling 방식을 정의했다. Hopper 이후 FP8 학습의 기반이 된 형식 규격이다.
 
 **[Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556)**
 
