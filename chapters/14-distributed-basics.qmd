@@ -1649,13 +1649,13 @@ NCCL은 SHARP를 CollNet이라는 Algorithm으로 노출한다. NCCL 자체가 �
 
 각 GPU에 전체 모델을 복제하고 서로 다른 데이터를 처리한다.
 
-모델 파라미터 수가 $P$, Gradient의 Byte 수가 $b_g$라면 전체 Gradient 크기는:
+모델 파라미터 수가 $P_m$, Gradient의 Byte 수가 $b_g$라면 전체 Gradient 크기는:
 
-$$ M_g=Pb_g $$
+$$ M_g=P_mb_g $$
 
 Ring All-Reduce 기준 Rank당 통신량은:
 
-$$ V_{\text{DP}}= 2\frac{N-1}{N}Pb_g $$
+$$ V_{\text{DP}}= 2\frac{N-1}{N}P_mb_g $$
 
 7B 모델, BF16 Gradient, DP=8이라고 가정하면:
 
