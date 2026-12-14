@@ -294,7 +294,7 @@ Tensor Shape의 변화는 다음과 같다.
 
 ```{mermaid}
 flowchart LR
-  A["Token IDs<br/>[B, S]"] -->|"Embedding Table<br/>E: [V, D]에서 행 조회"| B["Hidden State X<br/>[B, S, D]"]
+  A["Token IDs<br/>[B, S]"] -->|"Embedding Table<br/>E: [V, H]에서 행 조회"| B["Hidden State X<br/>[B, S, H]"]
 ```
 
 Embedding은 일반적인 행렬 곱셈보다는 Table Lookup에 가까운 연산이다.

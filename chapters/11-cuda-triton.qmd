@@ -1581,56 +1581,56 @@ Load와 Compute가 독립적으로 진행되고 완전히 Overlap될 수 있다�
 
 ### 9.2 수학적 분석 {#sec-kernel-double-buffering-analysis}
 
-Tile이 N개이고 Load Time이 L, Compute Time이 C라고 하자.
+Tile이 $n_{\text{tile}}$개이고 Tile 하나의 Load 시간이 $t_{\text{load}}$, Compute 시간이 $t_{\text{comp}}$라고 하자.
 
 순차 실행 시간은
 
-$$ t_{\text{serial}}=N(L+C) $$
+$$ t_{\text{serial}}=n_{\text{tile}}(t_{\text{load}}+t_{\text{comp}}) $$
 
 이상적인 Pipeline 실행 시간은
 
-$$ t_{\text{pipeline}} =L+C+(N-1)\max(L,C) $$
+$$ t_{\text{pipeline}} =t_{\text{load}}+t_{\text{comp}}+(n_{\text{tile}}-1)\max(t_{\text{load}},t_{\text{comp}}) $$
 
 Tile 개수가 충분히 많아지면 Speedup은
 
-$$ S_{\max}= \frac{L+C}{\max(L,C)} $$
+$$ S_{\max}= \frac{t_{\text{load}}+t_{\text{comp}}}{\max(t_{\text{load}},t_{\text{comp}})} $$
 
 Load와 Compute 시간이 동일할 때 최대 2배에 접근할 수 있다.
 
-이것은 [@sec-gpu-roofline]에서 배운 Roofline Model의 시간 하한과 연결된다. Tile이 $N$개이면 전체 Load 시간은 $NL$, 전체 Compute 시간은 $NC$이므로 겹칠 수 있는 Pipeline의 하한은 $\max(NL,NC)$에 가깝다. Roofline의 $\max(Q/BW,F/P_{\text{peak}})$와 같은 구조다.
+이것은 [@sec-gpu-roofline]에서 배운 Roofline Model의 시간 하한과 연결된다. Tile이 $n_{\text{tile}}$개이면 전체 Load 시간은 $n_{\text{tile}}t_{\text{load}}$, 전체 Compute 시간은 $n_{\text{tile}}t_{\text{comp}}$이므로 겹칠 수 있는 Pipeline의 하한은 $\max(n_{\text{tile}}t_{\text{load}},n_{\text{tile}}t_{\text{comp}})$에 가깝다. Roofline의 $\max(Q/BW,F/P_{\text{peak}})$와 같은 구조다.
 
 #### Stage가 2개보다 많이 필요한 이유
 
-지금까지의 모델은 Load 시간 $L$과 Compute 시간 $C$만 쓴다. 이 모델에서 Buffer가 2개면 $L+C+(N-1)\max(L,C)$를 항상 달성하므로 Stage를 3개 이상 늘릴 이유가 없다. 실제로는 Load에 걸리는 Latency $\Lambda$가 전송 시간 $L$보다 길고, 여러 Load를 겹쳐 발행할 수 있다.
+지금까지의 모델은 Load 시간 $t_{\text{load}}$와 Compute 시간 $t_{\text{comp}}$만 쓴다. 이 모델에서 Buffer가 2개면 $t_{\text{load}}+t_{\text{comp}}+(n_{\text{tile}}-1)\max(t_{\text{load}},t_{\text{comp}})$를 항상 달성하므로 Stage를 3개 이상 늘릴 이유가 없다. 실제로는 Load에 걸리는 Latency $\Lambda$가 전송 시간 $t_{\text{load}}$보다 길고, 여러 Load를 겹쳐 발행할 수 있다.
 
 Global Memory Load를 발행한 뒤 데이터가 도착하기까지 수백~수천 Cycle이 걸린다. 반면 같은 Load가 대역폭을 점유하는 시간은 그보다 짧다. Compute 하나가 끝나기 전에 여러 Tile의 Load를 미리 발행해 두지 않으면, 데이터가 도착할 때까지 Compute Lane이 빈다.
 
 정상상태에서 Tile 하나를 처리하는 주기 $t_{\text{steady}}$는 다음 세 조건을 모두 만족해야 한다.
 
-- Compute: $t_{\text{steady}}\geq C$
-- Load 대역폭: $t_{\text{steady}}\geq L$
-- Latency: $(S-1)t_{\text{steady}}\geq\Lambda$
+- Compute: $t_{\text{steady}}\geq t_{\text{comp}}$
+- Load 대역폭: $t_{\text{steady}}\geq t_{\text{load}}$
+- Latency: $(n_{\text{stage}}-1)t_{\text{steady}}\geq\Lambda$
 
-Stage $S$에서 Load $S-1$개를 동시에 진행시키고 다른 제약이 없다는 이상적인 모델에서는 세 조건을 합치면
+Stage 수 $n_{\text{stage}}$에서 Load $n_{\text{stage}}-1$개를 동시에 진행시키고 다른 제약이 없다는 이상적인 모델에서는 세 조건을 합치면
 
-$$ t_{\text{steady}}=\max\left(C,\ L,\ \frac{\Lambda}{S-1}\right) $$
+$$ t_{\text{steady}}=\max\left(t_{\text{comp}},\ t_{\text{load}},\ \frac{\Lambda}{n_{\text{stage}}-1}\right) $$
 
-이다. Compute Lane과 Load 대역폭의 활용률은 각각 $U_{\text{compute}}=C/t_{\text{steady}}$, $U_{\text{load}}=L/t_{\text{steady}}$다. Latency가 더 이상 병목이 되지 않는 데 필요한 Stage 수는 $t_0=\max(C,L)$로 두고
+이다. Compute Lane과 Load 대역폭의 활용률은 각각 $U_{\text{compute}}=t_{\text{comp}}/t_{\text{steady}}$, $U_{\text{load}}=t_{\text{load}}/t_{\text{steady}}$다. Latency가 더 이상 병목이 되지 않는 데 필요한 Stage 수는 $t_0=\max(t_{\text{comp}},t_{\text{load}})$로 두고
 
-$$ S_{\text{need}}=\left\lceil\frac{\Lambda}{t_0}\right\rceil+1 $$
+$$ n_{\text{stage,need}}=\left\lceil\frac{\Lambda}{t_0}\right\rceil+1 $$
 
-이다. $\Lambda=600$, $L=100$, $C=200$ Cycle이면 $S=2$일 때 $t_{\text{steady}}=600$, $U_{\text{compute}}=33\%$이고, $S=3$이면 $t_{\text{steady}}=300$, $U_{\text{compute}}=67\%$, $S=4$면 $t_{\text{steady}}=200$, $U_{\text{compute}}=100\%$다. $S=2$에서는 Compute가 200 Cycle 일하고 400 Cycle 쉬지만, $S=3$에서는 여러 Load가 겹쳐 발행되므로 대기가 100 Cycle로 줄어든다.
+이다. $\Lambda=600$, $t_{\text{load}}=100$, $t_{\text{comp}}=200$ Cycle이면 $n_{\text{stage}}=2$일 때 $t_{\text{steady}}=600$, $U_{\text{compute}}=33\%$이고, $n_{\text{stage}}=3$이면 $t_{\text{steady}}=300$, $U_{\text{compute}}=67\%$, $n_{\text{stage}}=4$면 $t_{\text{steady}}=200$, $U_{\text{compute}}=100\%$다. $n_{\text{stage}}=2$에서는 Compute가 200 Cycle 일하고 400 Cycle 쉬지만, $n_{\text{stage}}=3$에서는 여러 Load가 겹쳐 발행되므로 대기가 100 Cycle로 줄어든다.
 
-이 모델은 Load Engine 하나가 Tile을 하나씩 전송하고, Load를 가능한 한 일찍 발행하며, Tile 수 $N$이 충분히 크고 다른 Stall이 없다고 가정한다. $\Lambda=L$이고 $S=2$이면 $t_{\text{steady}}=\max(L,C)$가 되어 [@sec-kernel-double-buffering-analysis]의 $L+C+(N-1)\max(L,C)$와 같아진다. 실제 $\Lambda$는 $L$보다 큰 경우가 많으므로 [@sec-kernel-double-buffering-analysis]의 이상적 모델은 Latency가 이미 숨겨진 경우에 해당한다.
+이 모델은 Load Engine 하나가 Tile을 하나씩 전송하고, Load를 가능한 한 일찍 발행하며, Tile 수 $n_{\text{tile}}$가 충분히 크고 다른 Stall이 없다고 가정한다. $\Lambda=t_{\text{load}}$이고 $n_{\text{stage}}=2$이면 $t_{\text{steady}}=\max(t_{\text{load}},t_{\text{comp}})$가 되어 [@sec-kernel-double-buffering-analysis]의 $t_{\text{load}}+t_{\text{comp}}+(n_{\text{tile}}-1)\max(t_{\text{load}},t_{\text{comp}})$와 같아진다. 실제 $\Lambda$는 $t_{\text{load}}$보다 큰 경우가 많으므로 [@sec-kernel-double-buffering-analysis]의 이상적 모델은 Latency가 이미 숨겨진 경우에 해당한다.
 
 #### Pipeline Stage Calculator
 
-Load Latency $\Lambda$, 전송 $L$, Compute $C$, Stage $S$의 정상상태 모델 · Load는 가능한 한 일찍 발행
+Load Latency $\Lambda$, 전송 $t_{\text{load}}$, Compute $t_{\text{comp}}$, Stage 수 $n_{\text{stage}}$의 정상상태 모델 · Load는 가능한 한 일찍 발행
 
 ```{ojs}
 viewof ps_lat = Inputs.range([100, 1200], {value: 600, step: 50, label: "Load Latency Λ (Cycle)"})
-viewof ps_load = Inputs.range([10, 500], {value: 100, step: 10, label: "Tile Load 전송 L (Cycle)"})
-viewof ps_comp = Inputs.range([50, 500], {value: 200, step: 25, label: "Tile Compute C (Cycle)"})
+viewof ps_load = Inputs.range([10, 500], {value: 100, step: 10, label: "Tile Load 전송 t_load (Cycle)"})
+viewof ps_comp = Inputs.range([50, 500], {value: 200, step: 25, label: "Tile Compute t_comp (Cycle)"})
 viewof ps_stage = Inputs.range([2, 6], {value: 2, step: 1, label: "Pipeline Stage 수"})
 ```
 
@@ -2725,11 +2725,11 @@ $$ y=\operatorname{ReLU}(ax+b) $$
 
 세 개의 독립적인 FP32 Kernel로 실행한다면 원소 하나당 데이터 이동량은 다음과 같다.
 
-$$ Q_{\text{unfused}}=3\times(4+4)=24B $$
+$$ Q_{\text{unfused}}=3\times(4+4)=24\ \text{Byte} $$
 
 하나의 Kernel로 Fusion하면
 
-$$ Q_{\text{fused}}=4+4=8B $$
+$$ Q_{\text{fused}}=4+4=8\ \text{Byte} $$
 
 Scale과 Bias가 Scalar이며 별도 데이터 이동을 무시한다는 가정이다.
 
@@ -2739,21 +2739,21 @@ Arithmetic Intensity는 이상적으로 3배 증가한다.
 
 Kernel 하나를 실행하는 데 고정 오버헤드가 존재한다고 하자.
 
-이를 $t_{\text{launch}}$라고 하면 단순 모델에서
+이를 $t_{\text{launch}}$, Tensor의 원소 수를 $N_{\text{elem}}$, 메모리 대역폭을 $BW$라고 하면 단순 모델에서
 
-$$ t_{\text{unfused}} \approx3t_{\text{launch}}+\frac{24N}{BW} $$
+$$ t_{\text{unfused}} \approx3t_{\text{launch}}+\frac{24N_{\text{elem}}}{BW} $$
 
-$$ t_{\text{fused}} \approx t_{\text{launch}}+\frac{8N}{BW} $$
+$$ t_{\text{fused}} \approx t_{\text{launch}}+\frac{8N_{\text{elem}}}{BW} $$
 
 Fusion은 데이터 이동량뿐 아니라 Kernel Launch 횟수도 줄일 수 있다.
 
 작은 Tensor에서는 Launch Overhead의 감소가 특히 중요할 수 있다.
 
-$t_{\text{launch}}$는 GPU Kernel Launch 기준 약 3~5 μs이고, PyTorch Eager에서 연산 하나를 발행하는 CPU Overhead는 약 5~20 μs다. 후자는 GPU가 놀고 있어도 CPU가 다음 연산을 준비하느라 생기는 비용이다. $t_{\text{launch}}=5$ μs, $BW=1$ TB/s를 넣으면 Launch Overhead 절감 $2t_{\text{launch}}$와 메모리 이동 절감 $16N/BW$가 같아지는 원소 수는
+$t_{\text{launch}}$는 GPU Kernel Launch 기준 약 3~5 μs이고, PyTorch Eager에서 연산 하나를 발행하는 CPU Overhead는 약 5~20 μs다. 후자는 GPU가 놀고 있어도 CPU가 다음 연산을 준비하느라 생기는 비용이다. $t_{\text{launch}}=5$ μs, $BW=1$ TB/s를 넣으면 Launch Overhead 절감 $2t_{\text{launch}}$와 메모리 이동 절감 $16N_{\text{elem}}/BW$가 같아지는 원소 수는
 
-$$ N^*=\frac{2t_{\text{launch}} BW}{16}\approx6.3\times10^5 $$
+$$ N_{\text{elem}}^*=\frac{2t_{\text{launch}} BW}{16}\approx6.3\times10^5 $$
 
-이다. FP32라면 약 2.5 MB보다 작은 Tensor에서는 Fusion의 이득 가운데 Launch Overhead 감소가 더 크고, 그보다 크면 메모리 이동량 감소가 더 크다. [@sec-kernel-torch-compile-comparison]에서 쓰는 $N=2^{24}$(FP32 64 MiB) 예에서는 Unfused가 $3t_{\text{launch}}+24N/BW\approx0.42$ ms, Fused가 $t_{\text{launch}}+8N/BW\approx0.14$ ms로 약 3배 차이가 날 것으로 예상한다. 실제 값은 측정으로 확인한다.
+이다. FP32라면 약 2.5 MB보다 작은 Tensor에서는 Fusion의 이득 가운데 Launch Overhead 감소가 더 크고, 그보다 크면 메모리 이동량 감소가 더 크다. [@sec-kernel-torch-compile-comparison]에서 쓰는 $N_{\text{elem}}=2^{24}$(FP32 64 MiB) 예에서는 Unfused가 $3t_{\text{launch}}+24N_{\text{elem}}/BW\approx0.42$ ms, Fused가 $t_{\text{launch}}+8N_{\text{elem}}/BW\approx0.14$ ms로 약 3배 차이가 날 것으로 예상한다. 실제 값은 측정으로 확인한다.
 
 ### 16.3 실제 Triton Fusion 구현
 
@@ -3216,9 +3216,9 @@ Tile 내부의 입력 데이터 재사용률을 나타낸다.
 
 **④ Matrix Multiply-Accumulate와 Pipeline Execution Time**
 
-$$ F_{\text{MMA}}=2MNK,\quad t=L+C+(N-1)\max(L,C) $$
+$$ F_{\text{MMA}}=2MNK,\quad t=t_{\text{load}}+t_{\text{comp}}+(n_{\text{tile}}-1)\max(t_{\text{load}},t_{\text{comp}}) $$
 
-앞의 식은 Tensor Core의 논리적인 행렬 연산량이다. 뒤의 식은 메모리 이동과 연산을 이상적으로 겹쳤을 때의 실행 시간이며, $N$은 Tile 수, $L$은 Load Time, $C$는 Compute Time이다.
+앞의 식은 Tensor Core의 논리적인 행렬 연산량이다. 뒤의 식은 메모리 이동과 연산을 이상적으로 겹쳤을 때의 실행 시간이며, $n_{\text{tile}}$는 Tile 수, $t_{\text{load}}$는 Load 시간, $t_{\text{comp}}$는 Compute 시간이다.
 
 **⑤ Auto-tuning**
 
@@ -3228,9 +3228,9 @@ $$ c^*=\arg\min_{c\in\mathcal C}t(c) $$
 
 **⑥ Kernel Fusion**
 
-$$ t_{\text{unfused}} \approx3t_{\text{launch}}+\frac{24N}{BW},\ t_{\text{fused}} \approx t_{\text{launch}}+\frac{8N}{BW} $$
+$$ t_{\text{unfused}} \approx3t_{\text{launch}}+\frac{24N_{\text{elem}}}{BW},\ t_{\text{fused}} \approx t_{\text{launch}}+\frac{8N_{\text{elem}}}{BW} $$
 
-Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인다. $N$은 원소 수, $t_{\text{launch}}$는 Kernel Launch 오버헤드다.
+Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인다. $N_{\text{elem}}$은 원소 수, $t_{\text{launch}}$는 Kernel Launch 오버헤드다.
 
 **⑦ DSL의 Tile 자원 계산**
 
@@ -3320,7 +3320,7 @@ Kernel DSL을 써도 Tile 하나가 쓰는 Shared Memory $M_{\text{smem}}$과 Th
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 64ms
 
-해설([@sec-kernel-double-buffering-analysis]): $t_{\text{pipeline}}=L+C+(N-1)\max(L,C)=4+6+9\times6=64$ms이다. 순차 실행은 $10\times(4+6)=100$ms이다.
+해설([@sec-kernel-double-buffering-analysis]): $t_{\text{pipeline}}=t_{\text{load}}+t_{\text{comp}}+(n_{\text{tile}}-1)\max(t_{\text{load}},t_{\text{comp}})=4+6+9\times6=64$ms이다. 순차 실행은 $10\times(4+6)=100$ms이다.
 
 :::
 

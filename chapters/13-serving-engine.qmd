@@ -99,7 +99,7 @@ Prefix Caching을 쓰는 엔진에서 Finished 단계의 "KV Cache 해제"는 Bl
 
 일반적인 autoregressive LLM에서는 다음 토큰을 생성하기 전까지 그다음 토큰을 확정할 수 없다.
 
-$$ P(x_{1:T})=\prod_{t=1}^{T}P(x_t\mid x_{<t}) $$
+$$ P(x_{1:S})=\prod_{t=1}^{S}P(x_t\mid x_{<t}) $$
 
 이러한 순차적 의존성이 LLM Serving을 일반적인 이미지 분류 모델의 Serving보다 복잡하게 만드는 근본적인 이유다.
 
@@ -434,15 +434,15 @@ Request A의 논리적으로 연속된 KV Cache가 실제 GPU에서는 3번, 0�
 
 이때 Serving Engine은 GPU 하드웨어의 페이지 테이블을 쓰지 않고 자체적인 Block Table을 유지한다.
 
-Block Size를 $S$라고 하면 토큰 $t$의 저장 위치는 다음과 같다. 여기서 $S$는 Block Size이며, [@sec-transformer]의 기호 표에서 시퀀스 길이로 쓰는 $S$와 다른 기호다.
+Block Size(Block 하나에 담는 토큰 수)를 $S_{\text{blk}}$이라고 하면 토큰 $t$의 저장 위치는 다음과 같다.
 
-$$ l=\left\lfloor\frac{t}{S}\right\rfloor $$
+$$ l=\left\lfloor\frac{t}{S_{\text{blk}}}\right\rfloor $$
 
-$$ o=t\bmod S $$
+$$ o=t\bmod S_{\text{blk}} $$
 
 $$ p=\text{BlockTable}[l] $$
 
-$$ \text{Slot}=pS+o $$
+$$ \text{Slot}=p\,S_{\text{blk}}+o $$
 
 ### 4.4 실제 KV Cache Tensor Shape
 
@@ -525,11 +525,11 @@ Block Size가 작을수록 마지막 블록의 낭비가 감소하지만 Block T
 
 각 요청에서 마지막 Block을 제외한 모든 Block이 가득 차 있다고 가정하면:
 
-$$ 0\leq W_{\text{request}}\leq S-1 $$
+$$ 0\leq W_{\text{request}}\leq S_{\text{blk}}-1 $$
 
 요청의 길이 나머지가 균등하게 분포한다면 평균 낭비량은:
 
-$$ E[W]=\frac{S-1}{2} $$
+$$ E[W]=\frac{S_{\text{blk}}-1}{2} $$
 
 최대 생성 길이 전체를 예약하는 것과 비교하면 훨씬 효율적이다.
 
@@ -674,19 +674,19 @@ flowchart LR
 
 ### 5.2 Prefix Caching의 FLOPs 절약 {#sec-serve-prefix-caching-flops}
 
-전체 Prompt 길이가 $T$, 캐시된 Prefix 길이가 $C$라면 새롭게 처리할 토큰은:
+전체 Prompt 길이가 $N_{\text{in}}$, 캐시된 Prefix 길이가 $N_{\text{cached}}$이라면 새롭게 처리할 토큰은:
 
-$$ U=T-C $$
+$$ U=N_{\text{in}}-N_{\text{cached}} $$
 
 가중치 관련 연산량은:
 
-$$ F_{\text{linear}}\approx2P_m(T-C) $$
+$$ F_{\text{linear}}\approx2P_m(N_{\text{in}}-N_{\text{cached}}) $$
 
 Attention의 경우 새 토큰은 여전히 기존 Prefix에 Attention을 수행해야 한다.
 
 새롭게 계산할 causal attention pair 수는:
 
-$$ \frac{T(T+1)-C(C+1)}{2} $$
+$$ \frac{N_{\text{in}}(N_{\text{in}}+1)-N_{\text{cached}}(N_{\text{cached}}+1)}{2} $$
 
 즉, 캐시된 Prefix 자체의 계산은 제거되지만 새 토큰이 Prefix를 읽는 비용까지 없어지는 것은 아니다.
 
@@ -1068,17 +1068,17 @@ seq_lens = [3, 58, 102]
 
 ### 7.2 Chunked Prefill의 수학적 원리 {#sec-serve-chunked-prefill}
 
-전체 Prompt 길이가 $T$이고 Chunk Size가 $C$라면:
+전체 Prompt 길이가 $N_{\text{in}}$이고 Chunk Size가 $S_{\text{chunk}}$이라면:
 
-$$ N_{\text{chunks}}=\left\lceil\frac{T}{C}\right\rceil $$
+$$ N_{\text{chunks}}=\left\lceil\frac{N_{\text{in}}}{S_{\text{chunk}}}\right\rceil $$
 
 각 Chunk는 앞서 처리한 Chunk의 KV Cache를 참조한다.
 
 $j$번째 Chunk의 Query와 Key shape는:
 
-$$ Q_j:[C,d_h] $$
+$$ Q_j:[S_{\text{chunk}},d_h] $$
 
-$$ K_{\leq j}:[jC,d_h] $$
+$$ K_{\leq j}:[jS_{\text{chunk}},d_h] $$
 
 Chunk 내부에서도 causal mask를 적용한다.
 
@@ -1086,7 +1086,7 @@ Chunking은 전체 Attention의 이론적인 FLOPs를 크게 줄이지 않는다
 
 전체 causal attention pair 수는 여전히:
 
-$$ \frac{T(T+1)}{2} $$
+$$ \frac{N_{\text{in}}(N_{\text{in}}+1)}{2} $$
 
 Chunking은 이 연산을 여러 scheduling iteration으로 나누는 기술이다.
 
@@ -1112,15 +1112,15 @@ Remaining budget   = 1984
 
 #### Token Budget을 Roofline으로 정하기
 
-Budget의 크기는 [@sec-infer-gpu-roofline-model-serving]의 Roofline으로 정할 수 있다. 한 iteration에서 처리하는 토큰 수를 $N$(Decode 토큰과 Prefill Chunk 토큰의 합), 실행 중인 Decode 요청 수를 $D$, 요청 하나의 KV Cache 크기를 $M_{\text{KV}}$라고 하면 iteration 시간은 근사적으로 다음과 같다.
+Budget의 크기는 [@sec-infer-gpu-roofline-model-serving]의 Roofline으로 정할 수 있다. 한 iteration에서 처리하는 토큰 수를 $N_{\text{tok}}$(Decode 토큰과 Prefill Chunk 토큰의 합), 실행 중인 Decode 요청 수를 $B_{\text{dec}}$, 요청 하나의 KV Cache 크기를 $M_{\text{KV}}$라고 하면 iteration 시간은 근사적으로 다음과 같다.
 
-$$ t_{\text{iter}}(N)\approx\max\left(\frac{P_m b+D\,M_{\text{KV}}}{BW},\ \frac{2P_mN}{P_{\text{peak}}}\right) $$
+$$ t_{\text{iter}}(N_{\text{tok}})\approx\max\left(\frac{P_m b+B_{\text{dec}}\,M_{\text{KV}}}{BW},\ \frac{2P_mN_{\text{tok}}}{P_{\text{peak}}}\right) $$
 
 첫 항은 가중치와 Decode 요청의 KV Cache를 읽는 시간이고, 둘째 항은 가중치 관련 연산 시간이다. Decode의 Arithmetic Intensity 일반식과 KV Cache 트래픽은 [@sec-gpu-roofline]의 LLM 추론에 Roofline Model 적용하기 절에서 유도한다. 여기서는 Attention 연산은 무시하고, Prefill Chunk가 앞선 Chunk의 KV를 읽는 비용은 아래에서 따로 다룬다.
 
 [@sec-serve-batch-size-throughput]과 같은 가정(7B, BF16, A100 80GB, Decode 요청의 Context 2,048)에 Decode 요청 64개를 두면, 메모리 항은 가중치 14 GB와 KV Cache 17.2 GB를 읽는 15.3 ms다. 연산 항은 토큰당 $2\times7\times10^9/(312\times10^{12})\approx0.045$ ms다.
 
-| Token Budget $N$ | 메모리 항 | 연산 항 | iteration 시간 |
+| Token Budget $N_{\text{tok}}$ | 메모리 항 | 연산 항 | iteration 시간 |
 | ---------------- | -------- | -------- | ------------- |
 | 64 (Decode만)      | 15.3 ms  | 2.9 ms   | 15.3 ms       |
 | 256              | 15.3 ms  | 11.5 ms  | 15.3 ms       |
@@ -1130,11 +1130,11 @@ $$ t_{\text{iter}}(N)\approx\max\left(\frac{P_m b+D\,M_{\text{KV}}}{BW},\ \frac{
 
 이 표에서 Chunked Prefill이 성립하는 이유와 Budget의 기준을 함께 읽을 수 있다.
 
-- **Decode 토큰은 Prefill Chunk에 거의 공짜로 올라탄다.** Decode 64개만 있는 iteration은 연산 항이 2.9 ms라서 15.3 ms 중 대부분 Tensor Core가 논다. 연산 항이 메모리 항과 같아지는 $N\approx341$까지는 Prefill 토큰을 더 넣어도 iteration 시간이 늘지 않는다. Budget 2,048에서 Decode 64개와 Prefill 1,984개를 한 iteration에 넣으면 91.9 ms인데, 따로 실행하면 Decode 15.3 ms와 Prefill 89.0 ms를 더한 104.3 ms다. 섞으면 Decode 토큰이 Prefill이 읽는 가중치를 함께 쓰므로 Decode 쪽의 메모리 시간이 연산 시간 뒤에 숨는다. Sarathi-Serve(2024)는 이렇게 Decode 토큰을 Prefill Chunk에 얹는(piggyback) Batch 구성을 제안했다.
+- **Decode 토큰은 Prefill Chunk에 거의 공짜로 올라탄다.** Decode 64개만 있는 iteration은 연산 항이 2.9 ms라서 15.3 ms 중 대부분 Tensor Core가 논다. 연산 항이 메모리 항과 같아지는 $N_{\text{tok}}\approx341$까지는 Prefill 토큰을 더 넣어도 iteration 시간이 늘지 않는다. Budget 2,048에서 Decode 64개와 Prefill 1,984개를 한 iteration에 넣으면 91.9 ms인데, 따로 실행하면 Decode 15.3 ms와 Prefill 89.0 ms를 더한 104.3 ms다. 섞으면 Decode 토큰이 Prefill이 읽는 가중치를 함께 쓰므로 Decode 쪽의 메모리 시간이 연산 시간 뒤에 숨는다. Sarathi-Serve(2024)는 이렇게 Decode 토큰을 Prefill Chunk에 얹는(piggyback) Batch 구성을 제안했다.
 - **연산 항이 메모리 항을 넘으면 토큰당 비용은 일정하다.** Compute-bound 구간에서는 토큰 하나가 약 0.045 ms이므로, Prefill을 512토큰으로 나누든 8,192토큰으로 나누든 토큰당 효율은 이론상 같다. Budget을 키우면 iteration 시간만 선형으로 늘어난다. 실제 GEMM Kernel은 행 수가 작을수록 효율이 떨어지므로, 실무에서는 이론적 경계보다 넉넉히 큰 수백~수천 토큰에서 Budget을 고른다.
-- **Budget의 상한은 ITL 목표가 정한다.** 기존 Decode 사용자는 iteration마다 토큰 하나를 받으므로 iteration 시간이 곧 그 사용자의 ITL이다. Compute-bound 구간에서 ITL 목표가 $t_{\text{ITL}}$이면 $N\le t_{\text{ITL}}P_{\text{peak}}/(2P_m)$이고, 50 ms라면 약 1,114토큰이다.
+- **Budget의 상한은 ITL 목표가 정한다.** 기존 Decode 사용자는 iteration마다 토큰 하나를 받으므로 iteration 시간이 곧 그 사용자의 ITL이다. Compute-bound 구간에서 ITL 목표가 $t_{\text{ITL}}$이면 $N_{\text{tok}}\le t_{\text{ITL}}P_{\text{peak}}/(2P_m)$이고, 50 ms라면 약 1,114토큰이다.
 
-Chunking에도 비용이 있다. $j$번째 Chunk는 앞선 $jC$개 토큰의 KV Cache를 다시 읽으므로, 길이 $T$인 Prompt를 Chunk 크기 $C$로 나누면 다시 읽는 KV는 대략 $T^2/(2C)$토큰 분량이다. Chunk가 작을수록 이 양이 커지고, Budget이 너무 작아 iteration이 Memory-bound가 되면 15.3 ms마다 Prefill 토큰을 조금씩만 처리한다. 위 가정에서 16,384토큰 Prompt 하나가 들어왔을 때 긴 요청의 TTFT(대기 시간 제외)와 기존 사용자의 ITL은 다음과 같다.
+Chunking에도 비용이 있다. $j$번째 Chunk는 앞선 $jS_{\text{chunk}}$개 토큰의 KV Cache를 다시 읽으므로, 길이 $N_{\text{in}}$인 Prompt를 Chunk 크기 $S_{\text{chunk}}$으로 나누면 다시 읽는 KV는 대략 $N_{\text{in}}^2/(2S_{\text{chunk}})$토큰 분량이다. Chunk가 작을수록 이 양이 커지고, Budget이 너무 작아 iteration이 Memory-bound가 되면 15.3 ms마다 Prefill 토큰을 조금씩만 처리한다. 위 가정에서 16,384토큰 Prompt 하나가 들어왔을 때 긴 요청의 TTFT(대기 시간 제외)와 기존 사용자의 ITL은 다음과 같다.
 
 | Token Budget         | Chunk 수 | 다시 읽는 KV | 기존 사용자 ITL | 새 요청 TTFT |
 | -------------------- | ------- | -------- | ---------- | -------- |
@@ -1470,19 +1470,19 @@ def verify_token(p, q, draft_token):
 
 Draft 후보 개수를 $k$라고 하자. [@sec-serve-lossless-speculative-sampling]의 채택 확률 $\beta$는 Context마다 다르지만, 여기서는 모든 위치에서 같은 값 $\alpha$를 갖고 위치별 채택이 서로 독립이라고 단순화한다. $i$번째 후보는 앞의 후보가 모두 채택되어야 검증되므로, $i$번째 후보까지 채택될 확률은 $\alpha^i$다.
 
-한 번의 검증 과정에서 생성되는 기대 토큰 수는:
+한 번의 검증 과정에서 생성되는 토큰 수를 $N_{\text{acc}}$이라 하면 그 기댓값은:
 
-$$ E[N]=1+\alpha+\alpha^2+\cdots+\alpha^k $$
+$$ E[N_{\text{acc}}]=1+\alpha+\alpha^2+\cdots+\alpha^k $$
 
-$$ E[N]=\frac{1-\alpha^{k+1}}{1-\alpha} $$
+$$ E[N_{\text{acc}}]=\frac{1-\alpha^{k+1}}{1-\alpha} $$
 
 Target의 일반 Decode step 비용을 $t_{\text{target}}$, Draft step 비용을 $t_{\text{draft}}$, 후보 검증 비용을 $t_{\text{verify}}(k)$라고 하면:
 
-$$ Speedup= \frac{E[N]t_{\text{target}}}{kt_{\text{draft}}+t_{\text{verify}}(k)} $$
+$$ Speedup= \frac{E[N_{\text{acc}}]t_{\text{target}}}{kt_{\text{draft}}+t_{\text{verify}}(k)} $$
 
 #### 검증 비용의 Roofline 해석
 
-이 식이 1보다 커지려면 $t_{\text{verify}}(k)$가 $t_{\text{target}}$에 가까워야 한다. 검증 forward는 Batch의 요청마다 $k+1$개 위치(마지막으로 확정된 토큰과 Draft 후보 $k$개)를 한 번에 처리하므로, 토큰 수가 $k+1$배인 만큼 비용도 $k+1$배라고 생각하기 쉽다. 그러나 Decode에서는 그렇지 않다. [@sec-infer-flops-arithmetic-intensity]에서 본 것처럼 가중치 기준 Arithmetic Intensity는 한 forward에서 처리하는 토큰 수 $N$과 같고, Batch $B$의 일반 Decode는 $N=B$라서 Ridge Point(A100에서 약 153)보다 작은 경우가 많다. 이때 시간을 정하는 것은 가중치와 KV Cache를 읽는 시간이고, 이 읽기는 $k+1$개 위치가 함께 쓴다. Batch $B$, 요청 하나의 KV Cache 크기 $M_{\text{KV}}$로 두 비용을 쓰면 다음과 같다.
+이 식이 1보다 커지려면 $t_{\text{verify}}(k)$가 $t_{\text{target}}$에 가까워야 한다. 검증 forward는 Batch의 요청마다 $k+1$개 위치(마지막으로 확정된 토큰과 Draft 후보 $k$개)를 한 번에 처리하므로, 토큰 수가 $k+1$배인 만큼 비용도 $k+1$배라고 생각하기 쉽다. 그러나 Decode에서는 그렇지 않다. [@sec-infer-flops-arithmetic-intensity]에서 본 것처럼 가중치 기준 Arithmetic Intensity는 한 forward에서 처리하는 토큰 수 $N_{\text{tok}}$과 같고, Batch $B$의 일반 Decode는 $N_{\text{tok}}=B$라서 Ridge Point(A100에서 약 153)보다 작은 경우가 많다. 이때 시간을 정하는 것은 가중치와 KV Cache를 읽는 시간이고, 이 읽기는 $k+1$개 위치가 함께 쓴다. Batch $B$, 요청 하나의 KV Cache 크기 $M_{\text{KV}}$로 두 비용을 쓰면 다음과 같다.
 
 $$ t_{\text{target}}\approx\max\left(\frac{P_m b+B\,M_{\text{KV}}}{BW},\ \frac{2P_mB}{P_{\text{peak}}}\right) $$
 
@@ -1872,9 +1872,9 @@ $L=32$, $H_{kv}=8$, $d_h=128$, BF16 기준 토큰 하나당 128 KiB다. PagedAtt
 
 **③ Prefix Caching의 절약량**
 
-$$ F_{\text{linear}}\approx2P_m(T-C) $$
+$$ F_{\text{linear}}\approx2P_m(N_{\text{in}}-N_{\text{cached}}) $$
 
-Prompt 길이가 $T$이고 캐시된 Prefix가 $C$토큰이면 Linear 연산은 새 토큰 $T-C$개에 대해서만 수행한다. 새 토큰이 기존 Prefix를 읽는 Attention 비용은 남는다.
+Prompt 길이가 $N_{\text{in}}$이고 캐시된 Prefix가 $N_{\text{cached}}$토큰이면 Linear 연산은 새 토큰 $N_{\text{in}}-N_{\text{cached}}$개에 대해서만 수행한다. 새 토큰이 기존 Prefix를 읽는 Attention 비용은 남는다.
 
 **④ Batch Size와 가중치 읽기 비용**
 
@@ -1884,7 +1884,7 @@ Batch Size $B$가 커지면 가중치 한 번 읽기를 $B$개의 토큰이 나�
 
 **⑤ Token Budget**
 
-$$ t_{\text{iter}}(N)\approx\max\left(\frac{P_m b+D\,M_{\text{KV}}}{BW},\ \frac{2P_mN}{P_{\text{peak}}}\right) $$
+$$ t_{\text{iter}}(N_{\text{tok}})\approx\max\left(\frac{P_m b+B_{\text{dec}}\,M_{\text{KV}}}{BW},\ \frac{2P_mN_{\text{tok}}}{P_{\text{peak}}}\right) $$
 
 한 iteration의 시간은 메모리 항과 연산 항 중 큰 쪽이 정한다. Budget의 상한은 ITL 목표가 정하며, 긴 Prefill을 Chunk로 나눠 Decode 요청과 같은 iteration에 넣는다.
 
@@ -1896,7 +1896,7 @@ Scheduler는 매 iteration마다 Token Budget과 남은 KV Block 안에서 요�
 
 **⑦ Speculative Decoding**
 
-$$ a(x)=\min\left(1,\frac{p(x)}{q(x)}\right),\quad E[N]=\frac{1-\alpha^{k+1}}{1-\alpha} $$
+$$ a(x)=\min\left(1,\frac{p(x)}{q(x)}\right),\quad E[N_{\text{acc}}]=\frac{1-\alpha^{k+1}}{1-\alpha} $$
 
 Draft 후보를 채택 확률 $a(x)$로 검증하면 출력 분포가 Target 분포와 같고, 채택률 $\alpha$와 후보 수 $k$가 한 번의 검증에서 생성하는 기대 토큰 수를 정한다.
 
@@ -2058,7 +2058,7 @@ Draft 후보를 채택 확률 $a(x)$로 검증하면 출력 분포가 Target 분
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 긴 Prefill에 의한 Decode 지연 완화
 
-해설([@sec-serve-prefill-decode]\~[@sec-serve-chunked-prefill]): Chunked Prefill은 긴 Prefill을 여러 scheduling iteration으로 나눠 기존 사용자의 Decode가 오래 밀리지 않게 한다. 전체 causal attention pair 수 $T(T+1)/2$는 그대로이므로 FLOPs를 줄이는 기술이 아니다.
+해설([@sec-serve-prefill-decode]\~[@sec-serve-chunked-prefill]): Chunked Prefill은 긴 Prefill을 여러 scheduling iteration으로 나눠 기존 사용자의 Decode가 오래 밀리지 않게 한다. 전체 causal attention pair 수 $N_{\text{in}}(N_{\text{in}}+1)/2$는 그대로이므로 FLOPs를 줄이는 기술이 아니다.
 
 :::
 
@@ -2114,7 +2114,7 @@ Draft 후보를 채택 확률 $a(x)$로 검증하면 출력 분포가 Target 분
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 약 3.36
 
-해설([@sec-serve-speedup]): $E[N]=(1-\alpha^{k+1})/(1-\alpha)=(1-0.8^5)/0.2=(1-0.32768)/0.2\approx3.36$이다. 첫 Token과 채택된 후보들을 합한 값이다.
+해설([@sec-serve-speedup]): $E[N_{\text{acc}}]=(1-\alpha^{k+1})/(1-\alpha)=(1-0.8^5)/0.2=(1-0.32768)/0.2\approx3.36$이다. 첫 Token과 채택된 후보들을 합한 값이다.
 
 :::
 

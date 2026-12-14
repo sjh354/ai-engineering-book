@@ -791,13 +791,13 @@ Grouped GEMM은 이러한 Padding을 크게 줄일 수 있다.
 
 Expert별 GEMM Tile 크기를 $B_M,B_N$이라고 하면 필요한 Tile 수는
 
-$$ T_e= \left\lceil\frac{n_e}{B_M}\right\rceil \left\lceil\frac{I}{B_N}\right\rceil $$
+$$ n_{\text{tile},e}= \left\lceil\frac{n_e}{B_M}\right\rceil \left\lceil\frac{I}{B_N}\right\rceil $$
 
 이다.
 
 전체 Tile 수는
 
-$$ T_{\text{total}}=\sum_eT_e $$
+$$ n_{\text{tile}}=\sum_e n_{\text{tile},e} $$
 
 Grouped GEMM Kernel은 전체 Tile ID를 Expert ID와 해당 Expert 내부의 Tile 좌표로 변환한다.
 
@@ -2092,11 +2092,11 @@ DeepSeek-V3는 Token이 접근하는 노드 수를 제한하는 Routing 전략�
 
 이러한 제약은 Routing 품질과 네트워크 비용 사이의 Trade-off다.
 
-노드를 고르는 방법은 다음과 같다. Expert $E$개를 $M$개 노드(Group)에 균등하게 나누고, Token마다 노드 점수를 계산한다. 노드 $m$의 점수는 그 노드에 있는 Expert의 Affinity 중 상위 $K/T$개의 합이다. 여기서 $T$는 허용하는 노드 수다.
+노드를 고르는 방법은 다음과 같다. Expert $E$개를 $n_{\text{group}}$개 노드(Group)에 균등하게 나누고, Token마다 노드 점수를 계산한다. 노드 $m$의 점수는 그 노드에 있는 Expert의 Affinity 중 상위 $K/k_{\text{group}}$개의 합이다. 여기서 $k_{\text{group}}$은 Token 하나에 허용하는 노드 수다.
 
-$$ s_m=\sum_{e\in\text{Top-}(K/T)\text{ of node }m} s_{i,e} $$
+$$ s_m=\sum_{e\in\text{Top-}(K/k_{\text{group}})\text{ of node }m} s_{i,e} $$
 
-점수가 높은 $T$개 노드만 남기고, 남은 노드의 Expert 안에서 전체 Top-K를 다시 뽑는다. DeepSeek-V3는 $E=256$, 학습 시 $M=8$, $K=8$, $T=4$이므로 노드당 상위 2개 Affinity를 더해 노드 4개를 고른다. 공개 추론 Config의 `n_group=8`, `topk_group=4`가 같은 메커니즘이고, [@sec-ep-pytorch]에서 생략한 Group-limited Routing이 바로 이 방식이다. `noaux_tc` Routing에서는 Bias를 더한 점수로 노드를 고른다.
+점수가 높은 $k_{\text{group}}$개 노드만 남기고, 남은 노드의 Expert 안에서 전체 Top-K를 다시 뽑는다. DeepSeek-V3는 $E=256$, 학습 시 $n_{\text{group}}=8$, $K=8$, $k_{\text{group}}=4$이므로 노드당 상위 2개 Affinity를 더해 노드 4개를 고른다. 공개 추론 Config의 `n_group=8`, `topk_group=4`가 같은 메커니즘이고, [@sec-ep-pytorch]에서 생략한 Group-limited Routing이 바로 이 방식이다. `noaux_tc` Routing에서는 Bias를 더한 점수로 노드를 고른다.
 
 ```python
 import torch
@@ -2249,7 +2249,7 @@ EP 통신은 일반적으로 각 Pipeline Stage 내부에서 이루어진다.
 
 ## 20. EP + FSDP 메모리 계산
 
-Dense Parameter 수를 $P_d$, Routed Expert Parameter 수를 $P_e$라고 하자.
+Dense Parameter 수를 $P_{\text{dense}}$, Routed Expert Parameter 수를 $P_{\text{routed}}$이라고 하자.
 
 다음과 같은 균등 분할 구성을 가정한다.
 
@@ -2262,7 +2262,7 @@ Dense Parameter 수를 $P_d$, Routed Expert Parameter 수를 $P_e$라고 하자.
 
 그러면 GPU당 Persistent Model State Memory는 대략
 
-$$ \boxed{ M_{\text{persistent}} \approx s\left( \frac{P_d}{P\cdot T\cdot D_s} + \frac{P_e}{P\cdot E_P\cdot E_T\cdot D_{s,e}} \right) } $$
+$$ \boxed{ M_{\text{persistent}} \approx s\left( \frac{P_{\text{dense}}}{P\cdot T\cdot D_s} + \frac{P_{\text{routed}}}{P\cdot E_P\cdot E_T\cdot D_{s,e}} \right) } $$
 
 이다.
 
@@ -2505,7 +2505,7 @@ Expert당 Token 수가 적으면 Expert GEMM이 Memory-bound가 되고, 가장 �
 
 **⑦ EP 결합 구성과 GPU당 메모리**
 
-$$ N=T\cdot P\cdot E_P\cdot E_D,\quad M_{\text{persistent}}\approx s\left(\frac{P_d}{P\cdot T\cdot D_s}+\frac{P_e}{P\cdot E_P\cdot E_T\cdot D_{s,e}}\right) $$
+$$ N=T\cdot P\cdot E_P\cdot E_D,\quad M_{\text{persistent}}\approx s\left(\frac{P_{\text{dense}}}{P\cdot T\cdot D_s}+\frac{P_{\text{routed}}}{P\cdot E_P\cdot E_T\cdot D_{s,e}}\right) $$
 
 EP는 DP 축을 $E_P$와 Expert DP $E_D$로 나누어 쓰고, Dense Parameter와 Expert Parameter는 서로 다른 Group으로 분할한다.
 
@@ -2647,7 +2647,7 @@ EP는 DP 축을 $E_P$와 Expert DP $E_D$로 나누어 쓰고, Dense Parameter와
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: B. 상위 2개, 4개 노드
 
-해설([@sec-ep-gpu-topology-node-limited]): 노드 점수는 그 노드에 있는 Expert의 Affinity 중 상위 $K/T=8/4=2$개의 합이다. 점수가 높은 노드 4개만 남기므로 Token 하나는 최대 4개 노드로 Dispatch된다.
+해설([@sec-ep-gpu-topology-node-limited]): 노드 점수는 그 노드에 있는 Expert의 Affinity 중 상위 $K/k_{\text{group}}=8/4=2$개의 합이다. 점수가 높은 노드 4개만 남기므로 Token 하나는 최대 4개 노드로 Dispatch된다.
 
 :::
 

@@ -365,7 +365,7 @@ Alpha-Beta 모델을 설명하기 위한 가상 결과다. 실제 GPU에서 측�
 
 Ring All-Reduce의 시간 모델을 다시 보자.
 
-$$ t(M)= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} $$
+$$ t(M)= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{BW} $$
 
 이를 선형식으로 표현하면:
 
@@ -375,7 +375,7 @@ Linear Regression으로 $a,c$를 구하면:
 
 $$ \alpha=\frac{a}{2(N-1)} $$
 
-$$ B=\frac{2(N-1)}{Nc} $$
+$$ BW=\frac{2(N-1)}{Nc} $$
 
 ```python
 import numpy as np

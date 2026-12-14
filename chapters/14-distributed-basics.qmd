@@ -1026,13 +1026,13 @@ $$ \boxed{t_{\text{comm}}=\alpha+\beta M} $$
 - $\beta$: Byte 하나를 전송하는 데 필요한 시간
 - $M$: 메시지 크기
 
-대역폭을 $B$라고 하면:
+대역폭을 $BW$라고 하면:
 
-$$ \beta=\frac{1}{B} $$
+$$ \beta=\frac{1}{BW} $$
 
 따라서:
 
-$$ t_{\text{comm}}=\alpha+\frac{M}{B} $$
+$$ t_{\text{comm}}=\alpha+\frac{M}{BW} $$
 
 $\alpha$는 다음 요소가 합쳐진 값이다. 메시지 크기와 관계없이 통신 단계마다 한 번씩 발생한다.
 
@@ -1043,7 +1043,7 @@ $\alpha$는 다음 요소가 합쳐진 값이다. 메시지 크기와 관계없�
 | NIC와 Switch 지연 | NIC의 처리, Switch 통과, 케이블 전파 시간 | 서버 간 |
 | Proxy Thread 처리 | CPU Thread가 전송을 시작하고 완료를 확인하는 비용([@sec-comm-proxy-thread]) | 서버 간 |
 
-서버 내부 NVLink는 단계당 $\alpha$가 1μs 안팎이고, 서버 간 InfiniBand는 수 μs로 보는 것이 자릿수 감각이다. 정확한 값은 하드웨어와 NCCL Protocol([@sec-comm-algorithm-protocol])에 따라 달라지며, [@sec-ops-alpha-beta]의 방법으로 직접 측정해야 한다. 이 장의 예제는 별도로 밝히지 않으면 서버 간 경로에 해당하는 $\alpha=5\mu s$, $B=50$GB/s([@sec-comm-infiniband]의 NDR 400Gbps NIC 1개)를 쓰고, 서버 내부 NVLink 값은 $B=450$GB/s를 쓴다.
+서버 내부 NVLink는 단계당 $\alpha$가 1μs 안팎이고, 서버 간 InfiniBand는 수 μs로 보는 것이 자릿수 감각이다. 정확한 값은 하드웨어와 NCCL Protocol([@sec-comm-algorithm-protocol])에 따라 달라지며, [@sec-ops-alpha-beta]의 방법으로 직접 측정해야 한다. 이 장의 예제는 별도로 밝히지 않으면 서버 간 경로에 해당하는 $\alpha=5\mu s$, $BW=50$GB/s([@sec-comm-infiniband]의 NDR 400Gbps NIC 1개)를 쓰고, 서버 내부 NVLink 값은 $BW=450$GB/s를 쓴다.
 
 ### 6.2 Latency-bound vs Bandwidth-bound {#sec-comm-alpha-beta}
 
@@ -1096,15 +1096,15 @@ viewof ab_log2m = Inputs.range([6, 30], {value: 16, step: 1, label: "Message Siz
 
 두 비용이 동일해지는 메시지 크기는:
 
-$$ M_{\text{critical}}=\alpha B $$
+$$ M_{\text{critical}}=\alpha BW $$
 
 예를 들어:
 
-$$ \alpha=5\mu s,\quad B=50GB/s $$
+$$ \alpha=5\mu s,\quad BW=50GB/s $$
 
 $$ M_{\text{critical}}=250,000\text{ bytes} $$
 
-약 244KiB다. 같은 계산을 서버 내부 NVLink($\alpha=1\mu s$, $B=450$GB/s)에 적용하면 $M_{\text{critical}}=450,000$ bytes로 약 439KiB다. NVLink는 $\alpha$가 작지만 $B$가 크게 늘어나므로 경계 메시지 크기는 오히려 커진다. 같은 메시지가 서버 내부에서는 Latency-bound에 더 가깝고 서버 간에서는 Bandwidth-bound에 더 가깝다는 뜻이다.
+약 244KiB다. 같은 계산을 서버 내부 NVLink($\alpha=1\mu s$, $BW=450$GB/s)에 적용하면 $M_{\text{critical}}=450,000$ bytes로 약 439KiB다. NVLink는 $\alpha$가 작지만 $BW$가 크게 늘어나므로 경계 메시지 크기는 오히려 커진다. 같은 메시지가 서버 내부에서는 Latency-bound에 더 가깝고 서버 간에서는 Bandwidth-bound에 더 가깝다는 뜻이다.
 
 ### 6.3 여러 번 통신하는 경우
 
@@ -1256,9 +1256,9 @@ $$ \boxed{ V_{\text{AR}}= 2\frac{N-1}{N}M } $$
 
 통신 시간은:
 
-$$ \boxed{ t_{\text{ring}}= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{B} } $$
+$$ \boxed{ t_{\text{ring}}= 2(N-1)\alpha+ 2\frac{N-1}{N}\frac{M}{BW} } $$
 
-이 식의 $B$는 **Ring을 구성하는 링크 중 가장 느린 링크의 단방향 대역폭**이다. 매 단계에서 모든 Rank가 동시에 다음 Rank로 $M/N$을 보내고, 다음 단계는 이번 단계에서 받은 Chunk가 도착해야 시작할 수 있다. 따라서 한 단계의 시간은 가장 느린 Hop이 $M/N$을 보내는 시간으로 정해진다. 나머지 링크가 아무리 빨라도 그 단계가 끝날 때까지 기다린다.
+이 식의 $BW$는 **Ring을 구성하는 링크 중 가장 느린 링크의 단방향 대역폭**이다. 매 단계에서 모든 Rank가 동시에 다음 Rank로 $M/N$을 보내고, 다음 단계는 이번 단계에서 받은 Chunk가 도착해야 시작할 수 있다. 따라서 한 단계의 시간은 가장 느린 Hop이 $M/N$을 보내는 시간으로 정해진다. 나머지 링크가 아무리 빨라도 그 단계가 끝날 때까지 기다린다.
 
 GPU 개수가 증가하면:
 
@@ -1298,41 +1298,41 @@ $$ t_{\text{ring}}\approx37.65ms $$
 
 #### 서버 2대에 걸친 Ring
 
-이번에는 서버 2대에 GPU가 8개씩 있다고 하자. 서버 내부는 GPU당 NVLink 450GB/s(단방향), 서버 사이는 GPU당 400Gbps NIC(50GB/s)로 연결되어 있다. 16개 GPU를 Ring 하나로 묶으면 Ring은 서버 경계를 두 번 지나고, 그 두 Hop은 NIC를 거친다. 따라서 $B=50$GB/s다.
+이번에는 서버 2대에 GPU가 8개씩 있다고 하자. 서버 내부는 GPU당 NVLink 450GB/s(단방향), 서버 사이는 GPU당 400Gbps NIC(50GB/s)로 연결되어 있다. 16개 GPU를 Ring 하나로 묶으면 Ring은 서버 경계를 두 번 지나고, 그 두 Hop은 NIC를 거친다. 따라서 $BW=50$GB/s다.
 
 $$ 2\times\frac{15}{16}\times\frac{2^{30}}{50\times10^9}\approx40.27\text{ ms} $$
 
-모든 링크가 NVLink였다면 같은 식에 $B=450$GB/s를 넣어 약 4.47ms가 된다. Ring의 14개 Hop이 NVLink여도 NIC를 지나는 2개 Hop 때문에 9배 느려진다.
+모든 링크가 NVLink였다면 같은 식에 $BW=450$GB/s를 넣어 약 4.47ms가 된다. Ring의 14개 Hop이 NVLink여도 NIC를 지나는 2개 Hop 때문에 9배 느려진다.
 
 NCCL은 이 문제를 줄이기 위해 Channel([@sec-comm-channel])마다 서로 다른 NIC로 서버 경계를 넘는 Ring을 여러 개 만든다. 서버당 NIC 8개를 쓰는 Ring 8개가 데이터를 1/8씩 나누어 맡으면, 각 Ring의 병목은 여전히 50GB/s NIC이지만 Ring마다 보내는 양이 1/8이므로 서버 간 구간의 시간은 약 5.03ms로 줄어든다. GPU마다 NIC를 하나씩 두는 서버 구성([@sec-comm-cluster-topology])이 이 방식의 전제다. 서버 간 구간의 데이터 양 자체를 줄이는 방법은 [@sec-comm-hierarchical-all-reduce]의 계층적 All-Reduce에서 다룬다.
 
 ### 7.7 Collective별 비용 요약 {#sec-comm-collective}
 
-[@sec-comm-ring-all-reduce-volume]과 같은 방법으로 다른 Collective의 비용도 구할 수 있다. 각 식은 "순차 단계 수 × $\alpha$ + Rank당 송신량 ÷ $B$"의 형태다. $\beta=1/B$이므로 $\frac{N-1}{N}\frac{M}{B}$를 $\frac{N-1}{N}M\beta$로 써도 같은 식이다. $B$는 [@sec-comm-ring-all-reduce-volume]과 같이 경로에서 가장 느린 링크의 단방향 대역폭이고, 모든 링크가 Full-duplex라고 가정한다.
+[@sec-comm-ring-all-reduce-volume]과 같은 방법으로 다른 Collective의 비용도 구할 수 있다. 각 식은 "순차 단계 수 × $\alpha$ + Rank당 송신량 ÷ $BW$"의 형태다. $\beta=1/BW$이므로 $\frac{N-1}{N}\frac{M}{BW}$를 $\frac{N-1}{N}M\beta$로 써도 같은 식이다. $BW$는 [@sec-comm-ring-all-reduce-volume]과 같이 경로에서 가장 느린 링크의 단방향 대역폭이고, 모든 링크가 Full-duplex라고 가정한다.
 
 식의 계수는 $M$을 무엇으로 정의하느냐에 따라 달라진다. 아래 표는 각 Collective에서 $M$을 "전체 Tensor 크기" 쪽으로 통일했다.
 
 | Collective | $M$의 정의 | 알고리즘 | 순차 단계 수 | Rank당 송신량 | 시간 |
 | --- | --- | --- | --- | --- | --- |
-| Reduce-Scatter | 분할 전 입력 크기 | Ring | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{B}$ |
-| All-Gather | 결합된 출력 크기 | Ring | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{B}$ |
-| All-Reduce | Tensor 크기 | Ring | $2(N-1)$ | $2\frac{N-1}{N}M$ | $2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{B}$ |
-| All-Reduce | Tensor 크기 | Recursive Halving/Doubling | $2\log_2N$ | $2\frac{N-1}{N}M$ | $2\log_2N\,\alpha+2\frac{N-1}{N}\frac{M}{B}$ |
-| All-to-All | Rank당 입력 크기 | Pairwise Exchange | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{B}$ |
-| Broadcast | Root의 Tensor 크기 | Pipelined Chain | $N+k-2$ | $M$ | $(N+k-2)\left(\alpha+\frac{M}{kB}\right)$ |
+| Reduce-Scatter | 분할 전 입력 크기 | Ring | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{BW}$ |
+| All-Gather | 결합된 출력 크기 | Ring | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{BW}$ |
+| All-Reduce | Tensor 크기 | Ring | $2(N-1)$ | $2\frac{N-1}{N}M$ | $2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{BW}$ |
+| All-Reduce | Tensor 크기 | Recursive Halving/Doubling | $2\log_2N$ | $2\frac{N-1}{N}M$ | $2\log_2N\,\alpha+2\frac{N-1}{N}\frac{M}{BW}$ |
+| All-to-All | Rank당 입력 크기 | Pairwise Exchange | $N-1$ | $\frac{N-1}{N}M$ | $(N-1)\alpha+\frac{N-1}{N}\frac{M}{BW}$ |
+| Broadcast | Root의 Tensor 크기 | Pipelined Chain | $N+k-2$ | $M$ | $(N+k-2)\left(\alpha+\frac{M}{k\,BW}\right)$ |
 
 각 행의 근거는 다음과 같다.
 
 - **Reduce-Scatter와 All-Gather**는 [@sec-comm-ring-all-reduce-volume]에서 본 Ring All-Reduce의 앞 절반과 뒤 절반이다. All-Gather에서 Rank당 Shard 크기를 $s$라고 하면 $M=Ns$이므로, Rank당 송신량은 $(N-1)s$다. 자기 Shard를 제외한 나머지 $N-1$개를 모두 받아야 하기 때문이다.
-- **Recursive Halving/Doubling**(Rabenseifner 알고리즘)은 Reduce-Scatter를 Recursive Halving으로, All-Gather를 Recursive Doubling으로 수행한다. 첫 Round에 $M/2$, 다음 Round에 $M/4$를 보내는 식이어서 송신량의 합은 Ring과 같은 $\frac{N-1}{N}M$이고, 단계 수만 $\log_2N$으로 줄어든다. $N$이 2의 거듭제곱일 때의 식이다. [@sec-comm-recursive-doubling]의 단순 Recursive Doubling은 매 Round 전체 Tensor를 보내므로 대역폭 항이 $\log_2N\cdot M/B$로 커진다.
-- **All-to-All**은 Rank마다 $M$을 $N$개로 나누어 자기 몫 $M/N$을 제외한 $N-1$개를 다른 Rank로 보낸다. Pairwise Exchange는 $N-1$번의 단계에서 매번 다른 상대와 한 조각씩 교환한다. NCCL은 $N-1$개 Peer에 대한 send/recv를 한꺼번에 걸기 때문에 $\alpha$ 항이 서로 겹쳐 실제로는 $(N-1)\alpha$보다 작아질 수 있다. 반대로 대역폭 항은 모든 Rank 쌍이 $B$로 연결되어 있다는 가정에서만 성립한다. 서버 간 All-to-All은 Bisection Bandwidth([@sec-comm-cluster-topology])에 묶이고, MoE처럼 조각 크기가 고르지 않으면 가장 많이 받는 Rank가 시간을 정한다.
-- **Broadcast**를 Chain(Rank 0 → 1 → … → $N-1$)으로 하면서 메시지를 $k$개로 나누어 파이프라이닝하면, 첫 조각이 마지막 Rank에 닿기까지 $N-1$단계, 나머지 $k-1$개 조각이 뒤따라 도착하는 데 $k-1$단계가 걸린다. 단계 하나의 시간은 $\alpha+\frac{M}{kB}$다. $k$에 대해 미분하면 최적 조각 수와 그때의 시간은 다음과 같다.
+- **Recursive Halving/Doubling**(Rabenseifner 알고리즘)은 Reduce-Scatter를 Recursive Halving으로, All-Gather를 Recursive Doubling으로 수행한다. 첫 Round에 $M/2$, 다음 Round에 $M/4$를 보내는 식이어서 송신량의 합은 Ring과 같은 $\frac{N-1}{N}M$이고, 단계 수만 $\log_2N$으로 줄어든다. $N$이 2의 거듭제곱일 때의 식이다. [@sec-comm-recursive-doubling]의 단순 Recursive Doubling은 매 Round 전체 Tensor를 보내므로 대역폭 항이 $\log_2N\cdot M/BW$로 커진다.
+- **All-to-All**은 Rank마다 $M$을 $N$개로 나누어 자기 몫 $M/N$을 제외한 $N-1$개를 다른 Rank로 보낸다. Pairwise Exchange는 $N-1$번의 단계에서 매번 다른 상대와 한 조각씩 교환한다. NCCL은 $N-1$개 Peer에 대한 send/recv를 한꺼번에 걸기 때문에 $\alpha$ 항이 서로 겹쳐 실제로는 $(N-1)\alpha$보다 작아질 수 있다. 반대로 대역폭 항은 모든 Rank 쌍이 $BW$로 연결되어 있다는 가정에서만 성립한다. 서버 간 All-to-All은 Bisection Bandwidth([@sec-comm-cluster-topology])에 묶이고, MoE처럼 조각 크기가 고르지 않으면 가장 많이 받는 Rank가 시간을 정한다.
+- **Broadcast**를 Chain(Rank 0 → 1 → … → $N-1$)으로 하면서 메시지를 $k$개로 나누어 파이프라이닝하면, 첫 조각이 마지막 Rank에 닿기까지 $N-1$단계, 나머지 $k-1$개 조각이 뒤따라 도착하는 데 $k-1$단계가 걸린다. 단계 하나의 시간은 $\alpha+\frac{M}{k\,BW}$다. $k$에 대해 미분하면 최적 조각 수와 그때의 시간은 다음과 같다.
 
-$$ k^*=\sqrt{\frac{(N-2)M}{\alpha B}},\qquad t^*=\frac{M}{B}+(N-2)\alpha+2\sqrt{(N-2)\alpha\frac{M}{B}} $$
+$$ k^*=\sqrt{\frac{(N-2)M}{\alpha BW}},\qquad t^*=\frac{M}{BW}+(N-2)\alpha+2\sqrt{(N-2)\alpha\frac{M}{BW}} $$
 
-메시지가 크면 $t^*$는 $M/B$에 가까워진다. 즉 큰 메시지의 Broadcast는 Rank 수와 거의 관계없이 한 번 보내는 시간에 수렴한다.
+메시지가 크면 $t^*$는 $M/BW$에 가까워진다. 즉 큰 메시지의 Broadcast는 Rank 수와 거의 관계없이 한 번 보내는 시간에 수렴한다.
 
-[@sec-comm-ring-all-reduce-example]의 조건($N=8$, $M=1$GiB, $\alpha=5\mu s$, $B=50$GB/s)을 넣으면 다음과 같다.
+[@sec-comm-ring-all-reduce-example]의 조건($N=8$, $M=1$GiB, $\alpha=5\mu s$, $BW=50$GB/s)을 넣으면 다음과 같다.
 
 | Collective | 시간 |
 | --- | --- |
@@ -1381,23 +1381,23 @@ Reduction을 위쪽으로 수행한 후 반대 방향으로 결과를 Broadcast�
 
 균형 잡힌 Binary Tree의 깊이는:
 
-$$ D=\lceil\log_2N\rceil $$
+$$ d_{\text{tree}}=\lceil\log_2N\rceil $$
 
 단순한 전체 메시지 기반 Tree All-Reduce 모델은:
 
-$$ t_{\text{tree}}\approx 2\lceil\log_2N\rceil \left(\alpha+\frac{M}{B}\right) $$
+$$ t_{\text{tree}}\approx 2\lceil\log_2N\rceil \left(\alpha+\frac{M}{BW}\right) $$
 
-이 식은 각 단계에서 전체 메시지를 전송하는 단순 모델이다. 대역폭 항이 $2\lceil\log_2N\rceil\,M/B$이므로 Ring의 $2M/B$보다 $\lceil\log_2N\rceil$배 크다. $N=256$이면 8배다. 큰 메시지에서 Tree가 Ring보다 크게 불리하게 나오는 이유가 이 항이다.
+이 식은 각 단계에서 전체 메시지를 전송하는 단순 모델이다. 대역폭 항이 $2\lceil\log_2N\rceil\,M/BW$이므로 Ring의 $2M/BW$보다 $\lceil\log_2N\rceil$배 크다. $N=256$이면 8배다. 큰 메시지에서 Tree가 Ring보다 크게 불리하게 나오는 이유가 이 항이다.
 
-메시지를 $k$개의 조각으로 나누어 파이프라이닝하면 이 항이 줄어든다. 윗 단계가 첫 조각을 처리하는 동안 아래 단계가 다음 조각을 받을 수 있기 때문이다. 이진 Tree에서 내부 Node 하나는 Reduce 단계에서 자식 두 개로부터 조각을 받아 부모에게 하나를 보내고, Broadcast 단계에서 부모로부터 받아 자식 두 개에게 보낸다. 한 조각이 Tree를 오르내리는 동안 내부 Node의 링크는 조각 크기의 3배($2+1$)를 처리하므로, 단계 하나의 시간은 $\alpha+3\frac{M}{kB}$이고 Reduce와 Broadcast를 합친 단계 수는 $2D+k$다($D=\lceil\log_2N\rceil$, Full-duplex 가정).
+메시지를 $k$개의 조각으로 나누어 파이프라이닝하면 이 항이 줄어든다. 윗 단계가 첫 조각을 처리하는 동안 아래 단계가 다음 조각을 받을 수 있기 때문이다. 이진 Tree에서 내부 Node 하나는 Reduce 단계에서 자식 두 개로부터 조각을 받아 부모에게 하나를 보내고, Broadcast 단계에서 부모로부터 받아 자식 두 개에게 보낸다. 한 조각이 Tree를 오르내리는 동안 내부 Node의 링크는 조각 크기의 3배($2+1$)를 처리하므로, 단계 하나의 시간은 $\alpha+3\frac{M}{k\,BW}$이고 Reduce와 Broadcast를 합친 단계 수는 $2d_{\text{tree}}+k$다($d_{\text{tree}}=\lceil\log_2N\rceil$, Full-duplex 가정).
 
-$$ t_{\text{tree,pipe}}\approx(2D+k)\left(\alpha+3\frac{M}{kB}\right) $$
+$$ t_{\text{tree,pipe}}\approx(2d_{\text{tree}}+k)\left(\alpha+3\frac{M}{k\,BW}\right) $$
 
 $k$에 대해 미분하면 최적 조각 수와 그때의 시간은 다음과 같다.
 
-$$ k^*=\sqrt{\frac{6DM}{\alpha B}},\qquad t^*=3\frac{M}{B}+2D\alpha+2\sqrt{6D\alpha\frac{M}{B}} $$
+$$ k^*=\sqrt{\frac{6d_{\text{tree}}M}{\alpha BW}},\qquad t^*=3\frac{M}{BW}+2d_{\text{tree}}\alpha+2\sqrt{6d_{\text{tree}}\alpha\frac{M}{BW}} $$
 
-대역폭 항이 $3M/B$로 내려가 $N$과 관계없어진다. $N=256$, $M=1$GiB, $\alpha=5\mu s$, $B=50$GB/s에서 단순 Tree는 약 343.68ms, 파이프라이닝한 Tree는 약 69.05ms($k^*\approx454$), Ring은 약 45.33ms다. 파이프라이닝으로 Tree의 차이가 7.6배에서 1.5배로 줄지만, 내부 Node의 링크가 3배를 처리하는 한 Ring의 $2M/B$에는 미치지 못한다. 이 불균형을 없애는 방법이 [@sec-comm-double-binary-tree]의 Double Binary Tree다.
+대역폭 항이 $3M/BW$로 내려가 $N$과 관계없어진다. $N=256$, $M=1$GiB, $\alpha=5\mu s$, $BW=50$GB/s에서 단순 Tree는 약 343.68ms, 파이프라이닝한 Tree는 약 69.05ms($k^*\approx454$), Ring은 약 45.33ms다. 파이프라이닝으로 Tree의 차이가 7.6배에서 1.5배로 줄지만, 내부 Node의 링크가 3배를 처리하는 한 Ring의 $2M/BW$에는 미치지 못한다. 이 불균형을 없애는 방법이 [@sec-comm-double-binary-tree]의 Double Binary Tree다.
 
 ### 8.2 Ring vs Tree 성능 비교 {#sec-comm-ring-tree}
 
@@ -1472,11 +1472,11 @@ flowchart TB
   T1 ~~~ T2
 ```
 
-Rank 0, 2, 4, 6은 Tree 1에서 Leaf이고 Tree 2에서 내부 Node다. Rank 1, 3, 5, 7은 반대다. 각 Tree가 메시지의 절반 $M/2$를 맡으면 Rank 하나가 내부 Node인 Tree에서 받는 양은 Reduce 단계에서 $2\times M/2$, Broadcast 단계에서 $M/2$이고, Leaf인 Tree에서 받는 양은 Broadcast 단계의 $M/2$다. 합하면 모든 Rank의 수신량이 $2M$으로 같고 송신량도 같다. 단순 Tree의 내부 Node가 $3M$을 처리하던 것과 비교하면 대역폭 항이 $2M/B$로 내려가 Ring과 같아진다. 파이프라이닝을 적용한 시간은 [@sec-comm-tree-all-reduce] 식에서 3을 2로 바꾼 형태다.
+Rank 0, 2, 4, 6은 Tree 1에서 Leaf이고 Tree 2에서 내부 Node다. Rank 1, 3, 5, 7은 반대다. 각 Tree가 메시지의 절반 $M/2$를 맡으면 Rank 하나가 내부 Node인 Tree에서 받는 양은 Reduce 단계에서 $2\times M/2$, Broadcast 단계에서 $M/2$이고, Leaf인 Tree에서 받는 양은 Broadcast 단계의 $M/2$다. 합하면 모든 Rank의 수신량이 $2M$으로 같고 송신량도 같다. 단순 Tree의 내부 Node가 $3M$을 처리하던 것과 비교하면 대역폭 항이 $2M/BW$로 내려가 Ring과 같아진다. 파이프라이닝을 적용한 시간은 [@sec-comm-tree-all-reduce] 식에서 3을 2로 바꾼 형태다.
 
-$$ t_{\text{double,pipe}}\approx(2D+k)\left(\alpha+2\frac{M}{kB}\right) $$
+$$ t_{\text{double,pipe}}\approx(2d_{\text{tree}}+k)\left(\alpha+2\frac{M}{k\,BW}\right) $$
 
-$N=256$, $M=1$GiB, $\alpha=5\mu s$, $B=50$GB/s에서 최적 $k$를 쓰면 약 46.74ms로 Ring의 45.33ms와 비슷하다. 단계 수는 $2\lceil\log_2N\rceil+k$로 $N$에 비례하지 않으므로, 작은 메시지에서는 Ring보다 Latency가 낮고 큰 메시지에서는 Ring과 비슷한 대역폭을 낸다.
+$N=256$, $M=1$GiB, $\alpha=5\mu s$, $BW=50$GB/s에서 최적 $k$를 쓰면 약 46.74ms로 Ring의 45.33ms와 비슷하다. 단계 수는 $2\lceil\log_2N\rceil+k$로 $N$에 비례하지 않으므로, 작은 메시지에서는 Ring보다 Latency가 낮고 큰 메시지에서는 Ring과 비슷한 대역폭을 낸다.
 
 ### 8.4 Recursive Doubling {#sec-comm-recursive-doubling}
 
@@ -1518,11 +1518,11 @@ flowchart LR
 
 GPU 개수가 2의 거듭제곱일 때:
 
-$$ t_{\text{recursive}} = \log_2N \left(\alpha+\frac{M}{B}\right) $$
+$$ t_{\text{recursive}} = \log_2N \left(\alpha+\frac{M}{BW}\right) $$
 
 전체 Tensor를 매 Round 교환하는 단순 Recursive Doubling All-Reduce 모델이다.
 
-큰 메시지에서는 전송량이 증가하므로 Reduce-Scatter와 All-Gather를 결합한 Recursive Halving/Doubling 같은 변형도 사용된다. 이 변형은 [@sec-comm-collective] 표처럼 $2\log_2N\,\alpha+2\frac{N-1}{N}\frac{M}{B}$의 시간이 걸린다. 단계 수가 $2\log_2N$으로 줄고 대역폭 항은 Ring과 같아서, 큰 메시지에서는 Ring과 비슷하고 작은 메시지에서는 Latency가 낮다.
+큰 메시지에서는 전송량이 증가하므로 Reduce-Scatter와 All-Gather를 결합한 Recursive Halving/Doubling 같은 변형도 사용된다. 이 변형은 [@sec-comm-collective] 표처럼 $2\log_2N\,\alpha+2\frac{N-1}{N}\frac{M}{BW}$의 시간이 걸린다. 단계 수가 $2\log_2N$으로 줄고 대역폭 항은 Ring과 같아서, 큰 메시지에서는 Ring과 비슷하고 작은 메시지에서는 Latency가 낮다.
 
 ### 8.5 Hierarchical All-Reduce {#sec-comm-hierarchical-all-reduce}
 
@@ -1555,9 +1555,9 @@ flowchart TB
 
 서버당 GPU를 $G$개, 서버를 $K$개라고 하자. 1단계가 끝나면 각 GPU는 $M/G$ 크기의 Shard 하나를 갖고, 2단계에서는 이 Shard만 서버 간에 All-Reduce한다. [@sec-comm-collective]의 식을 단계별로 적용하면 다음과 같다.
 
-$$ t_{\text{hier}}\approx \underbrace{2(G-1)\alpha_{\text{intra}}+2\frac{G-1}{G}\frac{M}{B_{\text{intra}}}}_{\text{1·3단계 (NVLink)}} +\underbrace{2(K-1)\alpha_{\text{inter}}+2\frac{K-1}{K}\frac{M/G}{B_{\text{inter}}}}_{\text{2단계 (NIC)}} $$
+$$ t_{\text{hier}}\approx \underbrace{2(G-1)\alpha_{\text{intra}}+2\frac{G-1}{G}\frac{M}{BW_{\text{intra}}}}_{\text{1·3단계 (NVLink)}} +\underbrace{2(K-1)\alpha_{\text{inter}}+2\frac{K-1}{K}\frac{M/G}{BW_{\text{inter}}}}_{\text{2단계 (NIC)}} $$
 
-[@sec-comm-ring-all-reduce-example]의 서버 2대 예($G=8$, $K=2$, $M=1$GiB, $B_{\text{intra}}=450$GB/s, $B_{\text{inter}}=50$GB/s)에 넣어 GPU 하나가 NIC로 보내는 양을 비교하면 다음과 같다.
+[@sec-comm-ring-all-reduce-example]의 서버 2대 예($G=8$, $K=2$, $M=1$GiB, $BW_{\text{intra}}=450$GB/s, $BW_{\text{inter}}=50$GB/s)에 넣어 GPU 하나가 NIC로 보내는 양을 비교하면 다음과 같다.
 
 | 방식 | GPU당 NIC 송신량 | NIC 구간 시간 | 순차 단계 수 |
 | --- | --- | --- | --- |
@@ -1612,11 +1612,11 @@ $$ V_{\text{NVLS}}\approx\frac{N+1}{N}M $$
 
 순차 단계도 $N$에 비례하지 않는 두 단계뿐이다. 또 덧셈을 Switch가 하므로 GPU의 SM이 Reduction에 쓰이지 않고, 통신 Kernel이 차지하는 SM 수도 줄어든다.
 
-이 차이는 nccl-tests 결과를 읽을 때 드러난다. [@sec-ops-algorithm-bandwidth-bus-bandwidth]의 `busbw`는 All-Reduce가 Ring처럼 $2\frac{N-1}{N}M$을 보낸다고 가정하고 계산한 값이다. 이상적인 NVLS에서 링크 대역폭이 $B$이면 $\text{algbw}=\frac{N}{N+1}B$이므로
+이 차이는 nccl-tests 결과를 읽을 때 드러난다. [@sec-ops-algorithm-bandwidth-bus-bandwidth]의 `busbw`는 All-Reduce가 Ring처럼 $2\frac{N-1}{N}M$을 보낸다고 가정하고 계산한 값이다. 이상적인 NVLS에서 링크 대역폭이 $BW$이면 $\text{algbw}=\frac{N}{N+1}BW$이므로
 
-$$ \text{busbw}=\frac{N}{N+1}B\times2\frac{N-1}{N}=\frac{2(N-1)}{N+1}B $$
+$$ \text{busbw}=\frac{N}{N+1}BW\times2\frac{N-1}{N}=\frac{2(N-1)}{N+1}BW $$
 
-가 된다. $N=8$이면 $\text{busbw}\approx1.56B$로, NVLink의 단방향 대역폭보다 큰 `busbw`가 나올 수 있다. 측정 결과가 링크 속도를 넘는다고 측정이 잘못된 것은 아니다. Ring 기준으로 정규화한 수치에 In-network Reduction의 이득이 섞여 있을 뿐이다.
+가 된다. $N=8$이면 $\text{busbw}\approx1.56BW$로, NVLink의 단방향 대역폭보다 큰 `busbw`가 나올 수 있다. 측정 결과가 링크 속도를 넘는다고 측정이 잘못된 것은 아니다. Ring 기준으로 정규화한 수치에 In-network Reduction의 이득이 섞여 있을 뿐이다.
 
 NVLS를 쓰려면 다음 조건이 필요하다.
 
@@ -1725,16 +1725,16 @@ $$ 64\times10\mu s=0.64ms $$
 
 그런데 실제 Serving Engine은 이 8KiB 메시지에 Ring을 쓰지 않는 경우가 많다. 작은 메시지에서는 All-Reduce의 대역폭 항보다 단계 수가 문제이기 때문이다. vLLM·SGLang·TensorRT-LLM의 Custom All-Reduce는 두 가지 방식을 쓴다.
 
-- **One-shot:** 각 GPU가 모든 Peer의 Buffer를 NVLink P2P로 직접 읽어 한 단계에 합산한다. 시간은 $\alpha+\frac{(N-1)M}{B}$다.
-- **Two-shot:** Reduce-Scatter와 All-Gather를 두 단계로 수행한다. 시간은 $2\alpha+2\frac{N-1}{N}\frac{M}{B}$다.
+- **One-shot:** 각 GPU가 모든 Peer의 Buffer를 NVLink P2P로 직접 읽어 한 단계에 합산한다. 시간은 $\alpha+\frac{(N-1)M}{BW}$다.
+- **Two-shot:** Reduce-Scatter와 All-Gather를 두 단계로 수행한다. 시간은 $2\alpha+2\frac{N-1}{N}\frac{M}{BW}$다.
 
-여기서 $N$은 All-Reduce에 참여하는 GPU 수로, 이 절에서는 TP degree $T$와 같다. $M$은 메시지 크기, $B$는 단방향 대역폭이다. TP=4, Hidden 4,096, BF16, 8KiB 메시지, NVLink 450GB/s, $\alpha=1.5\mu s$를 같은 $\alpha$로 두고 비교하면 다음과 같다.
+여기서 $N$은 All-Reduce에 참여하는 GPU 수로, 이 절에서는 TP degree $T$와 같다. $M$은 메시지 크기, $BW$는 단방향 대역폭이다. TP=4, Hidden 4,096, BF16, 8KiB 메시지, NVLink 450GB/s, $\alpha=1.5\mu s$를 같은 $\alpha$로 두고 비교하면 다음과 같다.
 
 | 알고리즘 | TP=4 | TP=8 |
 | --- | --- | --- |
-| Ring ($2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{B}$) | 약 9.03 μs | 약 21.03 μs |
-| Two-shot ($2\alpha+2\frac{N-1}{N}\frac{M}{B}$) | 약 3.03 μs | 약 3.03 μs |
-| One-shot ($\alpha+\frac{(N-1)M}{B}$) | 약 1.55 μs | 약 1.63 μs |
+| Ring ($2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{BW}$) | 약 9.03 μs | 약 21.03 μs |
+| Two-shot ($2\alpha+2\frac{N-1}{N}\frac{M}{BW}$) | 약 3.03 μs | 약 3.03 μs |
+| One-shot ($\alpha+\frac{(N-1)M}{BW}$) | 약 1.55 μs | 약 1.63 μs |
 
 작은 메시지에서는 One-shot이 Ring보다 훨씬 빠르다. 따라서 Ring 모델만 보고 "TP=8 Decode는 통신 때문에 이득이 없다"고 결론내리면 안 된다. 실제 엔진은 메시지 크기에 따라 One-shot, Two-shot, Ring을 고른다. PyTorch의 `SymmetricMemory`와 NCCL의 Symmetric Memory 등록 기능도 이 방향의 최적화다.
 
@@ -2383,21 +2383,21 @@ $$ t_N\approx t_{\text{serial}}+\frac{t_{\text{parallel}}}{N}+t_{\text{comm}}+t_
 
 **② Alpha-Beta 통신 비용 모델**
 
-$$ t=\alpha+\frac{M}{B}=\alpha+\beta M $$
+$$ t=\alpha+\frac{M}{BW}=\alpha+\beta M $$
 
-$\alpha$는 지연시간, $\beta=1/B$는 Byte당 전송 시간이다. 작은 메시지는 $\alpha$, 큰 메시지는 $M/B$가 시간을 정한다.
+$\alpha$는 지연시간, $\beta=1/BW$는 Byte당 전송 시간이다. 작은 메시지는 $\alpha$, 큰 메시지는 $M/BW$가 시간을 정한다.
 
 **③ Ring All-Reduce**
 
 $$ V=2\frac{N-1}{N}M $$
 
-$$ t=2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{B} $$
+$$ t=2(N-1)\alpha+2\frac{N-1}{N}\frac{M}{BW} $$
 
 Rank당 송신량은 $N$이 커져도 $2M$에 수렴하고, 순차 단계 수는 $N$에 비례해 늘어난다.
 
 **④ Ring All-Gather·Reduce-Scatter**
 
-$$ t=(N-1)\alpha+\frac{N-1}{N}\frac{M}{B} $$
+$$ t=(N-1)\alpha+\frac{N-1}{N}\frac{M}{BW} $$
 
 Collective별 식은 [@sec-comm-collective]의 표에 정리했다.
 
@@ -2409,7 +2409,7 @@ All-Reduce는 Reduce-Scatter와 All-Gather로 나뉜다. Ring All-Reduce의 앞 
 
 **⑥ Tree All-Reduce**
 
-$$ t_{\text{tree}}\approx 2\lceil\log_2N\rceil\left(\alpha+\frac{M}{B}\right) $$
+$$ t_{\text{tree}}\approx 2\lceil\log_2N\rceil\left(\alpha+\frac{M}{BW}\right) $$
 
 순차 단계 수가 $\log_2N$에 비례하므로 작은 메시지에서는 Ring보다 유리하지만, 큰 메시지에서는 대역폭 항이 $\lceil\log_2N\rceil$배 커진다.
 
@@ -2606,7 +2606,7 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 
 :::
 
-**12. $\alpha=2\mu s$, $B=400$GB/s일 때 $M_{\text{critical}}$은?**
+**12. $\alpha=2\mu s$, $BW=400$GB/s일 때 $M_{\text{critical}}$은?**
 
 - 80 KB
 - 200 KB
@@ -2616,7 +2616,7 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 800 KB
 
-해설([@sec-comm-alpha-beta]): $M_{\text{critical}}=\alpha B=2\times10^{-6}\times400\times10^9=800{,}000$ Byte다. 약 800 KB 또는 781 KiB다.
+해설([@sec-comm-alpha-beta]): $M_{\text{critical}}=\alpha BW=2\times10^{-6}\times400\times10^9=800{,}000$ Byte다. 약 800 KB 또는 781 KiB다.
 
 :::
 
@@ -2630,7 +2630,7 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: 서버 간 NIC(50GB/s)
 
-해설([@sec-comm-ring-all-reduce-volume], [@sec-comm-ring-all-reduce-example]): Ring의 한 단계 시간은 가장 느린 Hop이 결정한다. 16 GPU Ring은 서버 경계를 두 번 지나므로 $B=50$GB/s가 되고, 나머지 NVLink Hop이 빨라도 전체 시간은 NIC 구간에 묶인다.
+해설([@sec-comm-ring-all-reduce-volume], [@sec-comm-ring-all-reduce-example]): Ring의 한 단계 시간은 가장 느린 Hop이 결정한다. 16 GPU Ring은 서버 경계를 두 번 지나므로 $BW=50$GB/s가 되고, 나머지 NVLink Hop이 빨라도 전체 시간은 NIC 구간에 묶인다.
 
 :::
 
