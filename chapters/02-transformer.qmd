@@ -18,13 +18,12 @@ Decoder-only LLM의 Forward 경로를 Tensor Shape 단위로 따라가면서 각
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
-- Linear Layer의 Tensor Shape가 어떻게 바뀌고, FLOPs는 어떻게 계산하는가?
+- Linear Layer의 Tensor Shape와 FLOPs는 어떻게 계산하고, Attention보다 FFN에서 더 많은 Parameter와 연산이 발생하는 경우가 많은 이유는 무엇인가?
 - Temperature, Top-k, Top-p, min-p는 다음 Token의 확률 분포를 어떻게 바꾸는가?
 - Vocabulary 크기 $V$는 Embedding과 LM Head의 메모리, Logit 계산량에 얼마나 영향을 주는가?
 - Attention의 시간 복잡도는 왜 $O(S^2)$이고, 내적을 $\sqrt{d_h}$로 나누는 이유는 무엇인가?
 - MHA, MQA, GQA, MLA는 무엇을 줄이기 위해 등장했는가?
 - RoPE는 위치 정보를 어떻게 넣고, 왜 상대 위치만 남는가?
-- Attention보다 FFN에서 더 많은 Parameter와 연산이 발생하는 경우가 많은 이유는?
 
 ## 1. LLM의 전체 아키텍처
 

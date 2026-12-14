@@ -224,7 +224,7 @@ def select_graph(batch_size):
 
 실제 Batch Size가 12라면 16에 대한 Graph를 실행하고 남는 4개 슬롯을 Padding한다. 이 슬롯은 입력을 0 같은 더미 토큰으로 채우고, KV Cache를 쓰는 위치(slot mapping)도 어떤 요청도 쓰지 않는 더미 Slot으로 지정하며, 출력은 버린다. 그래야 실제 요청의 KV Cache가 오염되지 않는다. Padding의 비용은 슬롯 16개 중 4개, 즉 25%의 연산이 낭비된다는 점이다. 다만 Decode는 Memory-bound라서 가중치를 읽는 시간이 대부분이고 더미 슬롯이 추가하는 시간은 작다. Capture할 Batch Size를 촘촘하게 둘수록 Padding 낭비는 줄지만 Graph가 늘어 Capture 시간과 메모리가 늘어난다.
 
-Attention은 요청마다 Context 길이와 Block Table이 달라서 Graph에 고정하기 어렵다. 그래서 현대 엔진은 모델 전체를 하나의 Graph로 Capture하는 Full Graph 방식 외에 piecewise capture도 쓴다. Piecewise는 모델을 Attention 앞뒤로 잘라, Attention은 Graph 밖에서 Eager로 실행하고 나머지 구간(Linear, Norm, 활성화 함수 등)만 구간별 Graph로 Capture하는 방식이다. vLLM V1은 `torch.compile`로 모델을 구간으로 나눈 piecewise Graph를 기본으로 쓰고, Attention Backend가 지원하면 Decode 전용 Batch에는 Full Graph를 함께 쓰는 모드(`FULL_AND_PIECEWISE`)를 기본값으로 둔다(2026년 말 기준, 버전에 따라 기본값이 다르다).
+Attention은 요청마다 Context 길이와 Block Table이 달라서 Graph에 고정하기 어렵다. 그래서 현대 엔진은 모델 전체를 하나의 Graph로 Capture하는 Full Graph 방식 외에 piecewise capture도 쓴다. Piecewise는 모델을 Attention 앞뒤로 잘라, Attention은 Graph 밖에서 Eager로 실행하고 나머지 구간(Linear, Norm, 활성화 함수 등)만 구간별 Graph로 Capture하는 방식이다. vLLM V1은 `torch.compile`로 모델을 구간으로 나눈 piecewise Graph를 기본으로 쓰고, Attention Backend가 지원하면 Decode 전용 Batch에는 Full Graph를 함께 쓰는 모드(`FULL_AND_PIECEWISE`)를 기본값으로 둔다(2026년 12월 기준, 버전에 따라 기본값이 다르다).
 
 CUDA Graph는 모델의 FLOPs 자체를 줄이지 않는다. CPU-GPU 실행 오버헤드를 줄이는 기술이라는 점을 기억해야 한다.
 
@@ -248,7 +248,7 @@ CUDA Graph는 Kernel Launch 비용을 줄이지만, 매 iteration마다 입력 T
 
 범용 고성능 LLM Serving Engine. 모델 호환성, 동적 스케줄링, 메모리 관리, 다양한 하드웨어 지원이 강점이다.
 
-이 장은 2025년에 V0를 대체한 V1 엔진을 기준으로 한다. V1 Scheduler는 Prefill과 Decode를 구분하지 않고 요청마다 `num_computed_tokens`와 처리할 토큰 수를 정해 토큰 단위로 스케줄링하며([@sec-serve-unified-scheduler]의 Unified Scheduler와 같은 구조), Chunked Prefill과 Prefix Caching을 기본으로 켠다. V0 구조를 설명하는 자료와 구조가 다르므로 글의 작성 시점이 V1 이후인지 확인해야 한다. 이 절의 엔진 현황은 2026년 말 기준이며 버전에 따라 바뀐다.
+이 장은 2025년에 V0를 대체한 V1 엔진을 기준으로 한다. V1 Scheduler는 Prefill과 Decode를 구분하지 않고 요청마다 `num_computed_tokens`와 처리할 토큰 수를 정해 토큰 단위로 스케줄링하며([@sec-serve-unified-scheduler]의 Unified Scheduler와 같은 구조), Chunked Prefill과 Prefix Caching을 기본으로 켠다. V0 구조를 설명하는 자료와 구조가 다르므로 글의 작성 시점이 V1 이후인지 확인해야 한다. 이 절의 엔진 현황은 2026년 12월 기준이며 버전에 따라 바뀐다.
 
 [GitHub](https://github.com/vllm-project/vllm) · [Documentation](https://docs.vllm.ai/)
 
@@ -297,7 +297,7 @@ TensorRT-LLM은 다음과 같은 하드웨어 특화 최적화를 적극적으�
 
 예전 TensorRT-LLM의 대표적인 실행 방식은 모델을 미리 최적화된 TensorRT Engine으로 Build하는 것이었다.
 
-TensorRT-LLM 1.0(2025)부터는 PyTorch 기반 경로가 기본 경로이고 `trtllm-serve`의 기본 Backend도 PyTorch다. 이후 릴리스(1.2)에서 TensorRT Engine Build 경로(`trtllm-build`)는 제거되어 Hugging Face 모델을 바로 서빙할 수 있다(2026년 말 기준). 따라서 Engine Build를 전제로 한 옛 튜토리얼은 현재 버전과 맞지 않는다.
+TensorRT-LLM 1.0(2025)부터는 PyTorch 기반 경로가 기본 경로이고 `trtllm-serve`의 기본 Backend도 PyTorch다. 이후 릴리스(1.2)에서 TensorRT Engine Build 경로(`trtllm-build`)는 제거되어 Hugging Face 모델을 바로 서빙할 수 있다(2026년 12월 기준). 따라서 Engine Build를 전제로 한 옛 튜토리얼은 현재 버전과 맞지 않는다.
 
 ### 3.4 어떤 엔진부터 공부해야 하는가?
 
@@ -1274,7 +1274,7 @@ GPU의 KV Cache 공간이 부족해지면 실행 중인 요청을 중단해야 �
 | 긴 Context  | 재연산 부담 증가     | 전송량 증가                 |
 | 주요 병목      | Compute       | PCIe/Network bandwidth |
 
-vLLM은 2025년에 V1 엔진으로 전환하면서 V0의 CPU Swap Preemption을 제거했고, V1 Scheduler의 Preemption은 Recomputation 방식으로 동작한다. 옛 블로그나 논문에서 보이는 Swap Space 옵션은 V0 기준이다. KV Cache를 CPU 메모리 등으로 내리는 기능은 Preemption과 분리되어 KV Connector(OffloadingConnector 등)로 제공된다(2026년 말 기준). Recomputation도 Prefix Cache에 남아 있는 Block이 있으면 그 부분은 다시 계산하지 않을 수 있다.
+vLLM은 2025년에 V1 엔진으로 전환하면서 V0의 CPU Swap Preemption을 제거했고, V1 Scheduler의 Preemption은 Recomputation 방식으로 동작한다. 옛 블로그나 논문에서 보이는 Swap Space 옵션은 V0 기준이다. KV Cache를 CPU 메모리 등으로 내리는 기능은 Preemption과 분리되어 KV Connector(OffloadingConnector 등)로 제공된다(2026년 12월 기준). Recomputation도 Prefix Cache에 남아 있는 Block이 있으면 그 부분은 다시 계산하지 않을 수 있다.
 
 Preemption이 빈번하다면 GPU 메모리를 과도하게 사용하고 있거나 admission control이 적절하지 않을 가능성이 있다.
 
@@ -2072,7 +2072,7 @@ Draft 후보를 채택 확률 $a(x)$로 검증하면 출력 분포가 Target 분
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: KV Cache를 해제하고 나중에 다시 Prefill하는 Recomputation
 
-해설([@sec-serve-preemption]): vLLM은 V1 엔진으로 전환하면서 V0의 CPU Swap Preemption을 제거했고, V1 Scheduler의 Preemption은 Recomputation 방식이다(2026년 말 기준). 중단된 요청은 Prompt와 지금까지 생성된 토큰을 다시 Prefill해서 재개한다.
+해설([@sec-serve-preemption]): vLLM은 V1 엔진으로 전환하면서 V0의 CPU Swap Preemption을 제거했고, V1 Scheduler의 Preemption은 Recomputation 방식이다(2026년 12월 기준). 중단된 요청은 Prompt와 지금까지 생성된 토큰을 다시 Prefill해서 재개한다.
 
 :::
 

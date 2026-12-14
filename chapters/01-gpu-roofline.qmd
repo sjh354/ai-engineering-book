@@ -14,8 +14,7 @@ execute:
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
-- GPU는 왜 CPU보다 딥러닝 연산에 유리할까?
-- CUDA Core와 Tensor Core는 무엇이 다를까?
+- GPU는 왜 CPU보다 딥러닝 연산에 유리하고, CUDA Core와 Tensor Core는 무엇이 다를까?
 - FP16을 INT8로 양자화했는데 왜 추론 속도가 2배 빨라지지 않을까?
 - GPU 사용률이 100%인데도 왜 연산 성능이 낮을까?
 - LLM의 Prefill과 Decode는 왜 서로 다른 최적화가 필요할까?

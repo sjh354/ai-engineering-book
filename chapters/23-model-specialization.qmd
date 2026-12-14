@@ -31,8 +31,7 @@ flowchart LR
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
-- Catastrophic Forgetting은 왜 일어나며, Gradient 내적의 부호와 Fisher Information은 이를 어떻게 설명하는가?
-- EWC, Experience Replay, LwF는 각각 무엇을 보호하며 어떤 비용이 드는가?
+- Catastrophic Forgetting은 왜 일어나며, EWC, Experience Replay, LwF는 각각 무엇을 보호하고 어떤 비용이 드는가?
 - Task Vector를 더하는 Model Merging은 왜 가능하고, TIES와 DARE는 어떤 문제를 줄이는가?
 - Instruct 모델을 전문화할 때 Safety와 Chat Template 능력이 왜 쉽게 손상되며, 어떻게 보호하는가?
 - PPO와 GRPO는 Advantage를 어떻게 만들며, 검증 가능한 보상으로 학습할 때 Rollout 비용은 어떻게 추정하는가?
@@ -2503,7 +2502,7 @@ Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가�
 
 ### 16.1 평가 Benchmark 구성 {#sec-spec-benchmark}
 
-| 능력     | 대표 Benchmark               | 2026년 말 기준 메모 |
+| 능력     | 대표 Benchmark               | 2026년 12월 기준 메모 |
 | ------ | -------------------------- | --- |
 | 일반 지식  | MMLU, MMLU-Pro, GPQA       | MMLU는 포화, MMLU-Pro·GPQA로 보완 |
 | 한국어 지식 | KMMLU, HAE-RAE             | 한국어 전용 평가를 함께 사용 |

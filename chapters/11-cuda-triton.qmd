@@ -30,9 +30,8 @@ y = torch.matmul(x, w)
 - Occupancy와 Wave Quantization은 Kernel의 실행 효율을 어떻게 제한하는가?
 - Memory Coalescing, Bank Conflict, Tiling, Double Buffering은 각각 어떤 병목을 줄이는가?
 - Tensor Core의 MMA 명령어는 어떤 크기의 행렬 연산을 하고, Hopper 이후에는 무엇이 달라졌는가?
-- Triton은 CUDA와 프로그래밍 모델이 어떻게 다르고, Auto-tuning은 무엇을 선택하는가?
 - Kernel Fusion은 왜 빨라지고, CUDA Graph와는 무엇이 다른가?
-- CUTLASS·CuTe, ThunderKittens, TileLang, Triton은 각각 어떤 단위(Thread, Warp, Tile)를 개발자에게 노출하며, 무엇을 기준으로 골라야 하는가?
+- Triton, CUTLASS·CuTe, ThunderKittens, TileLang은 각각 어떤 단위(Thread, Warp, Tile)를 개발자에게 노출하고, Triton의 Auto-tuning은 무엇을 선택하는가?
 
 ## 1. GPU 소프트웨어 스택
 

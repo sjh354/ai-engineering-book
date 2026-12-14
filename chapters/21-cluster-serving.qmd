@@ -45,13 +45,13 @@ rf_profiles = new Map([
 
 ## 1. Prefill Pool과 Decode Pool의 크기 결정 {#sec-cluster-prefill-pool-decode-pool}
 
-요청 도착률을 $\lambda$, 평균 입력 토큰 수를 $E[T_{\text{in}}]$, 평균 출력 토큰 수를 $E[T_{\text{out}}]$이라고 하자.
+요청 도착률을 $\lambda$, 평균 입력 토큰 수를 $\bar N_{\text{in}}$, 평균 출력 토큰 수를 $\bar N_{\text{out}}$이라고 하자.
 
 GPU 하나의 Prefill 처리량이 $C_p$, Decode 처리량이 $C_d$라면 Queue가 쌓이지 않기 위한 최소 조건은 다음과 같다.
 
-$$ N_pC_p\geq\lambda E[T_{\text{in}}] $$
+$$ N_pC_p\geq\lambda\bar N_{\text{in}} $$
 
-$$ N_dC_d\geq\lambda E[T_{\text{out}}] $$
+$$ N_dC_d\geq\lambda\bar N_{\text{out}} $$
 
 $C_p$와 $C_d$는 GPU의 고유한 상수가 아니다. [@sec-serve-batch-size-throughput]에서 본 것처럼 Decode 처리량은 Batch Size가 커질수록 올라가지만 그만큼 TPOT가 나빠진다. 따라서 $C_d$는 "TPOT SLO를 만족하는 최대 Batch에서의 처리량" $C_d(\text{SLO}_{\text{TPOT}})$로 정의해야 하고, $C_p$도 TTFT SLO를 만족하는 범위의 처리량 $C_p(\text{SLO}_{\text{TTFT}})$다. [@sec-serve-batch-size-throughput]의 모델(Context 2,048, $T_{\text{step}}=7+0.15B$ ms)에서 TPOT를 20 ms 이하로 제한하면 $B\leq86$이고 이때 처리량은 약 4,300 tokens/s다. SLO를 30 ms로 완화하면 $B\leq153$, 약 5,100 tokens/s까지 올라간다. SLO를 만족하는 범위에서 Goodput([@sec-cluster-goodput])을 최대로 하는 Pool 구성과 Parallelism을 탐색하도록 확장한 연구가 [@sec-cluster-references]의 DistServe다.
 
@@ -396,7 +396,7 @@ Prefill과 Decode를 별도의 GPU Pool에서 실행한다.
 
 ### 4.3 KV Cache 전송 비용 {#sec-cluster-kv-cache}
 
-$$ T_{\text{transfer}}\geq \frac{M_{\text{KV}}}{BW_{\text{network}}} $$
+$$ t_{\text{transfer}}\geq \frac{M_{\text{KV}}}{BW_{\text{network}}} $$
 
 앞서 정의한 모델의 8,192-token Context는 1 GiB의 KV Cache를 생성한다.
 
@@ -477,7 +477,7 @@ KV 전송이 TTFT에 더하는 시간도 SLO와 비교해야 한다. 8,192-token
 
 **인스턴스 내부 병렬화.** 70B Dense 모델이 한 GPU의 가용 메모리에 들어가지 않으면 TP로 나눌 수 있고, MoE 모델은 Expert를 EP로 나누면서 Attention에 DP를 적용하는 구성도 있다. 인스턴스 내부 병렬화는 [@sec-cluster-inference-tp]와 [@sec-cluster-dp-attention-wide-ep]에서 다룬다.
 
-**Prefix-aware Routing.** [@sec-serve-vllm-block-hash]에서 본 Block Hash처럼 Prefix Cache는 같은 인스턴스에 요청이 도착해야 적중한다. 여러 인스턴스에 요청을 무작위로 분산하면 같은 System Prompt가 인스턴스마다 중복 저장되고, 각 인스턴스의 Cache Hit 비율은 그만큼 낮아진다. Prefix-aware Router는 요청의 Prefix Hash를 보고 그 Prefix를 이미 가진 인스턴스로 보낸다. KV Cache 사용량과 Queue 길이를 함께 고려해 과부하를 피하는 부하 분산도 필요하다. NVIDIA Dynamo, llm-d, SGLang Router가 이 역할을 하는 구성 요소다(2026년 말 기준).
+**Prefix-aware Routing.** [@sec-serve-vllm-block-hash]에서 본 Block Hash처럼 Prefix Cache는 같은 인스턴스에 요청이 도착해야 적중한다. 여러 인스턴스에 요청을 무작위로 분산하면 같은 System Prompt가 인스턴스마다 중복 저장되고, 각 인스턴스의 Cache Hit 비율은 그만큼 낮아진다. Prefix-aware Router는 요청의 Prefix Hash를 보고 그 Prefix를 이미 가진 인스턴스로 보낸다. KV Cache 사용량과 Queue 길이를 함께 고려해 과부하를 피하는 부하 분산도 필요하다. NVIDIA Dynamo, llm-d, SGLang Router가 이 역할을 하는 구성 요소다(2026년 12월 기준).
 
 **KV Cache 계층 저장.** GPU HBM이 부족할 때 KV Cache를 CPU Memory, SSD, 원격 Storage로 내려 두고 필요할 때 다시 올린다. LMCache, SGLang HiCache, Mooncake Store가 대표적인 구현이다. 긴 Context를 반복해서 읽는 Agent 워크로드에서는 Prefix Caching의 실질적인 확장이 된다. [@sec-serve-preemption]에서 본 KV Connector·Offloading과 같은 계층이다.
 
@@ -931,7 +931,7 @@ DeepSeek이 2025년 2월 공개한 [DeepSeek-V3/R1 추론 시스템 개요](http
 
 두 단계 모두 Redundant Expert 32개를 더해 Routed Expert 슬롯이 $256+32=288$개다($32\times9=144\times2=288$). Prefill은 GPU당 Token이 많아 작은 EP로도 $n_e$가 충분하고, Decode는 GPU당 Token이 적어 EP를 크게 키워 $n_e$를 확보한다.
 
-2026년 말 기준 주요 Serving 엔진은 이 구성을 지원한다. SGLang은 `--enable-dp-attention`, vLLM은 `--data-parallel-size`와 `--enable-expert-parallel`, TensorRT-LLM은 `enable_attention_dp` 설정으로 DP Attention과 EP를 함께 켠다. 옵션 이름은 버전마다 바뀔 수 있으므로 사용하는 버전의 문서를 확인해야 한다. GB200 NVL72처럼 72개 GPU가 하나의 NVLink 도메인으로 묶인 시스템([@sec-tensor-parallelism])에서는 EP72 All-to-All 전체가 NVLink 위에서 이루어지므로, [@sec-ep-expert]의 비율에서 $BW$가 노드 간 InfiniBand보다 훨씬 크다.
+2026년 12월 기준 주요 Serving 엔진은 이 구성을 지원한다. SGLang은 `--enable-dp-attention`, vLLM은 `--data-parallel-size`와 `--enable-expert-parallel`, TensorRT-LLM은 `enable_attention_dp` 설정으로 DP Attention과 EP를 함께 켠다. 옵션 이름은 버전마다 바뀔 수 있으므로 사용하는 버전의 문서를 확인해야 한다. GB200 NVL72처럼 72개 GPU가 하나의 NVLink 도메인으로 묶인 시스템([@sec-tensor-parallelism])에서는 EP72 All-to-All 전체가 NVLink 위에서 이루어지므로, [@sec-ep-expert]의 비율에서 $BW$가 노드 간 InfiniBand보다 훨씬 크다.
 
 #### Wide EP의 Expert당 Token 수
 
