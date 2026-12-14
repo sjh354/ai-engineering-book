@@ -5,6 +5,31 @@ execute:
 
 # Chapter 20. 분산 학습 운영과 성능 분석 {#sec-distributed-operations}
 
+대규모 학습 Job은 GPU를 많이 쓴다고 효율이 오르지 않는다. 통신과 데이터 대기가 늘면 GPU가 놀고, 장비가 하나만 고장 나도 수천 GPU의 Job이 멈추며, Scheduler가 GPU를 한꺼번에 내주지 않으면 시작조차 하지 못한다. 그래서 학습 Job은 만든 뒤에 측정하고, 데이터·장애·자원 문제를 계산으로 관리해야 한다.
+
+이 장은 먼저 NCCL 벤치마크와 분산 Roofline, MFU와 Strong·Weak Scaling, Nsight Systems Profiling으로 학습 Job의 효율을 측정하는 방법을 다룬다. 이어서 DeepSpeed, Megatron-LM, TorchTitan 같은 분산 학습 Framework의 구조와 NCCL Hang을 살펴보고, 학습 데이터 Pipeline의 처리량과 재개 가능한 Sampling, Loss Spike와 Checkpoint 주기(Young·Daly 식), Slurm·Kubernetes·Ray의 Job Scheduling과 GPU 공유를 계산 예시와 함께 다룬다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: Roofline Model, GPU 메모리 대역폭과 연산 성능
+- [@sec-transformer]: Transformer의 Parameter 수와 Layer 구조
+- [@sec-llm-inference]: 학습 FLOPs의 $6P_mN_{\text{tok}}$ 근사와 MFU의 첫 소개
+- [@sec-training-basics]: Loss, Optimizer, Mixed Precision, 학습 Loop
+- [@sec-distributed-basics]: Collective 통신, 통신 비용 모델($\alpha$, $\beta$), NCCL
+- [@sec-data-parallelism]: DDP, ZeRO, FSDP와 Model State의 크기
+- [@sec-tensor-parallelism]: Tensor Parallelism과 Sequence Parallelism
+- [@sec-pipeline-parallelism]: Pipeline Parallelism과 Bubble
+- [@sec-multidimensional-parallelism]: DP, TP, PP를 함께 쓰는 설계
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- 학습 Throughput(Tokens/s)에서 MFU를 어떻게 계산하고, Strong Scaling과 Weak Scaling의 효율은 어떻게 다른가?
+- 분산 학습에서 GPU가 노는 시간을 Nsight Systems Timeline에서 어떻게 찾는가?
+- Collective 호출 순서가 Rank마다 다르면 왜 Hang이 생기고, 어떤 도구로 원인 Rank를 찾는가?
+- 학습 데이터 Pipeline이 병목인지 어떻게 측정하고, 재시작 뒤에도 같은 Batch 순서를 어떻게 보장하는가?
+- GPU 수가 4배가 되면 Checkpoint 주기는 어떻게 바뀌고, Young·Daly 식으로 주기를 어떻게 구하는가?
+- Slurm과 Kubernetes에서 선점되는 Job이 Checkpoint를 저장하고 내려가려면 무엇을 계산해 두어야 하는가?
+
 ```{ojs}
 //| output: false
 simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
@@ -1527,7 +1552,7 @@ fully_shard(model, mesh=dp_mesh)
 
 실제 모델에서는 TP-local head 수에 맞춰 Attention reshape를 수정하고, Embedding, LM head, Loss, RNG, 초기화 및 DTensor layout까지 처리해야 한다. 따라서 임의의 Transformer에 그대로 적용할 수 있는 완성된 학습 스크립트는 아니다.
 
-## 13. NCCL Hang과 Deadlock
+## 13. NCCL Hang과 Deadlock {#sec-ops-nccl-hang-deadlock}
 
 분산 프로그램에서 자주 발생하는 문제다.
 
@@ -1591,7 +1616,7 @@ torchrun --standalone --nproc-per-node=4 bench_allreduce.py
 
 Flight Recorder Dump에는 Rank마다 Collective Sequence 번호가 있다. 한 Rank의 번호가 다른 Rank보다 앞서 있으면 그 Rank가 다음 Collective를 호출했는데 상대가 호출하지 않은 것이므로, 두 Rank의 마지막 일치 지점 다음 코드를 비교하면 원인을 찾을 수 있다. 환경변수 이름과 기본값은 PyTorch 버전에 따라 다르므로 [PyTorch NCCL 환경변수 문서](https://docs.pytorch.org/docs/main/torch_nccl_environment_variables.html)를 확인해야 한다.
 
-### 13.2 Checkpoint 저장
+### 13.2 Checkpoint 저장 {#sec-ops-checkpoint-save}
 
 DDP에서는 일반적으로 Rank 0의 모델과 Optimizer State를 저장할 수 있다.
 
@@ -1621,41 +1646,642 @@ dcp.save(
 
 분산 저장 과정에는 관련 Rank들이 함께 참여해야 한다.
 
+## 14. 학습 데이터 Pipeline {#sec-ops-data-pipeline}
+
+GPU가 다음 Batch를 기다리면 그 시간만큼 MFU가 떨어진다. 학습 데이터 Pipeline은 저장된 Token 또는 샘플을 읽어 GPU 앞에 Batch로 내놓는 경로이고, 이 절은 필요한 처리량을 먼저 계산한 뒤 저장 형식, DataLoader, 재개 가능한 Sampling, Storage I/O를 차례로 다룬다. Checkpoint 저장과 재시작은 [@sec-ops-stability-fault-tolerance]에서 다룬다.
+
+### 14.1 필요한 데이터 처리량 계산 {#sec-ops-data-throughput}
+
+GPU 하나가 소비하는 Token 수는 MFU에서 거꾸로 구한다. [@sec-ops-model-flops-utilization-mfu]의 식에서 $N=1$로 두면 GPU당 Token 처리량은 다음과 같다.
+
+$$ \text{Tokens/s per GPU}\approx\frac{\text{MFU}\cdot F_{\text{peak}}}{6P_m} $$
+
+$P_m=8\times10^9$인 Dense 모델을 H100 BF16 Dense 989 TFLOPS, MFU 40%(가정값)로 학습하면 $0.4\times989\times10^{12}/(6\times8\times10^9)\approx8{,}240$ Token/s이다. GPU 1,024개이면 전체는 약 $8.44\times10^6$ Token/s이다. Token 하나를 4 Byte로 저장하면 읽기 대역폭은 약 33.8 MB/s에 그친다.
+
+이 계산에서 Token 파일의 읽기 대역폭 자체는 병목이 되기 어렵다는 결론이 나온다. 같은 Token을 Tokenizer로 매번 새로 만들거나, 작은 파일을 무작위로 열거나, Worker가 모자라는 경우에 병목이 생긴다.
+
+이미지 샘플은 사정이 다르다. GPU당 초당 64장(가정값)을 장당 200 KB(가정값) JPEG로 읽으면 GPU당 12.8 MB/s이고 GPU 1,024개에서는 약 13.1 GB/s이다. 노드(GPU 8개)당으로는 약 102 MB/s이며, 장당 Decode가 5 ms(가정값)이면 GPU당 CPU Core가 0.32개, 노드당 약 2.6개 필요하다. 샘플이 큰 Multimodal 학습에서는 대역폭과 CPU가 모두 설계 대상이다.
+
+### 14.2 Tokenized Dataset 저장 형식 {#sec-ops-tokenized-dataset-format}
+
+사전 학습 Corpus는 학습 전에 한 번 Tokenize해서 Token ID 배열로 저장한다. Token 하나의 저장 크기는 Vocabulary 크기 $V$로 정해진다. $V\le65{,}536$이면 `uint16`으로 2 Byte이고, 그보다 크면 `int32`로 4 Byte이다. $V=128{,}000$(가정값)이면 `int32`가 필요하므로 $N_{\text{tok}}=15\times10^{12}$ Token은 60 TB이다. $V\le65{,}536$인 Tokenizer였다면 30 TB이다.
+
+| 형식 | 저장 단위 | 접근 방식 | 재개와 셔플 |
+|---|---|---|---|
+| Megatron-Core `IndexedDataset` | `.bin`(Token 데이터)과 `.idx`(Offset·문서 범위) | Index로 임의 접근 | 문서·샘플·셔플 Index를 만들어 Cache |
+| MosaicML Streaming(MDS) | Shard 파일 | Object Storage에서 Streaming, 최근 사용 Shard를 지역 디스크에 Cache | 표본 순서가 GPU·노드·Worker 수와 무관하다고 문서화됨, Epoch 중간 재개 지원 |
+| WebDataset | `.tar` Shard, 같은 이름의 파일이 한 샘플 | 순차 읽기 | Shard 순서 셔플과 메모리 Shuffle Buffer |
+
+Megatron-Core 문서에 따르면 `GPTDataset`은 문서 Index, 샘플 Index, 셔플 Index 세 가지를 만들고, Rank 0이 만들어 Cache한 파일을 다른 Rank가 병렬로 읽는다. 문서 Index는 요청한 샘플 수에 도달할 만큼의 Epoch를 포함해 섞은 목록이고, 샘플 Index는 샘플마다 문서와 Token Offset의 시작·끝을 가리킨다.
+
+셔플 Index의 크기를 계산해 보면 이 Index를 미리 만들어 Cache하는 이유가 드러난다. $N_{\text{tok}}=15\times10^{12}$ Token을 Sequence 길이 $S=8{,}192$로 자르면 샘플은 약 $1.83\times10^9$개이고, `int32` 셔플 Index는 약 7.3 GB이다. 학습을 시작할 때마다 이 배열을 다시 만들면 시작 시간이 길어지므로 Megatron-Core는 `tools/prepare_cache.py`로 학습 전에 Cache를 만드는 경로를 제공한다.
+
+### 14.3 DataLoader 병목 {#sec-ops-dataloader-bottleneck}
+
+PyTorch `DataLoader`의 기본값은 `num_workers=0`이고, 이때 데이터는 학습을 실행하는 Main Process에서 읽는다. `num_workers`를 양수로 올리면 Worker 프로세스가 데이터를 미리 만들고, `prefetch_factor`의 기본값은 2이며 Worker마다 미리 읽어 두는 Batch 수다. `pin_memory=True`는 Tensor를 CUDA Pinned Memory에 복사해 호스트에서 GPU로의 전송을 빠르게 한다(PyTorch 2.15 문서 기준).
+
+Worker 수를 $n_w$, 샘플 하나를 만드는 시간을 $t_{\text{sample}}$이라 하면 Rank 하나가 만들 수 있는 샘플 처리량은 대략 $n_w/t_{\text{sample}}$이다. 이 값이 GPU가 소비하는 샘플 수보다 작으면 GPU가 기다린다. [@sec-ops-data-throughput]의 이미지 예시에서 GPU당 64장/s를 감당하려면 장당 5 ms Decode는 $n_w\ge0.32$로 충분하지만, 증강까지 합쳐 장당 50 ms이면 $n_w\ge3.2$이므로 Worker가 4개 이상 필요하다. 이 값은 모두 가정이며 실제 $t_{\text{sample}}$은 측정해야 한다.
+
+병목은 학습 Loop에서 `next()`를 기다린 시간과 Step 전체 시간의 비로 확인한다.
+
+```python
+import time
+import torch
+
+wait, total = 0.0, 0.0
+it = iter(loader)
+for step in range(200):
+    t0 = time.perf_counter()
+    batch = next(it)
+    t1 = time.perf_counter()
+    loss = train_step(batch)
+    torch.cuda.synchronize()
+    t2 = time.perf_counter()
+    wait += t1 - t0
+    total += t2 - t0
+print(f"data stall = {wait / total:.1%}")
+```
+
+`data stall`이 수 % 이상이면 Worker 수, `prefetch_factor`, Shard 크기, 저장 위치를 순서대로 바꿔 보며 다시 측정한다. `IterableDataset`을 쓸 때는 Worker마다 Dataset 복사본이 생겨 `get_worker_info()`로 나누지 않으면 같은 데이터가 중복되는 점도 문서에 명시되어 있다.  Timeline에서 GPU가 쉬는 구간의 원인을 따로 찾는 방법은 [@sec-ops-nsight-systems-profiling]에서 다룬다.
+
+### 14.4 재개 가능한 결정적 Sampling {#sec-ops-data-deterministic}
+
+PaLM 논문의 저자들은 학습에 쓴 Pipeline의 조건으로, 섞은 데이터를 임의 접근 형식으로 저장해서 학습 Batch의 내용이 Step 번호만의 함수가 되게 했다고 서술했다. 이 성질이 있으면 재시작은 Step 번호만 복구하면 되고, [@sec-ops-loss-spike]의 Loss Spike 대응처럼 특정 구간의 Batch를 건너뛰는 일도 Step 범위로 지정할 수 있다.
+
+Step 번호만으로 샘플을 정하는 가장 단순한 방법은 전역 샘플 번호를 계산하고 그 번호를 Epoch별 순열에 대입하는 것이다. 다음 코드는 순열을 저장하지 않고 $a\cdot\text{pos}+c \bmod n$ 형태의 일대일 대응으로 대신한다. 섞임의 품질은 완전한 무작위 순열보다 낮으므로 원리를 확인하는 용도다.
+
+```python
+from math import gcd
+
+def sample_index(step, i, global_batch, n, seed):
+    k = step * global_batch + i
+    epoch, pos = divmod(k, n)
+    a = 2 * (seed + epoch) + 1
+    while gcd(a, n) != 1:
+        a += 2
+    c = (seed * 7919 + epoch * 104729) % n
+    return (a * pos + c) % n
+```
+
+`gcd(a, n) == 1`이면 `pos`에서 `(a * pos + c) % n`으로 가는 대응이 일대일이므로 한 Epoch 안에서 같은 샘플이 두 번 나오지 않는다. Rank $r$은 전역 Batch 안의 위치 $i$ 중 자기 몫만 읽는다. GPU 수가 바뀌어도 전역 샘플 번호가 같으면 같은 순서가 유지되고, MosaicML Streaming도 표본 순서가 GPU·노드·Worker 수와 무관하다고 문서화했다.
+
+재개할 때는 `step`을 Checkpoint에서 복원해 이 함수에 넣으면 된다. 반대로 DataLoader 내부의 Shuffle Buffer처럼 Process 안에 숨은 상태에 의존하면 재시작한 뒤 같은 Batch를 재현할 수 없으므로 Loss Spike를 재현하거나 건너뛰기가 어렵다.
+
+### 14.5 Storage I/O {#sec-ops-storage-io}
+
+Storage 쪽에서 자주 생기는 문제는 대역폭보다 파일 수와 Metadata 요청이다. Token 파일을 작은 파일로 수백만 개 두면 공유 파일 시스템의 Metadata 서버에 요청이 몰리므로, 수 GB 단위의 큰 Shard와 Index를 두는 형식([@sec-ops-tokenized-dataset-format]의 세 형식)이 낫다. Object Storage에서 읽을 때는 MDS처럼 Shard를 지역 NVMe에 Cache하고 용량을 넘으면 오래 쓰지 않은 Shard를 지우는 방식으로 반복 읽기를 줄인다.
+
+학습을 시작할 때 모든 Rank가 Index를 동시에 읽거나 만들면 시작이 늦어지고, 이는 Checkpoint 재시작 시간 $t_{\text{restart}}$에 그대로 더해진다. Megatron-Core가 Rank 0에서만 Index를 만들고 다른 Rank가 읽게 한 것도 같은 이유다. 따라서 데이터 Pipeline은 처리량뿐 아니라 시작 시간과 재시작 시간까지 포함해 측정해야 한다.
+
+## 15. 학습 안정성과 Fault Tolerance {#sec-ops-stability-fault-tolerance}
+
+대규모 학습은 수 주 동안 GPU 수천 개가 한 Job으로 움직이므로 두 종류의 불안정이 생긴다. 하나는 Loss가 갑자기 튀는 수치적 불안정이고, 다른 하나는 장비 고장으로 Job이 멈추는 운영상의 불안정이다. 이 절은 앞의 것을 Loss Spike로, 뒤의 것을 장애율과 Checkpoint 주기로 다룬다. NCCL Hang의 진단 환경변수와 `dcp.save` 기본 사용법은 [@sec-ops-nccl-hang-deadlock]에서 이미 다루었으므로 반복하지 않는다.
+
+### 15.1 Loss Spike {#sec-ops-loss-spike}
+
+PaLM 540B 학습에서 저자들은 Gradient Clipping을 켰는데도 가장 큰 모델의 Loss가 학습 중 약 20번 튀었다고 보고했다. 튀는 간격은 불규칙했고 학습 후반에도 발생했으며 작은 모델에서는 관찰되지 않았다.
+
+저자들이 쓴 완화 방법은 Spike가 시작되기 약 100 Step 전의 Checkpoint에서 다시 시작하고, Spike 전후의 Batch 약 200~500개를 건너뛰는 것이었다. 이렇게 하면 같은 지점에서 Spike가 다시 나지 않았다. 또 Spike 주변 Batch를 더 이른 Checkpoint에서 학습시키면 Spike가 나지 않았다고 보고하며, Spike가 특정 데이터 Batch와 특정 Parameter 상태가 겹칠 때만 생긴다고 해석했다. 이 수치는 PaLM 논문이 보고한 값이며 다른 모델에 그대로 적용되는 기준은 아니다.
+
+이 방법이 동작하려면 세 가지가 필요하다. 첫째, Spike를 자동으로 감지해야 하므로 Loss와 Gradient Norm을 매 Step 기록하고 이동 평균 대비 Loss의 상대 증가량을 경보 기준으로 둔다. 둘째, 되돌릴 Checkpoint가 Spike 시작보다 앞에 있어야 하므로 직전 Checkpoint 하나만 덮어쓰지 말고 몇 개를 보존한다. 셋째, 건너뛸 Batch 범위를 지정할 수 있어야 하므로 [@sec-ops-data-deterministic]처럼 Batch 내용이 Step 번호의 함수여야 한다.
+
+### 15.2 대규모 학습의 장애율 {#sec-ops-failure-rate}
+
+Llama 3 논문의 저자들은 405B 모델 사전 학습의 54일 구간에서 Job 중단이 총 466번이었고 이 중 47번은 계획된 중단, 419번은 예상치 못한 중단이었다고 보고했다. 예상치 못한 중단의 약 78%가 확인된 하드웨어 문제로 분류되었고, GPU 문제가 가장 많았다. 원인별 개수 표에서는 Faulty GPU 148건, GPU HBM3 Memory 72건, Software Bug 54건, Network Switch/Cable 35건이 많았다. 저자들은 자동화된 유지보수 때문에 하루에 한 번 이상 중단이 있었음에도 유효 학습 시간이 90% 이상이었고, 사람이 크게 개입한 경우는 3번이었다고 보고했다. 논문 표에 적힌 백분율은 개수로 다시 계산한 값과 맞지 않아서 이 책에서는 개수만 인용한다.
+
+이 보고에서 예상치 못한 중단 사이의 평균 간격은 $t_{\text{MTBF}}=54\times24\times3600/419\approx11{,}135$초, 즉 약 3.09시간이다. 이 값을 시스템 전체의 평균 고장 간격(MTBF) $t_{\text{MTBF}}$로 쓴다.
+
+GPU와 노드가 서로 독립적으로 같은 비율로 고장 난다고 가정하면 시스템 전체의 $t_{\text{MTBF}}$는 GPU 수 $N$에 반비례한다. 스냅샷을 GPU 16,384개(가정값, 논문은 이 구간의 GPU 수를 따로 밝히지 않음)에서 얻은 것으로 환산하면 GPU당 평균 고장 간격은 약 $11{,}135\times16{,}384$초, 약 5.8년이다. 같은 GPU당 비율이 유지된다면 $N=1{,}024$에서 $t_{\text{MTBF}}$는 약 49.5시간이고 $N=65{,}536$에서는 약 0.77시간이다. 실제 고장은 Rack 단위 전원이나 Network Switch처럼 한꺼번에 여러 GPU에 영향을 주므로 이 가정은 근사다.
+
+### 15.3 Young과 Daly의 Checkpoint 주기 {#sec-ops-young-daly}
+
+Checkpoint를 자주 저장하면 저장 시간이 낭비되고, 드물게 저장하면 고장 때 다시 계산해야 하는 구간이 길어진다. Young(1974)은 이 균형점을 Checkpoint 저장 시간과 평균 고장 간격으로 구하는 1차 근사식을 냈고, Daly(2006)는 이를 고차 항까지 확장했다.
+
+이 절의 기호는 다음과 같다. $t_{\text{save}}$는 Checkpoint 하나를 저장하는 동안 학습이 멈추는 시간, $t_{\text{restart}}$는 고장 뒤 Job을 다시 시작해 학습을 재개할 때까지 걸리는 시간, $t_{\text{ckpt}}$는 Checkpoint 사이에 학습을 진행하는 시간(저장 시간은 제외)이다. $t_{\text{MTBF}}$는 앞 절에서 정의한 평균 고장 간격이다.
+
+고장이 지수분포를 따른다고 가정하고 저장 사이 한 구간의 낭비를 1차로 근사하면, 학습 시간 대비 낭비 비율은 다음과 같다.
+
+$$ W(t_{\text{ckpt}})\approx\frac{t_{\text{save}}}{t_{\text{ckpt}}}+\frac{t_{\text{ckpt}}}{2t_{\text{MTBF}}} $$
+
+첫 항은 저장 때문에 멈춘 비율이고 둘째 항은 고장 한 번당 평균 $t_{\text{ckpt}}/2$만큼을 다시 계산하는 비율이다. $W$를 $t_{\text{ckpt}}$로 미분해 0으로 두면 다음 식이 나오며, 이것이 Young의 식이다.
+
+$$ t_{\text{ckpt}}=\sqrt{2\,t_{\text{save}}\,t_{\text{MTBF}}},\qquad W_{\min}=\sqrt{\frac{2\,t_{\text{save}}}{t_{\text{MTBF}}}} $$
+
+$t_{\text{restart}}$은 고장 한 번당 $t_{\text{restart}}/t_{\text{MTBF}}$만큼의 낭비를 더하지만 $t_{\text{ckpt}}$와 무관한 상수 항이어서 1차 모형의 최적 주기를 바꾸지 않는다. Arunagiri 등이 인용한 Daly의 고차 근사식은 다음과 같다.
+
+$$ t_{\text{ckpt}}=\sqrt{2\,t_{\text{save}}t_{\text{MTBF}}}\left[1+\frac13\sqrt{\frac{t_{\text{save}}}{2t_{\text{MTBF}}}}+\frac19\cdot\frac{t_{\text{save}}}{2t_{\text{MTBF}}}\right]-t_{\text{save}}\quad(t_{\text{save}}<2t_{\text{MTBF}}),\qquad t_{\text{ckpt}}=t_{\text{MTBF}}\quad(t_{\text{save}}\ge2t_{\text{MTBF}}) $$
+
+$t_{\text{save}}\ll t_{\text{MTBF}}$이면 두 식은 거의 같고, Daly 식은 저장 시간 한 번만큼을 뺀 값에 가깝다. 이 식들은 고장이 서로 독립적이고 고장 간격이 지수분포라는 가정 아래 성립한다.
+
+#### 계산 예시
+
+405B 모델을 BF16 Parameter(2 Byte), FP32 Master Weight(4 Byte), Adam의 $m$과 $v$(8 Byte)로 학습한다고 가정하면 Parameter당 14 Byte이다. Checkpoint 크기는 $P_m b=405\times10^9\times14\approx5.67$ TB이다. 집계 쓰기 대역폭을 50 GB/s(가정값)로 두면 $t_{\text{save}}=5.67\times10^{12}/(50\times10^9)\approx113$초이다. $t_{\text{MTBF}}\approx11{,}135$초는 앞 절에서 Llama 3 보고로 구했다.
+
+- Young: $\sqrt{2\times113.4\times11{,}135}\approx1{,}589$초, 약 26.5분이다.
+- Daly: $t_{\text{save}}/(2t_{\text{MTBF}})\approx0.0051$이므로 $1{,}589\times(1+0.0238+0.0006)-113.4\approx1{,}514$초, 약 25.2분이다.
+- 낭비 비율: $W(1{,}514)\approx7.5\%+6.8\%=14.3\%$이다. 같은 $t_{\text{MTBF}}$에서 10분(600초)마다 저장하면 $18.9\%+2.7\%=21.6\%$, 3시간(10,800초)마다 저장하면 $1.0\%+48.5\%=49.5\%$이다.
+
+저장 시간을 줄이면 최적 주기와 낭비가 모두 줄어든다. [@sec-ops-checkpoint-io]의 비동기 저장으로 학습이 멈추는 시간이 10초(가정값)가 되면 Daly 식의 주기는 약 465초(7.8분)이고 $W\approx2.2\%+2.1\%=4.2\%$이다.
+
+GPU 수를 늘리면 $t_{\text{MTBF}}$가 줄어든다. $t_{\text{save}}=113.4$초로 고정(가정값, 실제로는 모델 크기에 따라 달라짐)하고 $t_{\text{MTBF}}$가 $N$에 반비례한다고 두면 Young 식의 결과는 다음과 같다.
+
+| GPU 수 $N$ | $t_{\text{MTBF}}$ | $t_{\text{ckpt}}$ (Young) | $W_{\min}$ |
+|---|---|---|---|
+| 1,024 | 약 49.5시간 | 약 106분 | 3.6% |
+| 4,096 | 약 12.4시간 | 약 53분 | 7.1% |
+| 16,384 | 약 3.09시간 | 약 26.5분 | 14.3% |
+| 65,536 | 약 0.77시간 | 약 13.2분 | 28.5% |
+
+GPU 수가 4배가 되면 $t_{\text{MTBF}}$는 1/4이 되고 최적 주기는 1/2, 낭비는 2배가 된다. 그래서 큰 Job일수록 $t_{\text{save}}$를 줄이는 일이 직접 효율로 이어진다.
+
+#### Young·Daly 계산기
+
+```{ojs}
+//| output: false
+yd_curve = (save, mttf, tmax) => d3.range(1, tmax + 1).map((m) => ({minutes: m, waste: save / (60 * m) + (60 * m) / (2 * mttf)}))
+```
+
+```{ojs}
+viewof yd_params = Inputs.number([1, 2000], {value: 405, step: 1, label: "Parameter 수 (Billions)"})
+viewof yd_bytes = Inputs.number([1, 32], {value: 14, step: 1, label: "Parameter당 Checkpoint Byte"})
+viewof yd_bw = Inputs.number([1, 5000], {value: 50, step: 1, label: "집계 쓰기 대역폭 (GB/s)"})
+viewof yd_count = Inputs.number([1, 5000], {value: 419, step: 1, label: "예상치 못한 중단 횟수"})
+viewof yd_days = Inputs.number([1, 365], {value: 54, step: 1, label: "관측 기간 (일)"})
+```
+
+```{ojs}
+{
+  const save = yd_params * 1e9 * yd_bytes / (yd_bw * 1e9);
+  const mttf = yd_days * 86400 / yd_count;
+  const young = Math.sqrt(2 * save * mttf);
+  const x = save / (2 * mttf);
+  const daly = save < 2 * mttf ? young * (1 + Math.sqrt(x) / 3 + x / 9) - save : mttf;
+  const waste = save / daly + daly / (2 * mttf);
+  const cards = simCards([
+    ["Checkpoint 크기", `${(yd_params * yd_bytes / 1000).toFixed(2)} TB`],
+    ["저장 시간 t_save", `${save.toFixed(1)} s`],
+    ["평균 고장 간격 t_MTBF", `${(mttf / 3600).toFixed(2)} h`],
+    ["Young 주기", `${(young / 60).toFixed(1)} min`],
+    ["Daly 주기", `${(daly / 60).toFixed(1)} min`],
+    ["낭비 비율 W", `${(100 * waste).toFixed(1)}%`]
+  ]);
+  const plot = Plot.plot({
+    width: Math.min(width, 640),
+    height: 260,
+    x: {label: "Checkpoint 주기 (분)"},
+    y: {label: "낭비 비율 W", percent: true, domain: [0, 0.5]},
+    marks: [
+      Plot.line(yd_curve(save, mttf, 120), {x: "minutes", y: "waste"}),
+      Plot.ruleX([daly / 60], {stroke: "#F58518"})
+    ]
+  });
+  return html`${cards}${plot}`;
+}
+```
+
+기본값은 위 계산 예시와 같아서 첫 화면에 Young 26.5분, Daly 25.2분, $W\approx14.3\%$가 나온다. 쓰기 대역폭을 바꾸거나 중단 횟수를 늘려 보면 어느 쪽이 주기를 더 크게 바꾸는지 확인할 수 있다.
+
+### 15.4 Checkpoint 크기와 I/O {#sec-ops-checkpoint-io}
+
+$t_{\text{save}}$는 Checkpoint 크기를 쓰기 대역폭으로 나눈 값이므로 둘을 따로 본다. 크기는 [@sec-ops-checkpoint-save]처럼 DCP로 저장하면 각 Rank가 자기 Shard만 쓰고, 학습 재개에 필요한 Model·Optimizer State는 Parameter당 위에서 가정한 14 Byte가 든다. 추론 배포용 Weight만 저장하면 BF16 기준 Parameter당 2 Byte이므로 810 GB이다.
+
+노드 수준으로 환산하면 부담이 보인다. GPU 1,024개(노드 128개)에서 FSDP가 State를 고르게 나눈다고 가정하면 노드당 약 44 GB를 저장하고, 집계 50 GB/s를 노드가 똑같이 나누면 노드당 쓰기 대역폭은 약 0.39 GB/s이다. 이 대역폭은 Checkpoint 저장이 학습 Step과 같은 Storage와 Network를 쓰는 경우 서로 방해할 수 있다.
+
+PyTorch 문서 기준으로 `dcp.async_save`는 두 단계로 동작한다. 먼저 `state_dict`를 기본적으로 CPU 메모리로 옮기는 Staging을 하고, 그다음 별도 Worker에서 `save`를 실행해 Storage에 쓴다. 반환값은 `torch.futures.Future`이고 `.result()`로 완료를 기다린다. Staging 구성은 문서에서 실험적 기능으로 표시되어 있고, 비동기 실행은 기본값인 Thread 외에 별도 Process로도 선택할 수 있다.
+
+```python
+import torch.distributed.checkpoint as dcp
+from torch.distributed.checkpoint.state_dict import get_state_dict
+
+model_sd, optim_sd = get_state_dict(model, optimizer)
+state = {"model": model_sd, "optim": optim_sd}
+
+if pending is not None:
+    pending.result()
+pending = dcp.async_save(state, checkpoint_id=f"./ckpt/step_{step}")
+```
+
+학습이 멈추는 시간은 Staging에 걸리는 시간으로 줄어들지만, 이전 저장이 끝나기 전에 다음 저장을 시작하지 않도록 `.result()`로 기다려야 한다. Staging 복사본이 CPU 메모리를 노드당 약 44 GB 쓰므로 호스트 메모리 예산에 넣어야 한다. 저장이 끝나기 전에 고장이 나면 그 Checkpoint는 쓸 수 없으므로, 완전히 기록된 Checkpoint 디렉터리만 "최신"으로 취급해야 한다.
+
+### 15.5 재시작 절차 {#sec-ops-resume}
+
+고장 뒤 재개에 필요한 상태는 네 가지다. Model과 Optimizer State, 학습 Step 번호(데이터 위치를 정한다, [@sec-ops-data-deterministic]), Learning Rate Scheduler 상태, 그리고 난수 상태(Dropout을 쓰는 경우)이다. DCP는 저장할 때와 다른 Mesh로 읽는 Resharding Load를 지원하므로 살아남은 노드 수가 줄어든 채로 재개할 수도 있다.
+
+```python
+import torch.distributed.checkpoint as dcp
+from torch.distributed.checkpoint.state_dict import get_state_dict, set_state_dict
+
+model_sd, optim_sd = get_state_dict(model, optimizer)
+state = {"model": model_sd, "optim": optim_sd}
+dcp.load(state, checkpoint_id=latest_dir)
+set_state_dict(
+    model, optimizer,
+    model_state_dict=state["model"],
+    optim_state_dict=state["optim"],
+)
+```
+
+`dcp.load`는 인자로 넘긴 `state_dict`에 제자리로 값을 채우고, 모든 Rank가 같은 Key를 넘겨야 한다. Key가 Rank마다 다르면 Hang이나 오류가 날 수 있다는 점은 [@sec-ops-nccl-hang-deadlock]의 Collective 호출 규칙과 같은 문제다.
+
+재시작을 자동으로 하는 방법은 두 층이 있다. `torchrun`은 Worker가 실패하면 살아 있는 Worker를 모두 중단하고 `--max-restarts`까지 Worker Group을 다시 시작한다. Job 전체가 사라지는 경우의 재제출은 Scheduler가 맡으며 [@sec-ops-job-scheduling]에서 다룬다. 어느 쪽이든 학습 스크립트가 시작할 때 "가장 최근의 완전한 Checkpoint가 있으면 읽는다"를 기본 동작으로 가져야 한다.
+
+Hang은 Checkpoint 주기만으로 해결되지 않는다. 멈춘 Job을 Timeout이 풀어 주지 못하면 GPU는 학습하지 않은 채 자원만 쓰므로, [@sec-ops-nccl-hang-deadlock]의 Timeout과 Flight Recorder를 켜 두어 Job이 스스로 실패하게 만들어야 재시작 경로가 작동한다. 유효 학습 시간은 고장 간격, 감지 시간, $t_{\text{restart}}$, 되돌아가는 구간의 합으로 결정된다.
+
+## 16. 학습 Job Scheduling과 GPU 자원 관리 {#sec-ops-job-scheduling}
+
+여러 팀이 GPU 클러스터를 나눠 쓰면 Job을 언제 어디에 올릴지 정하는 Scheduler가 필요하다. 분산 학습 Job은 일반 Job과 달리 필요한 GPU가 모두 동시에 확보되어야 시작할 수 있고, 한 노드가 고장 나면 Job 전체가 멈춘다. 이 절은 Slurm, Kubernetes, Ray를 같은 기준으로 비교하고, GPU를 쪼개서 공유하는 MPS와 MIG가 학습에 맞는지 판단한다. 도구의 기능과 버전은 2026년 12월 기준으로 공식 문서에서 확인했으며 빨리 바뀌므로 도입 전에 다시 확인해야 한다.
+
+### 16.1 Scheduler를 고르는 기준 {#sec-ops-scheduler-criteria}
+
+도구 이름보다 아래 요구가 우선이다.
+
+| 요구 | 분산 학습에서 의미 |
+|---|---|
+| 동시 할당(Gang) | Rank 수만큼의 GPU가 한꺼번에 할당되어야 한다. 일부만 잡고 기다리면 그 GPU는 낭비된다 |
+| 위상 인지 | 같은 NVLink 노드나 가까운 Network 위치에 Rank를 모아야 통신이 빠르다 |
+| 선점과 공정 분배 | 우선순위가 높은 Job이 낮은 Job을 밀어낼 때 낮은 Job이 저장하고 내려갈 시간이 있어야 한다 |
+| 자동 재제출 | 고장으로 Job이 사라지면 Checkpoint에서 다시 올라와야 한다 |
+| 자원 격리와 회계 | Job이 할당받지 않은 GPU를 보지 못해야 하고, 팀별 사용량을 셀 수 있어야 한다 |
+
+선점에는 계산할 값이 하나 있다. 선점 신호를 받은 Job은 Checkpoint를 저장하고 끝낼 시간이 필요하므로, 선점 전 유예 시간 $t_{\text{grace}}$가 저장 시간 $t_{\text{save}}$보다 길어야 한다. [@sec-ops-young-daly]의 예시에서 $t_{\text{save}}=113$초이면 $t_{\text{grace}}=300$초는 여유가 있다. 유예가 $t_{\text{save}}$보다 짧으면 저장하다 끊겨 그 Checkpoint가 쓸 수 없게 되고, 마지막 정상 Checkpoint 이후의 학습을 잃는다. 이 경우 평균 손실은 $t_{\text{ckpt}}/2$보다 커진다.
+
+### 16.2 Slurm {#sec-ops-slurm}
+
+Slurm은 HPC 클러스터에서 오래 쓰여 온 Batch Scheduler이며, Job은 요청한 노드와 GPU를 할당받은 뒤에 시작한다. GPU는 `gres`로 요청하며 `--gres=gpu:N`이나 `--gpus-per-node` 같은 옵션을 쓴다(후자는 `select/cons_tres`가 필요하다). `gres.conf`에 장치를 적고 `AutoDetect=nvml`로 NVIDIA GPU를 감지할 수 있으며, `cgroup.conf`의 `ConstrainDevices`를 켜면 Job은 할당받은 장치만 보게 된다.
+
+선점은 `PreemptType`으로 정한다. `preempt/partition_prio`는 `PriorityTier`가 높은 Partition의 Job이 낮은 Partition의 Job을 선점하게 하고, `preempt/qos`는 QOS 규칙으로 정한다. `PreemptMode`는 `CANCEL`, `REQUEUE`, `SUSPEND`, `GANG` 중에서 고르며, `REQUEUE`가 동작하려면 Job이 `--requeue`로 제출되었거나 클러스터가 `JobRequeue=1`이어야 한다. `GraceTime`은 Partition이나 QOS에 초 단위로 정하며 기본값은 0이다. 선점 대상이 되면 Job은 즉시 `SIGCONT`와 `SIGTERM`을 받고 유예 시간이 지난 뒤 `SIGKILL`을 받는다.
+
+Job 자체가 종료 신호를 받는 방법으로는 `--signal`이 있다. `--signal=B:USR1@300`은 Job 종료 시각의 300초 전에 Batch Shell에만(`B:`) `USR1`을 보낸다. 매뉴얼은 신호가 지정한 시각보다 최대 60초 일찍 도착할 수 있다고 경고하므로 $t_{\text{grace}}$를 계산할 때 이 오차를 더해야 한다. 다음 Script는 신호를 받으면 파일을 만들어 학습에 알리고, 학습이 저장하고 끝난 뒤 Job을 다시 제출한다.
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=pretrain
+#SBATCH --nodes=8
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus-per-node=8
+#SBATCH --exclusive
+#SBATCH --time=24:00:00
+#SBATCH --signal=B:USR1@300
+#SBATCH --requeue
+
+STOP_FILE=/shared/run42/STOP
+head_node=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+
+trap 'touch "$STOP_FILE"' USR1
+
+srun torchrun --nnodes="$SLURM_NNODES" --nproc-per-node=8 \
+  --rdzv-backend=c10d --rdzv-endpoint="$head_node:29500" \
+  --rdzv-id="$SLURM_JOB_ID" \
+  train.py --resume-from-latest --stop-file "$STOP_FILE" &
+child=$!
+
+# The first wait returns early when the trap fires; the second waits for the save.
+wait "$child"
+wait "$child"
+
+if [ -f "$STOP_FILE" ]; then
+  rm -f "$STOP_FILE"
+  scontrol requeue "$SLURM_JOB_ID"
+fi
+```
+
+학습 Loop는 모든 Rank가 같은 Step에서 멈춤을 결정해야 한다. 한 Rank만 종료하면 나머지는 [@sec-ops-nccl-hang-deadlock]에서 본 대로 Collective에서 멈춘다.
+
+```python
+import os
+import torch
+import torch.distributed as dist
+
+def should_stop(stop_file):
+    flag = torch.tensor(float(os.path.exists(stop_file)), device="cuda")
+    dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+    return flag.item() > 0
+```
+
+`scontrol requeue`는 실행 중이거나 끝난 Batch Job을 다시 대기 상태로 되돌린다.
+
+### 16.3 Kubernetes {#sec-ops-kubernetes}
+
+Kubernetes는 장치 플러그인이 GPU를 `nvidia.com/gpu` 같은 사용자 정의 자원으로 노출한다. 문서는 GPU를 `limits`에만 적는 것이 원칙이며, `requests`를 따로 적으려면 `limits`와 같은 값이어야 한다고 명시한다.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: trainer
+spec:
+  restartPolicy: OnFailure
+  containers:
+    - name: trainer
+      image: registry.example/trainer:v1
+      resources:
+        limits:
+          nvidia.com/gpu: 8
+```
+
+기본 Scheduler는 Pod 단위로 배치하므로 분산 학습의 Gang 할당은 별도 구성요소가 맡는다. Kueue는 Kubernetes 위에서 쿼타와 큐를 관리해 Job이 대기·승인·선점되는 시점을 정하고, ClusterQueue·LocalQueue·ResourceFlavor·Workload를 쓰며, 준비된 Pod가 모두 갖춰질 때까지 기다리는 All-or-nothing 승인(시간 제한 기반)을 제공한다. Cohort 단위로 팀 사이의 공정 분배와 선점도 정할 수 있다. 큐 전략은 `StrictFIFO`와 `BestEffortFIFO`가 있다.
+
+Kueue가 지원하는 Job 종류로는 JobSet(안정)과 RayJob(안정)이 있고, Kubeflow Trainer v1의 PyTorchJob은 폐기 예정이며 TrainJob(Kubeflow Trainer v2, 베타)이나 JobSet으로 옮기라고 문서가 안내한다(2026년 12월 기준). JobSet은 여러 Job을 한 단위로 다루는 API로, 한 Job이 실패하면 JobSet 전체를 다시 만들어 마지막 Checkpoint에서 재개하는 실패 정책을 지원한다고 문서화되어 있다. 이 경로는 [@sec-ops-resume]의 "시작할 때 최신 Checkpoint를 읽는다"는 규칙이 학습 스크립트에 있어야 완성된다.
+
+### 16.4 Ray {#sec-ops-ray}
+
+Ray Train은 PyTorch, DeepSpeed, Hugging Face Accelerate 등을 단일 머신에서 클러스터로 확장하는 분산 학습 라이브러리다. 문서에 따르면 Ray 2.51부터 Ray Train V2가 기본이고 V1은 Ray 3.0에서 제거될 예정이다(2026년 12월 기준). Kubernetes에서는 KubeRay Operator가 각 Ray 노드를 Pod로 띄우며, RayCluster는 클러스터 생애주기와 자동 확장·장애 복구를, RayJob은 클러스터를 만든 뒤 Job을 제출하고 끝나면 클러스터를 지울 수 있게 한다. 앞 절의 Scheduling 요구에 비추면 Ray는 학습 Loop와 Cluster Orchestration을 한 도구로 묶는 쪽이고, Slurm은 Job 할당만 맡고 학습 Loop는 `torchrun`이 맡는 쪽이다.
+
+| 기준 | Slurm | Kubernetes(Kueue, JobSet) | Ray(KubeRay) |
+|---|---|---|---|
+| Gang 할당 | 요청한 노드와 GPU를 할당받은 뒤 시작 | Kueue의 All-or-nothing 승인 | Kueue의 RayJob 통합 |
+| 선점 | `PreemptType`, `PreemptMode`, `GraceTime` | Kueue의 Cohort·선점 | Kueue를 통한 선점 |
+| 재제출 | `--requeue`, `scontrol requeue` | JobSet 실패 정책 | Ray Train의 복구, RayCluster의 복구 |
+| 흔한 사용처 | 사전 학습 전용 클러스터 | 서비스와 학습이 섞인 클러스터 | 데이터 처리·학습·Serving 혼합 |
+
+표의 "흔한 사용처"는 도입 사례 조사가 아니라 각 도구의 설계 목적에 근거한 일반적인 선택 기준이다.
+
+### 16.5 GPU 공유: MPS와 MIG {#sec-ops-gpu-sharing}
+
+GPU 하나를 여러 Job이 나눠 쓰는 방법은 두 가지가 있다. MPS(Multi-Process Service)는 여러 CUDA 프로세스가 한 GPU를 함께 쓰게 하는 런타임 서비스이고, MIG(Multi-Instance GPU)는 지원 GPU를 계산·메모리 자원이 전용인 여러 인스턴스로 나눈다.
+
+| 항목 | MPS | MIG |
+|---|---|---|
+| 분할 방식 | 프로세스가 같은 GPU를 동시에 사용 | GPU를 격리된 인스턴스로 분할 |
+| 격리 | 클라이언트마다 GPU 주소 공간은 분리되고, 오류 격리는 제한적이다 | 인스턴스마다 전용 계산·메모리 자원 |
+| 맞는 경우 | 프로세스 하나로는 GPU를 채우지 못하는 작은 Job | 크기가 작은 Job 여러 개를 격리해서 실행 |
+| Slurm 연동 | `gres/mps`, `CUDA_MPS_ACTIVE_THREAD_PERCENTAGE` | 미리 분할된 MIG 장치를 GPU처럼 나열. 동적 분할은 미지원 |
+
+MPS 문서는 오류 격리에 한계가 있다고 명시한다. Volta MPS 클라이언트가 낸 치명적 GPU 오류는 그 클라이언트들이 쓰는 GPU 안에서만 전파되고, 어느 클라이언트가 원인인지는 알려 주지 않는다. 클라이언트가 할당할 수 있는 Device 메모리 상한은 설정할 수 있고 상한을 넘기면 메모리 부족 오류가 난다. Slurm에서는 한 GPU를 `gpu`와 `mps`로 동시에 할당할 수 없고, MPS 서버는 한 시점에 한 사용자만 쓸 수 있어 사용자끼리 시간을 나눠 쓴다.
+
+MIG는 Ampere 이후 세대에서 지원하고 2026년 12월 기준 문서의 목록에는 A100, A30, H100, H200, B200, GB200, B300, GB300 등이 있다. 최대 인스턴스 수는 A100·H100·H200·B200 등에서 7개, A30과 RTX PRO 6000 Blackwell 계열에서 4개이다.
+
+수천 GPU 규모의 사전 학습은 GPU 전체를 Job 하나에 주는 구성이 기본이라 GPU 공유가 필요 없다. 공유는 한 GPU를 못 채우는 작은 Fine-tuning, 평가, Notebook, 소형 Serving에서 의미가 있다. MIG 인스턴스에서는 한 Job이 쓸 수 있는 메모리와 연산이 인스턴스 크기로 한정되므로, 7개 인스턴스에 나눈 Job은 GPU 하나를 통째로 쓸 때와 달리 Model이 인스턴스 메모리에 들어가는지를 먼저 계산해야 한다.
+
 ## 핵심 정리
 
-Scaling Efficiency
+**① Scaling Efficiency**
 
 $$ E_N=\frac{t_1}{Nt_N} $$
 
-**Model FLOPs Utilization**
+GPU $N$개에서 실행 시간이 $t_N$일 때 이상적인 $1/N$ 감소 대비 효율이다. Strong Scaling과 Weak Scaling은 같은 식을 문제 크기를 고정하느냐 늘리느냐로 달리 적용한다.
+
+**② Model FLOPs Utilization**
 
 $$ \text{MFU}\approx\frac{6P_m\times\text{Tokens/s}}{N F_{\text{peak}}} $$
 
-| 개념                     | 핵심 공식                                           |
-| ---------------------- | ----------------------------------------------- |
-| MFU                    | $F_{\text{model}}/(NF_{\text{peak}}t)$    |
-| Scaling efficiency     | $Speedup/N$                                 |
+학습 연산량을 $6P_m$ FLOPs/Token으로 근사한 근사식이다. GPU Utilization과 달리 통신과 비효율적인 Kernel이 시간을 차지하면 낮아진다.
+
+**③ 데이터 Pipeline의 재개 조건**
+
+$$ \text{Batch}(s)=f(s,\ \text{seed}),\qquad \text{data stall}=\frac{t_{\text{wait}}}{t_{\text{step}}} $$
+
+Batch 내용이 Step 번호 $s$만의 함수이면 재시작과 Loss Spike 구간 건너뛰기가 Step 범위로 정해진다. 병목은 `next()`를 기다린 시간의 비율로 측정한다.
+
+**④ Checkpoint 낭비 비율**
+
+$$ W(t_{\text{ckpt}})\approx\frac{t_{\text{save}}}{t_{\text{ckpt}}}+\frac{t_{\text{ckpt}}}{2t_{\text{MTBF}}} $$
+
+저장에 멈춘 비율과 고장 때 다시 계산하는 비율의 합이다. $t_{\text{MTBF}}$는 평균 고장 간격이다.
+
+**⑤ Young과 Daly의 Checkpoint 주기**
+
+$$ t_{\text{ckpt}}=\sqrt{2\,t_{\text{save}}t_{\text{MTBF}}},\qquad W_{\min}=\sqrt{\frac{2\,t_{\text{save}}}{t_{\text{MTBF}}}} $$
+
+GPU 수가 4배가 되면 $t_{\text{MTBF}}$가 1/4이 되어 주기는 1/2, 낭비는 2배가 된다. Daly의 고차 근사식은 이 값에서 약 $t_{\text{save}}$를 뺀 값에 가깝다.
+
+**⑥ 선점 유예 조건**
+
+$$ t_{\text{grace}}\ge t_{\text{save}} $$
+
+선점 신호를 받은 Job이 저장을 끝내려면 유예 시간이 저장 시간보다 길어야 한다. Slurm `--signal`은 지정 시각보다 최대 60초 일찍 도착할 수 있으므로 여유를 둔다.
+
+## 이해도 확인
+
+**1. 7B 모델(Dense)을 GPU 8개, GPU당 Dense Peak 1,000 TFLOPS에서 학습하고 전체 Throughput이 50,000 Tokens/s이다. $6P_m$ 근사로 MFU는?**
+
+- 약 26%
+- 약 42%
+- 약 53%
+- 약 105%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 26%
+
+해설([@sec-ops-model-flops-utilization-mfu]): $6\times7\times10^9\times50{,}000/(8\times10^{15})\approx0.2625$이다.
+
+:::
+
+**2. GPU 1개에서 100초 걸리던 작업이 GPU 8개에서 16초 걸렸다. Strong Scaling 효율은?**
+
+- 약 50%
+- 약 78%
+- 약 88%
+- 약 100%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 78%
+
+해설([@sec-ops-strong-scaling-weak-scaling]): $E_8=100/(8\times16)\approx0.781$이다.
+
+:::
+
+**3. Rank 0은 `all_reduce(a)` 다음 `all_reduce(b)`를 호출하고 다른 Rank는 `b` 다음 `a`를 호출한다. 발생할 수 있는 문제는?**
+
+- Rank 0만 느려진다
+- Hang이나 오류가 생기고, Tensor 크기가 같으면 잘못 합산될 수도 있다
+- NCCL이 호출 순서를 자동으로 맞춘다
+- Loss가 항상 0이 된다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Hang이나 오류가 생기고, Tensor 크기가 같으면 잘못 합산될 수도 있다
+
+해설([@sec-ops-nccl-hang-deadlock]): Collective는 참여하는 Rank가 같은 순서로 같은 연산을 호출해야 한다.
+
+:::
+
+**4. Vocabulary 크기가 128,000인 Tokenizer로 15조 Token을 Tokenize해 저장한다. `uint16`으로는 저장할 수 없고 `int32`(4 Byte)를 쓴다면 필요한 저장 공간은?**
+
+- 약 30 TB
+- 약 60 TB
+- 약 120 TB
+- 약 600 TB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 60 TB
+
+해설([@sec-ops-tokenized-dataset-format]): `uint16`은 65,536개까지만 표현하므로 128,000개에는 `int32`가 필요하고, $15\times10^{12}\times4$ Byte $=60$ TB이다.
+
+:::
+
+**5. 학습 재시작 뒤에도 같은 Batch 순서가 나오게 하려면 Batch 내용을 무엇의 함수로 두어야 하는가?**
+
+- 현재 시각
+- Step 번호
+- DataLoader Worker의 난수 상태
+- Rank 0의 Loss
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Step 번호
+
+해설([@sec-ops-data-deterministic]): Batch 내용이 Step 번호만의 함수이면 Checkpoint에서 Step만 복원해도 같은 Batch가 재현되고, 건너뛸 구간도 Step 범위로 지정할 수 있다.
+
+:::
+
+**6. PaLM 540B 학습에서 저자들이 Loss Spike를 완화한 방법은?**
+
+- Learning Rate를 영구히 절반으로 줄였다
+- Spike 약 100 Step 전 Checkpoint에서 재시작하고 약 200~500개 Batch를 건너뛰었다
+- Gradient Clipping을 껐다
+- Batch Size를 두 배로 늘렸다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Spike 약 100 Step 전 Checkpoint에서 재시작하고 약 200~500개 Batch를 건너뛰었다
+
+해설([@sec-ops-loss-spike]): 저자들은 이 방법으로 같은 지점에서 Spike가 다시 나지 않았다고 보고했다.
+
+:::
+
+**7. Checkpoint 저장 시간이 60초이고 평균 고장 간격이 4시간일 때 Young 식의 Checkpoint 주기는?**
+
+- 약 9분
+- 약 22분
+- 약 60분
+- 약 240분
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 22분
+
+해설([@sec-ops-young-daly]): $\sqrt{2\times60\times14{,}400}=\sqrt{1{,}728{,}000}\approx1{,}315$초이고 약 21.9분이다.
+
+:::
+
+**8. 같은 시스템에서 GPU 수를 4배로 늘리면(저장 시간은 그대로, 평균 고장 간격은 GPU 수에 반비례한다고 가정) Young 식의 최적 주기는?**
+
+- 4배가 된다
+- 2배가 된다
+- 1/2이 된다
+- 1/4이 된다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 1/2이 된다
+
+해설([@sec-ops-failure-rate]): $t_{\text{MTBF}}$가 1/4이 되고 주기가 $\sqrt{t_{\text{MTBF}}}$에 비례하므로 1/2이다. 같은 이유로 낭비 비율 $W_{\min}=\sqrt{2t_{\text{save}}/t_{\text{MTBF}}}$은 2배가 된다.
+
+:::
+
+**9. Slurm에서 선점되는 Job이 Checkpoint를 저장하고 내려가기 위한 조건으로 옳은 것은?**
+
+- 유예 시간이 저장 시간보다 길어야 한다
+- 유예 시간은 0이어야 한다
+- 선점은 항상 `SIGKILL`로만 이루어진다
+- MPS를 켜야 한다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 유예 시간이 저장 시간보다 길어야 한다
+
+해설([@sec-ops-slurm]): `GraceTime` 기본값은 0이고, 선점 대상이 되면 Job은 `SIGTERM`을 먼저 받은 뒤 유예 시간이 지나 `SIGKILL`을 받는다. 저장에 필요한 시간만큼 유예를 설정해야 한다.
+
+:::
+
+**10. 오류 격리가 제한적이라는 점을 감수하고 여러 프로세스가 GPU 하나를 동시에 쓰게 하는 방식은?**
+
+- MPS
+- MIG
+- NVLink
+- Gang Scheduling
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: MPS
+
+해설([@sec-ops-gpu-sharing]): MPS는 GPU 주소 공간은 분리하지만 오류 격리는 제한적이다. MIG는 전용 계산·메모리를 가진 인스턴스로 나눈다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. MFU와 Scaling Efficiency 측정
+
+- 목표: 작은 Transformer 학습의 Tokens/s로 MFU와 GPU 수별 Scaling Efficiency를 계산한다.
+- 준비물: GPU 2~8개, PyTorch, 학습 Throughput을 출력하는 학습 스크립트
+- 단계: GPU 수를 1, 2, 4, 8로 바꿔 Tokens/s를 측정한다. [@sec-ops-model-flops-utilization-mfu]의 식으로 MFU를, [@sec-ops-strong-scaling-weak-scaling]의 식으로 Scaling Efficiency를 계산한다.
+- 확인할 결과: GPU 수별 Tokens/s, MFU, Scaling Efficiency 표와 효율이 떨어지기 시작하는 GPU 수
+
+### 과제 2. 데이터 Pipeline 재개 검증
+
+- 목표: Step 번호만으로 Batch를 정하는 Sampler가 재시작 뒤에도 같은 샘플 순서를 내는지 확인하고, DataLoader 대기 비율을 측정한다.
+- 준비물: Tokenize한 작은 Corpus, PyTorch `DataLoader`
+- 단계: [@sec-ops-data-deterministic]의 `sample_index`로 Step 0~99의 샘플 번호를 기록한다. Step 50에서 새로 시작해 50~99를 다시 만들고 앞의 기록과 비교한다. [@sec-ops-dataloader-bottleneck]의 코드로 `num_workers`를 0, 2, 4, 8로 바꿔 data stall을 측정한다.
+- 확인할 결과: 두 기록이 같은지, `num_workers`별 data stall 비율
+
+### 과제 3. Checkpoint 주기 계산과 재개 실험
+
+- 목표: 자기 환경의 저장 시간으로 Young·Daly 주기를 계산하고, 중간에 Job을 종료한 뒤 Checkpoint에서 재개한다.
+- 준비물: GPU 2개 이상, PyTorch Distributed Checkpoint
+- 단계: [@sec-ops-checkpoint-io]의 코드로 `dcp.save`와 `dcp.async_save`의 학습 정지 시간을 측정한다. 이 값을 $t_{\text{save}}$로, 가정한 $t_{\text{MTBF}}$를 넣어 [@sec-ops-young-daly]의 계산기로 주기를 구한다. 학습 중간에 프로세스를 종료하고 [@sec-ops-resume]의 코드로 재개해 Loss 곡선이 이어지는지 본다.
+- 확인할 결과: 동기·비동기 저장의 학습 정지 시간, 계산한 Young·Daly 주기, 재개 전후의 Loss
 
 ## 참고 자료
 
-| 프로젝트                                                                                                                    | 학습할 내용                  |
-| ----------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| [TorchTitan](https://github.com/pytorch/torchtitan)                                              | TP, PP, FSDP 결합         |
+### 핵심 논문
 
-| 논문                                                                                                              | 핵심 내용                      |
-| --------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| [Megatron-LM (2019)](https://arxiv.org/abs/1909.08053)                                   | Tensor Parallelism         |
-| [TorchTitan (2024)](https://arxiv.org/abs/2410.06511)                                    | PyTorch native 대규모 학습      |
+**[Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism](https://arxiv.org/abs/1909.08053)**
+
+2019 · Shoeybi et al.
+
+Tensor Parallelism의 출발점이다.
+
+**[TorchTitan: One-stop PyTorch native solution for production ready LLM pre-training](https://arxiv.org/abs/2410.06511)**
+
+2024 · Liang et al.
+
+PyTorch native 대규모 학습 Framework다. 이 장에서는 TP, PP, FSDP를 결합하는 구조를 읽는 자료로 쓴다.
+
+**[The Llama 3 Herd of Models](https://arxiv.org/abs/2407.21783)**
+
+2024 · Grattafiori et al.
+
+405B 사전 학습 54일 구간의 Job 중단 466번과 원인 분류를 보고했다. 이 장의 장애율 계산에 쓴 값이다.
+
+**[PaLM: Scaling Language Modeling with Pathways](https://arxiv.org/abs/2204.02311)**
+
+2022 · Chowdhery et al.
+
+540B 학습에서 약 20번의 Loss Spike와 Checkpoint 재시작·Batch 건너뛰기 완화 방법을 보고했다.
+
+**[A first order approximation to the optimum checkpoint interval](https://doi.org/10.1145/361147.361115)**
+
+1974 · Young, J. W. · Communications of the ACM 17(9), 530-531
+
+저장 시간과 평균 고장 간격으로 Checkpoint 주기의 1차 근사식을 구했다.
+
+**[A higher order estimate of the optimum checkpoint interval for restart dumps](https://laro.lanl.gov/esploro/outputs/journalArticle/A-higher-order-estimate-of-the/9916364420003761)**
+
+2006 · Daly, J. T. · Future Generation Computer Systems 22(3), 303-312
+
+Young의 식을 고차 항으로 확장했다. 이 장은 원문 대신 Arunagiri 등의 보고서가 인용한 식을 썼다.
 
 ### 공식 문서와 코드
 
-| 자료                                                                                                   | 학습 내용                 |
-| ---------------------------------------------------------------------------------------------------- | --------------------- |
-| [Nsight Systems](https://docs.nvidia.com/nsight-systems/)                     | 분산 실행 Profiling       |
+| 자료 | 중점적으로 볼 부분 |
+|---|---|
+| [Nsight Systems](https://docs.nvidia.com/nsight-systems/) | 분산 실행 Profiling |
+| [TorchTitan](https://github.com/pytorch/torchtitan) | FSDP2 기반 대규모 LLM 학습, TP·PP·FSDP 결합 |
+| [Megatron-LM](https://github.com/NVIDIA/Megatron-LM) | 다차원 Parallelism |
+| [Megatron-Core Datasets](https://github.com/NVIDIA/Megatron-LM/blob/main/megatron/core/datasets/readme.md) | `IndexedDataset`, 문서·샘플·셔플 Index 캐시 |
+| [PyTorch DataLoader](https://docs.pytorch.org/docs/stable/data.html) | `num_workers`, `prefetch_factor`, `pin_memory` |
+| [MosaicML Streaming](https://docs.mosaicml.com/projects/streaming/en/stable/) | MDS 형식, 결정적 Shuffle, 중간 재개 |
+| [WebDataset](https://github.com/webdataset/webdataset) | tar Shard, 순차 I/O |
+| [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable/distributed.checkpoint.html) | `save`, `async_save`, `load`, Resharding |
+| [torchrun](https://docs.pytorch.org/docs/stable/elastic/run.html) | `--max-restarts`, Rendezvous |
+| [Slurm GRES](https://slurm.schedmd.com/gres.html) | GPU 요청, MPS, MIG |
+| [Slurm Preemption](https://slurm.schedmd.com/preempt.html) | `PreemptMode`, `GraceTime` |
+| [Kueue](https://kueue.sigs.k8s.io/docs/overview/) | 쿼타, 선점, All-or-nothing 승인 |
+| [JobSet](https://github.com/kubernetes-sigs/jobset) | 분산 학습 Job의 실패 정책 |
+| [Ray Train](https://docs.ray.io/en/latest/train/train.html) | 분산 학습 라이브러리 |
+| [KubeRay](https://docs.ray.io/en/latest/cluster/kubernetes/index.html) | RayCluster, RayJob |
+| [NVIDIA MPS](https://docs.nvidia.com/deploy/mps/index.html) | 다중 프로세스 GPU 공유 |
+| [NVIDIA MIG](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/) | 지원 GPU, 인스턴스 분할 |
 
-### 공식 문서와 코드
+### 더 읽을거리
 
-| 자료                                                                                                                                      | 중점적으로 볼 부분                        |
-| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| [TorchTitan](https://github.com/pytorch/torchtitan)                                                              | FSDP2 기반 대규모 LLM 학습               |
-| [Megatron-LM](https://github.com/NVIDIA/Megatron-LM)                                                             | 다차원 Parallelism                   |
+**[Propitious Checkpoint Intervals to Improve System Performance](https://www.cs.utep.edu/vladik/2009/tr09-09.pdf)**
+
+Arunagiri · Daly · Teller
+
+Daly의 실행 시간 모형과 고차 근사식을 인용해 Checkpoint 주기를 논의한 기술 보고서다. 이 장의 Daly 식은 이 보고서의 식에서 가져왔다.

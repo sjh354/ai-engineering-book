@@ -20,12 +20,13 @@ flowchart LR
 
 개념적 예시. 목표는 전문 능력만 향상시키면서 기존 능력의 손실을 최소화하는 것이다.
 
-이 장은 Fine-tuning으로 생기는 Catastrophic Forgetting의 원인을 Gradient Interference와 Fisher Information으로 수식화하고, 이를 막는 Continual Learning 기법(EWC, Experience Replay, LwF, Gradient Surgery)과 Model Merging(Task Arithmetic, TIES, DARE)을 다룬다. 이어서 Domain Adaptation과 Instruct 모델 전문화의 부작용, Multi-task Learning, 일반 능력을 보존하는 통합 학습 전략, Multi-Agent Reinforcement Learning 개요를 설명한다. 마지막으로 Retention, Backward Transfer, Pareto Frontier로 특화 모델과 압축 모델을 평가하고 Distillation 비용의 손익분기점을 계산한다.
+이 장은 Fine-tuning으로 생기는 Catastrophic Forgetting의 원인을 Gradient Interference와 Fisher Information으로 수식화하고, 이를 막는 Continual Learning 기법(EWC, Experience Replay, LwF, Gradient Surgery)과 Model Merging(Task Arithmetic, TIES, DARE)을 다룬다. 이어서 Domain Adaptation과 Instruct 모델 전문화의 부작용, Multi-task Learning, 일반 능력을 보존하는 통합 학습 전략을 설명한다. 이어서 보상으로 Policy를 학습하는 RLHF, PPO, GRPO, 검증 가능한 보상과 Rollout 비용을 다루고, 이를 여러 Agent로 넓힌 Multi-Agent Reinforcement Learning 개요를 설명한다. 마지막으로 Retention, Backward Transfer, Pareto Frontier로 특화 모델과 압축 모델을 평가하고 Distillation 비용의 손익분기점을 계산한다.
 
 이 장은 다음 장의 개념을 쓴다.
 
-- [@sec-training-basics]: LoRA와 QLoRA, Fine-tuning의 학습 비용, 적응 방법을 고르는 기준
+- [@sec-training-basics]: LoRA와 QLoRA, Fine-tuning의 학습 비용, 적응 방법을 고르는 기준, SFT와 DPO. 강화학습 절은 [@sec-train-sft-preference]의 Reward Model과 DPO 설명을 전제로 한다.
 - [@sec-evaluation]: Benchmark 구성과 LLM 기능 평가의 기본 지표
+- [@sec-serving-engine], [@sec-distributed-basics]: 강화학습의 Rollout 생성에 쓰는 추론 엔진과 분산 학습
 - [@sec-knowledge-distillation]: Temperature, KL Divergence, Teacher-Student 학습. LwF의 KL Regularization과 Distillation 성능 평가에서 쓴다.
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
@@ -34,6 +35,7 @@ flowchart LR
 - EWC, Experience Replay, LwF는 각각 무엇을 보호하며 어떤 비용이 드는가?
 - Task Vector를 더하는 Model Merging은 왜 가능하고, TIES와 DARE는 어떤 문제를 줄이는가?
 - Instruct 모델을 전문화할 때 Safety와 Chat Template 능력이 왜 쉽게 손상되며, 어떻게 보호하는가?
+- PPO와 GRPO는 Advantage를 어떻게 만들며, 검증 가능한 보상으로 학습할 때 Rollout 비용은 어떻게 추정하는가?
 - Multi-Agent Reinforcement Learning에서 CTDE와 Credit Assignment Problem은 무엇인가?
 - Retention, Backward Transfer, Pareto Frontier로 특화 모델을 어떻게 평가하고 고르는가?
 
@@ -45,11 +47,12 @@ flowchart LR
 | 최적화 이론      | Stability-Plasticity Dilemma, Gradient Interference |
 | 파라미터 보호     | Fisher Information, EWC                             |
 | 지식 보존       | Experience Replay, LwF, KL Regularization           |
-| 효율적 특화      | LoRA, QLoRA                                         |
+| 효율적 특화      | LoRA, QLoRA ([@sec-train-lora-qlora])               |
 | 파라미터 공간 연산  | Model Merging, Task Arithmetic, TIES, DARE          |
 | Gradient 제어 | Gradient Surgery, PCGrad                            |
-| 아키텍처 기반 해결  | Adapter Routing                                     |
+| 아키텍처 기반 해결  | Adapter Routing ([@sec-training-basics])            |
 | 학습 데이터 전략   | Domain Adaptation, Multi-task Learning              |
+| 보상 기반 학습    | RLHF, PPO, GRPO, Verifiable Reward, Multi-Agent RL  |
 | 실무          | 일반 능력 보존 평가, 학습 파이프라인                               |
 
 ## 1. Catastrophic Forgetting의 본질 {#sec-spec-catastrophic-forgetting}
@@ -1943,6 +1946,143 @@ $$ F_{\text{total}} \approx 4P_mN_{\text{tok}}+2P_m(\rho N_{\text{tok}}) = (4+2\
 
 즉, Teacher 모델을 별도로 저장하지 않아도 Teacher Forward 연산 비용은 여전히 발생한다.
 
+## 13. Reinforcement Learning 기반 Post-training {#sec-spec-rl}
+
+앞 절까지는 정해진 데이터로 모델을 특화하면서 기존 능력을 지키는 방법을 다뤘다. 이 절은 데이터가 아니라 **보상(Reward)** 으로 Policy를 학습하는 Post-training을 다룬다. SFT와 DPO는 [@sec-train-sft-preference]에서 설명했으므로 여기서는 반복하지 않는다. 다음 절의 Multi-Agent Reinforcement Learning은 이 절의 단일 Policy 학습을 여러 Agent로 넓힌 것이다.
+
+### 13.1 왜 보상으로 학습하는가
+
+SFT는 정답 응답 하나를 모방하고, DPO는 이미 만들어 둔 응답 쌍의 선호를 학습한다. 두 방법 모두 학습 데이터에 있는 응답만 신호로 쓴다. 수학 문제나 코드처럼 답이 맞는지 자동으로 확인할 수 있는 작업에서는 모델이 직접 응답을 생성해 보고, 맞았는지를 신호로 받아 학습하는 방법이 가능하다. 이 방식에서는 정답까지 가는 풀이 과정을 사람이 쓸 필요가 없다.
+
+응답 하나를 Trajectory $\xi=(x,y)$로 쓰자. $x$는 Prompt, $y=(y_1,\ldots,y_{|y|})$는 모델이 Token을 하나씩 생성한 응답이다. Policy $\pi_\theta$로 응답을 Sampling하고 Reward $r(x,y)$를 받으며, 목표는 Reward의 기댓값을 높이는 것이다.
+
+$$ J(\theta)=\mathbb E_{x,\ y\sim\pi_\theta(\cdot\mid x)}\big[r(x,y)\big],\qquad \nabla_\theta J=\mathbb E\left[\sum_{k=1}^{|y|}\nabla_\theta\log\pi_\theta(y_k\mid x,y_{<k})\,A(\xi)\right] $$
+
+$A(\xi)$는 이 응답이 같은 Prompt의 다른 응답보다 얼마나 나았는지를 나타내는 Advantage다. Advantage가 양수이면 응답에 속한 Token의 확률을 올리고, 음수이면 내린다. [@sec-spec-multi-agent-policy-gradient]의 식과 같은 형태이며, 달라지는 것은 Agent가 여러 개가 아니라 하나이고 Action이 응답의 Token 하나하나라는 점이다. 이 장에서 $\tau$는 Temperature이므로 Trajectory에는 쓰지 않는다.
+
+Advantage를 어떻게 만드는가가 알고리즘을 가른다. RLHF의 PPO는 학습한 Value 모델(Critic)로, GRPO는 같은 Prompt에서 뽑은 여러 응답의 Reward를 서로 비교해서 만든다. Reward를 무엇으로 계산하는가는 별도의 선택이며, 학습한 Reward Model을 쓰면 RLHF, 규칙이나 실행 결과로 검증하면 검증 가능한 보상(Verifiable Reward)이다.
+
+### 13.2 RLHF와 PPO {#sec-spec-rlhf-ppo}
+
+RLHF는 사람의 선호를 Reward Model $r_\phi(x,y)$로 학습한 뒤([@sec-train-sft-preference]의 Bradley-Terry 모델), 이 Reward를 높이도록 Policy를 강화학습한다. Reward Model만 최대화하면 Policy가 Reward Model의 약점을 파고들어 실제 품질은 낮아지므로, SFT 모델인 Reference Model $\pi_{\text{ref}}$에서 멀어질수록 벌점을 준다. Token $k$에 주는 Reward는 다음과 같다.
+
+$$ r_k=-\beta\log\frac{\pi_\theta(y_k\mid x,y_{<k})}{\pi_{\text{ref}}(y_k\mid x,y_{<k})}\ +\ \mathbb 1[k=|y|]\;r_\phi(x,y) $$
+
+$\beta$는 KL 벌점의 세기이고, Reward Model의 점수는 응답의 마지막 Token에만 더한다. Ouyang et al.(2022)의 InstructGPT도 SFT 모델에서 출발해 Reward Model을 학습하고 PPO로 Policy를 갱신했다.
+
+PPO(Schulman et al., 2017)는 같은 Rollout 데이터로 여러 번 갱신해도 Policy가 크게 바뀌지 않도록 갱신 폭을 제한하는 알고리즘이다. Token $k$의 확률 비를 $w_k=\pi_\theta(y_k\mid\cdot)/\pi_{\text{old}}(y_k\mid\cdot)$로 두면 목적 함수는 다음과 같다. $\pi_{\text{old}}$는 Rollout을 만든 시점의 Policy이고, $\epsilon$은 허용하는 변화 폭이다.
+
+$$ \mathcal L_{\text{PPO}}=-\mathbb E_k\Big[\min\big(w_kA_k,\ \operatorname{clip}(w_k,\,1-\epsilon,\,1+\epsilon)\,A_k\big)\Big] $$
+
+$\epsilon=0.2$이고 $w_k=1.3$이라고 하자. $A_k=+1$이면 $\min(1.3,\,1.2)=1.2$가 되어 Clip된 값이 쓰이고, 이 Token은 더 이상 Gradient를 받지 않는다. $A_k=-1$이면 $\min(-1.3,\,-1.2)=-1.3$이라 Clip되지 않고 확률을 내리는 방향의 Gradient가 그대로 흐른다. 확률이 이미 올라간 Token의 상승은 막고, 나쁜 Token의 확률을 내리는 갱신은 허용하는 구조다.
+
+PPO의 Token별 Advantage $A_k$는 Critic $V_\psi$가 추정한다. Critic은 Policy와 같은 크기의 모델을 따로 학습하는 경우가 많다. $\delta_k=r_k+\gamma V_\psi(s_{k+1})-V_\psi(s_k)$로 시간차 오차를 구하고, GAE(Schulman et al., 2015)로 $A_k=\sum_{l\ge0}(\gamma\lambda_{\text{GAE}})^l\delta_{k+l}$처럼 여러 Step의 오차를 합산한다. $s_k=(x,y_{<k})$는 Token $k$를 생성하기 전의 상태이고, $\gamma$는 할인율, $\lambda_{\text{GAE}}$는 합산 범위를 정하는 계수다.
+
+이 구성은 동시에 올려야 하는 모델이 많다. 7B 모델 기준으로 메모리를 계산하자. 전체 Fine-tuning의 Policy가 $16P_m$ Bytes([@sec-train-parameter])이고, Critic도 같은 크기이며 같은 방식으로 학습한다고 가정한다(가정값). Reference Model과 Reward Model은 BF16 가중치만 두므로 각각 $2P_m$이다.
+
+| 구성 요소 | 메모리 | 7B ($P_m=7\times10^9$) |
+|---|---|---|
+| Policy (가중치, Gradient, Optimizer 상태) | $16P_m$ | 112 GB |
+| Critic (같은 크기, 같은 방식으로 학습, 가정값) | $16P_m$ | 112 GB |
+| Reference Model (BF16) | $2P_m$ | 14 GB |
+| Reward Model (BF16, Policy와 같은 크기, 가정값) | $2P_m$ | 14 GB |
+| 합계 (Activation, KV Cache 제외) | $36P_m$ | 252 GB |
+
+Activation과 Rollout용 KV Cache는 위 합계에 들어 있지 않다. Policy를 LoRA로 학습하거나 Reference 로그 확률을 미리 계산해 두면 줄일 수 있지만, 모델 네 개를 함께 관리해야 하는 구조는 그대로다. Ahmadian et al.(2024)은 RLHF에서 PPO의 구성 요소 상당수가 필요 없고 REINFORCE 계열 방법이 PPO보다 낫다고 보고했다. Critic을 없애려는 시도가 이어진 배경이다.
+
+### 13.3 GRPO {#sec-spec-grpo}
+
+GRPO(Group Relative Policy Optimization)는 Shao et al.(2024)이 DeepSeekMath에서 제안한 PPO 변형이다. 저자들은 Critic을 쓰지 않아 PPO보다 메모리를 줄인다고 설명한다. Critic 대신 같은 Prompt $x$에서 $G$개의 응답 $y_1,\ldots,y_G$를 Sampling하고, 각 응답의 Reward $r_i$를 Group 안에서 정규화해 Advantage로 쓴다.
+
+$$ A_i=\frac{r_i-\bar r}{\sigma_r},\qquad \bar r=\frac1G\sum_{j=1}^Gr_j,\quad \sigma_r=\sqrt{\frac1G\sum_{j=1}^G(r_j-\bar r)^2} $$
+
+응답 $i$의 모든 Token에 같은 $A_i$를 쓰고, 목적 함수는 PPO와 같은 Clip 형태에 Reference Model에 대한 KL 항을 더한 것이다. Reward가 맞으면 1, 틀리면 0인 문제에서 $G=8$개 중 3개가 맞았다고 하자.
+
+$$ \bar r=\tfrac38=0.375,\quad \sigma_r=\sqrt{0.375\times0.625}\approx0.484,\quad A_{\text{맞음}}=\frac{0.625}{0.484}\approx+1.29,\quad A_{\text{틀림}}=\frac{-0.375}{0.484}\approx-0.77 $$
+
+맞은 응답은 확률을 올리고 틀린 응답은 내린다. 맞은 응답이 적을수록 맞은 응답의 Advantage가 커져서 드문 성공에 큰 신호를 준다.
+
+8개가 모두 맞거나 모두 틀리면 $r_i=\bar r$이라 모든 Advantage가 0이고 그 Prompt에서는 학습 신호가 없다. Prompt의 정답률을 $p$, 응답이 서로 독립이라고 가정하면 8개가 모두 같은 결과일 확률은 $p^8+(1-p)^8$이다. $p=0.5$이면 약 0.8%이지만, 모델이 이미 잘 푸는 Prompt($p=0.95$)에서는 $0.95^8\approx66\%$다. 쉬운 Prompt가 많은 데이터는 Rollout 비용을 쓰고도 신호를 거의 얻지 못한다. DAPO(Yu et al., 2025)는 이 문제를 줄이려고 Group의 Reward가 모두 같은 Prompt를 걸러 내고 새로 채우는 Dynamic Sampling을 쓴다고 보고했다.
+
+Liu et al.(2025)은 GRPO의 목적 함수에 응답 길이에 따른 편향이 있어 응답 길이가 인위적으로 늘어나고, 틀린 응답에서 특히 두드러진다고 보고하며 이를 바로잡은 Dr. GRPO를 제안했다. Hugging Face TRL의 `GRPOTrainer`는 `loss_type` 옵션으로 이를 선택하게 한다. 2026년 12월 기준 TRL 문서에서 `num_generations`의 기본값은 8, `beta`(KL 계수)의 기본값은 0.0이라 KL 항이 꺼져 있고, `loss_type`의 기본값은 `"dapo"`(Token 단위 정규화)이며 `"dr_grpo"`는 최대 응답 길이로 나누는 방식이다.
+
+GRPO는 Critic이 없어 앞 절의 표에서 Critic의 $16P_m$이 빠진다. 같은 가정에서 $36P_m-16P_m=20P_m$이고 7B 모델은 140 GB다. Reward Model을 규칙 기반 검증기로 바꾸면 Reward Model의 $2P_m$도 빠져 $18P_m=126$ GB가 된다.
+
+### 13.4 검증 가능한 보상 {#sec-spec-verifiable-reward}
+
+검증 가능한 보상을 쓰는 강화학습(RLVR)은 Reward를 학습한 모델이 아니라 규칙이나 실행 결과로 계산한다. Lambert et al.(2024)은 Tulu 3 모델의 후학습에 SFT, DPO와 함께 RLVR을 썼다. DeepSeek-AI(2025)는 DeepSeek-R1-Zero에서 두 종류의 규칙 기반 Reward를 썼다고 설명한다. 정확도 Reward는 수학 답이 지정한 형식에 맞는지 규칙으로 검증하고, 코드는 컴파일러로 Test Case를 실행해 확인한다. 형식 Reward는 사고 과정이 `<think>`와 `</think>` 사이에 들어가도록 강제한다. 저자들은 대규모 강화학습에서 신경망 Reward Model이 Reward Hacking을 겪을 수 있고 다시 학습하는 비용이 든다는 이유로 쓰지 않았다고 밝혔다. 저자들이 보고한 AIME 2024 pass@1은 학습 동안 15.6%에서 71.0%로 올랐고, 64개 응답의 다수결(cons@64)은 86.7%였다.
+
+| Reward 종류 | 신호 | 적용할 수 있는 작업 | 주의할 점 |
+|---|---|---|---|
+| 정답 일치 | 최종 답이 정답과 같은지 | 수학, 객관식 | 답을 추출하는 형식 규칙이 느슨하면 우연히 일치한 답이 통과한다 |
+| 실행 결과 | Test 통과 여부 | 코드 | Test가 부실하면 Test만 통과하는 코드를 학습한다 |
+| 형식 준수 | 출력 구조가 맞는지 | 모든 작업 | 형식만 맞추고 내용을 비워도 점수를 받는다 |
+| 학습한 Reward Model | 선호 점수 | 정답을 규칙으로 정하기 어려운 작업 | Policy가 Reward Model의 약점을 파고든다 |
+
+Reward Model을 최적화하면 Reward 점수는 계속 오르지만 실제 품질은 어느 지점부터 내려간다. Gao et al.(2022)은 고정한 Gold Reward Model로 사람 대신 선호 데이터를 만드는 실험 환경에서 이 관계를 Reward Model의 크기와 KL 벌점 계수에 따라 측정했다. 검증 가능한 보상도 검증기에 허점이 있으면 같은 문제가 생긴다. 검증기를 먼저 만들고, 틀린 응답을 일부러 넣어 통과하지 않는지 확인한 뒤에 학습한다.
+
+TRL로 만드는 최소 구성은 다음과 같다. 데이터셋에는 `prompt`와 `answer` 열이 있고, Reward 함수는 `completions`와 `prompt`를 제외한 데이터셋 열(`answer`)을 키워드 인자로 받아 응답마다 Reward를 하나씩 반환한다. 아래 코드는 Prompt가 일반 문자열인 형식을 가정하며, 대화 형식에서는 `completions`의 원소가 메시지 목록이라 `completion[0]["content"]`로 꺼내야 한다.
+
+```python
+import re
+
+from datasets import Dataset
+from trl import GRPOConfig, GRPOTrainer
+
+
+def correct_reward(completions, answer, **kwargs):
+    rewards = []
+    for completion, gold in zip(completions, answer):
+        match = re.search(r"\\boxed\{(.*?)\}", completion)
+        rewards.append(1.0 if match and match.group(1).strip() == gold else 0.0)
+    return rewards
+
+
+def format_reward(completions, **kwargs):
+    return [0.1 if "\\boxed{" in c else 0.0 for c in completions]
+
+
+train_dataset = Dataset.from_list(
+    [{"prompt": "What is 12 * 7? Put the final answer in \\boxed{}.", "answer": "84"}]
+)
+
+trainer = GRPOTrainer(
+    model="Qwen/Qwen2.5-0.5B-Instruct",
+    reward_funcs=[correct_reward, format_reward],
+    args=GRPOConfig(output_dir="grpo-out", num_generations=8, max_completion_length=256),
+    train_dataset=train_dataset,
+)
+trainer.train()
+```
+
+여러 Reward 함수를 목록으로 주면 응답마다 값이 합산되거나 `reward_weights`로 가중합된다(TRL 문서, 2026년 12월 기준). 위 예시에서 형식 Reward는 정답 Reward의 10분의 1로 두어, 형식만 맞춘 응답이 정답 응답보다 높은 점수를 받지 못하게 했다. 이 값은 설명을 위한 가정값이다.
+
+### 13.5 Rollout 비용과 학습 시스템 {#sec-spec-rl-systems}
+
+RL Post-training의 한 Step은 Rollout 생성, Reward 계산, Policy 갱신으로 이루어진다. 생성은 추론이고 갱신은 학습이라서 하드웨어 사용 방식이 다르다. 7B 모델에서 한 Step에 Prompt 128개, Prompt당 $G=8$개 응답, 응답 길이 평균 2,000 Token(가정값)이라고 하자. Token 수는 $N_{\text{tok}}=128\times8\times2{,}000=2.048\times10^6$이다.
+
+- 생성: GPU 8개가 합쳐서 초당 20,000 Token을 생성한다고 가정하면(가정값) $2.048\times10^6/20{,}000\approx102$초다.
+- 갱신: Forward와 Backward 연산량은 $6P_mN_{\text{tok}}=6\times7\times10^9\times2.048\times10^6\approx8.6\times10^{16}$ FLOPs다. GPU 8개가 합쳐서 실효 $3.2\times10^{15}$ FLOPS(GPU당 400 TFLOPS, 가정값)를 낸다면 약 27초다.
+
+이 가정에서는 Rollout 생성이 Step 시간의 대부분을 차지한다. 생성 시간은 가장 긴 응답이 끝나야 정해지므로, 응답 길이의 편차가 크면 GPU가 놀게 된다. Rollout은 [@sec-serving-engine]의 추론 엔진과 Continuous Batching으로 처리하고, 갱신은 [@sec-distributed-basics]부터 이어지는 분산 학습으로 처리한다. 갱신이 끝나면 새 가중치를 추론 엔진에 반영해야 하며, 이 동기화 비용도 Step마다 든다.
+
+대표적인 구현은 다음과 같다(2026년 12월 기준).
+
+| 도구 | 구성 | 선택 기준 |
+|---|---|---|
+| TRL `GRPOTrainer` | `use_vllm=True`로 vLLM을 Rollout에 쓴다. 기본값은 학습 Process와 GPU를 나눠 쓰는 `colocate`이고, `server` 모드는 vLLM을 별도 GPU에서 실행한다 | GPU가 적고 Hugging Face Trainer 흐름을 그대로 쓰려는 경우 |
+| verl | HybridFlow 논문의 오픈 소스 구현이다. 학습은 FSDP, FSDP2, Megatron-LM, Rollout은 vLLM, SGLang, Hugging Face Transformers를 지원한다 | 큰 모델과 여러 알고리즘(PPO, GRPO, RLOO, DAPO 등)을 한 Framework에서 비교하려는 경우 |
+
+학습과 Rollout이 GPU를 나눠 쓰면 메모리 부담이 크고, 따로 두면 한쪽이 기다리는 시간이 생긴다. 어느 쪽이 나은지는 응답 길이 분포와 GPU 수로 정해지므로 위 계산처럼 생성 시간과 갱신 시간을 먼저 추정한다.
+
+### 13.6 적용 기준
+
+- Reward를 자동으로 검증할 수 있고 모델이 가끔이라도 맞히는 작업(정답률 $p$가 0과 1 사이)이면 GRPO 같은 RLVR을 검토한다. 처음부터 전부 틀리는 작업은 Group의 Advantage가 0이라 SFT로 먼저 능력을 만든다.
+- 선호만 있고 정답이 없으면 선호 데이터로 DPO([@sec-train-sft-preference])를 먼저 시도하고, 그 뒤에 Reward Model과 PPO를 검토한다. RLHF는 모델 네 개를 함께 다루므로 비용이 가장 크다.
+- Liu et al.(2025)은 사전학습 모델의 성질이 RL 성능에 영향을 준다고 보고했다. 같은 알고리즘이어도 Base 모델에 따라 결과가 달라지므로 쓸 모델에서 직접 확인한다.
+- 일반 능력 보존은 이 장의 앞 절과 같은 문제다. RL로 특화한 모델도 [@sec-spec-benchmark]의 Benchmark 구성으로 Retention을 측정한다.
+- 여러 Turn의 Tool 사용을 학습하는 Agentic RL은 같은 방식을 Trajectory 전체로 넓힌 것이며 다음 절 끝의 "LLM Agent의 강화학습" 단락에서 다룬다. 그 단락은 이 절의 GRPO를 전제로 한다.
+
 ## 14. Multi-Agent Reinforcement Learning
 
 여기부터는 Agent Framework 사용법을 넘어 Multi-Agent 자체를 어떻게 학습시킬 것인가에 대한 연구 영역이다.
@@ -2644,33 +2784,29 @@ $$ \Delta L_A\approx-\eta g_A^\top g_B,\quad F=\mathbb E[ss^\top],\quad KL\appro
 
 새 작업의 Gradient가 기존 작업의 Gradient와 반대 방향이면 기존 Loss가 증가한다. Fisher Matrix는 파라미터 변화가 출력 분포를 얼마나 바꾸는지를 나타내는 국소적인 Metric이다.
 
-**② EWC, Replay, LwF**
+**② EWC, Replay, LwF, Gradient Surgery**
 
-$$ L_B+\frac{\lambda}{2}\sum_iF_i(\theta_i-\theta_i^*)^2 $$
+$$ L_B+\frac{\lambda}{2}\sum_iF_i(\theta_i-\theta_i^*)^2,\quad (1-\rho)L_{\text{new}}+\rho L_{\text{old}},\quad L_{\text{task}}+\lambda \tau^2KL(p_0^\tau\Vert p_\theta^\tau),\quad g'=g-\frac{g^\top g_r}{\Vert g_r\Vert^2}g_r $$
 
-$$ (1-\rho)L_{\text{new}}+\rho L_{\text{old}} $$
+EWC는 중요한 파라미터를 묶고, Replay는 이전 작업의 Gradient를 복원하고, LwF는 Temperature $\tau$로 Scaling한 기존 모델의 출력 분포를 보존한다. Gradient Surgery는 기존 작업의 Gradient $g_r$와 충돌하는 성분을 새 Gradient에서 제거한다.
 
-$$ L_{\text{task}}+\lambda \tau^2KL(p_0^\tau\Vert p_\theta^\tau) $$
-
-EWC는 중요한 파라미터를 묶고, Replay는 이전 작업의 Gradient를 복원하고, LwF는 Temperature $\tau$로 Scaling한 기존 모델의 출력 분포를 보존한다.
-
-**③ Gradient Surgery**
-
-$$ g'=g-\frac{g^\top g_r}{\Vert g_r\Vert^2}g_r $$
-
-기존 작업의 Gradient $g_r$와 충돌하는 성분을 새 Gradient에서 제거한다.
-
-**④ Task Arithmetic과 DARE**
+**③ Task Arithmetic과 DARE**
 
 $$ \theta_0+\sum_i\lambda_iv_i,\quad \hat v=mv/(1-p) $$
 
 학습된 변화량 $v_i$를 Base 모델에 더해 능력을 조합하고, DARE는 변화량을 확률 $p$로 버린 뒤 $1/(1-p)$배로 Rescale한다.
 
-**⑤ Chat Vector와 Multi-task Sampling**
+**④ Chat Vector와 Multi-task Sampling**
 
 $$ \theta_{\text{new}}=\theta_{\text{CP}}+v_{\text{chat}},\quad p_i=\frac{n_i^\alpha}{\sum_jn_j^\alpha} $$
 
 Instruct 모델과 Base 모델의 차이를 DAPT 모델에 더해 지시 이행 능력을 옮기고, Multi-task 학습에서는 $\alpha$로 작업별 Sampling 비율을 조절한다.
+
+**⑤ GRPO와 검증 가능한 보상**
+
+$$ A_i=\frac{r_i-\bar r}{\sigma_r},\quad \bar r=\frac1G\sum_{j=1}^Gr_j $$
+
+같은 Prompt에서 뽑은 $G$개 응답의 Reward를 Group 안에서 정규화해 Critic 없이 Advantage를 만든다. Reward를 규칙이나 실행 결과로 계산하면 Reward Model 없이 학습할 수 있고, Group의 Reward가 모두 같으면 학습 신호가 없다.
 
 **⑥ Multi-Agent Reinforcement Learning**
 
@@ -2720,20 +2856,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 
 :::
 
-**3. EWC와 일반 L2-SP의 핵심 차이는?**
-
-- EWC는 Fisher 기반 파라미터별 중요도를 사용한다.
-- EWC는 기존 모델을 무조건 삭제한다.
-- EWC는 Gradient를 계산하지 않는다.
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: EWC는 Fisher 기반 파라미터별 중요도를 사용한다.
-
-해설([@sec-spec-loss-function]): L2-SP는 모든 파라미터를 같은 강도로 기존 값에 묶지만, EWC는 $F_i$로 파라미터마다 다른 중요도를 부여한다.
-
-:::
-
-**4. 전문 데이터 100M 토큰을 학습할 때 전체 학습 토큰 중 Replay 비율을 20%로 두면 Replay에 쓰는 토큰은? (토큰당 연산 비용은 같다고 가정한다)**
+**3. 전문 데이터 100M 토큰을 학습할 때 전체 학습 토큰 중 Replay 비율을 20%로 두면 Replay에 쓰는 토큰은? (토큰당 연산 비용은 같다고 가정한다)**
 
 - 20M 토큰
 - 25M 토큰
@@ -2747,20 +2870,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 
 :::
 
-**5. Gradient Projection을 수행한 뒤 Adam을 사용하면?**
-
-- SGD 기반의 1차 보존 성질이 반드시 유지되는 것은 아니다.
-- 어떤 상황에서도 기존 Loss가 증가하지 않는다.
-- Adam의 Momentum이 자동으로 제거된다.
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: SGD 기반의 1차 보존 성질이 반드시 유지되는 것은 아니다.
-
-해설([@sec-spec-gradient-surgery-distributed]): Projection의 1차 손실 보존 성질은 실제 업데이트가 $-\eta\tilde g$일 때 성립하며, Adam의 Momentum과 Adaptive Preconditioning까지 적용하면 같은 보장이 그대로 유지되지 않는다.
-
-:::
-
-**6. TIES가 해결하려는 대표적인 문제는?**
+**4. TIES가 해결하려는 대표적인 문제는?**
 
 - KV Cache Fragmentation
 - GPU Bank Conflict
@@ -2773,7 +2883,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 
 :::
 
-**7. DARE에서 Drop Rate가 80%라면 Rescale 계수는?**
+**5. DARE에서 Drop Rate가 80%라면 Rescale 계수는?**
 
 - 0.8
 - 5
@@ -2786,7 +2896,7 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 
 :::
 
-**8. Chat Template이 없는 Raw Corpus로 Instruct 모델에 DAPT를 그대로 적용하면 생기기 쉬운 문제는?**
+**6. Chat Template이 없는 Raw Corpus로 Instruct 모델에 DAPT를 그대로 적용하면 생기기 쉬운 문제는?**
 
 - 지시 이행과 Template 종료 Token 생성을 유지하는 Gradient가 학습 데이터에 없어서 그 능력이 망각에 노출된다
 - Raw Corpus에는 Label이 없으므로 Loss를 계산할 수 없다
@@ -2797,6 +2907,34 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 정답: 지시 이행과 Template 종료 Token 생성을 유지하는 Gradient가 학습 데이터에 없어서 그 능력이 망각에 노출된다
 
 해설([@sec-spec-instruct]): DAPT는 Label 없이 Language Modeling Loss로 학습하므로 Loss 계산은 가능하다. 그러나 Raw Corpus에는 Chat Template과 Assistant 응답 형식이 없어서 Instruct 능력을 보존하는 신호가 없다. 그래서 Base Model에 DAPT를 한 뒤 SFT와 Preference Optimization을 다시 하거나, Chat Vector를 더하는 두 경로 중 하나를 고른다.
+
+:::
+
+**7. 같은 Prompt에서 $G=4$개 응답을 Sampling했더니 Reward가 1, 0, 0, 0이었다. GRPO에서 Reward 1인 응답의 Advantage는? (표준편차는 $G$로 나눈 값을 쓴다)**
+
+- 약 +1.73
+- +0.75
+- +1.00
+- 약 +3.00
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 +1.73
+
+해설([@sec-spec-grpo]): $\bar r=0.25$이고 $\sigma_r=\sqrt{0.25\times0.75}\approx0.433$이므로 $A=(1-0.25)/0.433\approx1.73$이다. 나머지 응답은 $-0.25/0.433\approx-0.58$이다.
+
+:::
+
+**8. GRPO가 PPO보다 Policy 학습에 필요한 메모리를 줄이는 방법은?**
+
+- Reference Model을 쓰지 않는다.
+- Policy와 같은 크기의 Critic을 학습하지 않고 Group의 평균 Reward를 Baseline으로 쓴다.
+- Rollout을 생성하지 않고 저장된 응답만 쓴다.
+- Reward Model을 항상 Policy와 같은 GPU에 둔다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Policy와 같은 크기의 Critic을 학습하지 않고 Group의 평균 Reward를 Baseline으로 쓴다.
+
+해설([@sec-spec-rlhf-ppo], [@sec-spec-grpo]): PPO는 Policy, Critic, Reference Model, Reward Model을 함께 다루고, GRPO는 같은 Prompt의 응답들을 서로 비교해 Advantage를 만들어 Critic의 학습 메모리($16P_m$)를 뺀다. KL 항을 쓰면 Reference Model은 남는다.
 
 :::
 
@@ -2824,19 +2962,6 @@ EWC는 중요한 파라미터를 보호하고, Replay는 이전 작업의 Gradie
 정답: -4.7%p
 
 해설([@sec-spec-backward-transfer-bwt]): BWT는 마지막 Task를 제외한 $T-1=3$개 Task에 대해 최종 성능과 학습 직후 성능의 차이를 평균한다. $(85-90)+(86-92)+(91-94)=-14$이므로 $-14/3\approx-4.7$%p다.
-
-:::
-
-**11. Task A를 처음 학습한 직후 90, 이후 최고 92, 최종 85라면 BWT 기여와 Forgetting은?**
-
-- BWT −5%p, Forgetting 7%p
-- BWT −7%p, Forgetting 5%p
-- 둘 다 −5%p
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: BWT −5%p, Forgetting 7%p
-
-해설([@sec-spec-backward-transfer-bwt], [@sec-spec-average-forgetting]): BWT는 처음 학습 직후 $R_{j,j}=90$과 최종 $R_{T,j}=85$의 차이로 $-5$%p이고, Forgetting은 과정 중 최고 $92$와 최종 $85$의 차이로 $7$%p다. 두 지표는 최고 성능이 처음 학습 직후에 나올 때만 같아진다.
 
 :::
 
@@ -2962,11 +3087,78 @@ llm-specialization-lab/
 - [ ] VRAM과 Tokens/sec Benchmark
 - [ ] Pareto Frontier 기반 최종 모델 선택
 
+### 과제 2. GRPO로 검증 가능한 보상 학습
+
+- 목표: 자동으로 채점할 수 있는 작은 문제 집합에서 GRPO가 정답률을 올리는지와 Group의 Reward가 모두 같은 Prompt의 비율을 측정한다.
+- 준비물: 0.5B 안팎의 Instruct 모델, 정답이 있는 사칙연산 또는 간단한 수학 문제 1,000개, TRL `GRPOTrainer`, vLLM(선택)
+- 단계: 정답 일치 Reward와 형식 Reward 함수를 만들고 틀린 응답을 일부러 넣어 검증기를 시험한다. `num_generations`를 4와 8로 바꿔 학습하고, Step마다 정답률, 평균 응답 길이, Group의 Reward가 모두 같은 Prompt의 비율, Step당 생성 시간과 갱신 시간을 기록한다.
+- 확인할 결과: 학습 전후의 정답률 차이, `num_generations`에 따른 신호 없는 Prompt의 비율 변화, 같은 기록에서 구한 Rollout 시간과 갱신 시간의 비율을 [@sec-spec-rl-systems]의 추정과 비교한다. 학습 후 [@sec-spec-benchmark]의 일반 능력 Benchmark로 Retention을 함께 측정한다.
+
 ## 참고 자료 {#sec-spec-references}
 
 이 자료들은 핵심 알고리즘과 대표적인 구현을 중심으로 선정했다. 최신 논문의 전수 조사나 각 라이브러리의 최신 버전별 API 검증까지 수행한 것은 아니다. 위 PyTorch 코드는 원리 이해와 실험 출발점을 위한 코드이며 실제 NVIDIA GPU에서 실행 검증하지 않았다.
 
 ### 핵심 논문
+
+**[Proximal Policy Optimization Algorithms](https://arxiv.org/abs/1707.06347)**
+
+2017 · Schulman et al.
+
+Clip한 확률 비로 갱신 폭을 제한하는 PPO의 출발점이다.
+
+**[High-Dimensional Continuous Control Using Generalized Advantage Estimation](https://arxiv.org/abs/1506.02438)**
+
+2015 · Schulman et al.
+
+PPO의 Advantage 추정에 쓰는 GAE를 제안했다.
+
+**[Training language models to follow instructions with human feedback](https://arxiv.org/abs/2203.02155)**
+
+2022 · Ouyang et al.
+
+SFT, Reward Model, PPO로 이어지는 RLHF 파이프라인을 정리한 InstructGPT 논문이다.
+
+**[Back to Basics: Revisiting REINFORCE Style Optimization for Learning from Human Feedback in LLMs](https://arxiv.org/abs/2402.14740)**
+
+2024 · Ahmadian et al.
+
+RLHF에서 PPO의 구성 요소가 필요한지 검토하고 REINFORCE 계열 방법과 비교했다.
+
+**[DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models](https://arxiv.org/abs/2402.03300)**
+
+2024 · Shao et al.
+
+Critic 없이 Group 안의 Reward를 비교하는 GRPO를 제안했다.
+
+**[DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning](https://arxiv.org/abs/2501.12948)**
+
+2025 · DeepSeek-AI
+
+규칙 기반 Reward로 추론 능력을 강화학습한 DeepSeek-R1-Zero와 DeepSeek-R1을 보고했다.
+
+**[Tulu 3: Pushing Frontiers in Open Language Model Post-Training](https://arxiv.org/abs/2411.15124)**
+
+2024 · Lambert et al.
+
+SFT, DPO와 함께 검증 가능한 보상을 쓰는 강화학습(RLVR)을 후학습에 적용했다.
+
+**[DAPO: An Open-Source LLM Reinforcement Learning System at Scale](https://arxiv.org/abs/2503.14476)**
+
+2025 · Yu et al.
+
+Dynamic Sampling을 포함한 대규모 LLM 강화학습 기법과 학습 코드를 공개했다.
+
+**[Understanding R1-Zero-Like Training: A Critical Perspective](https://arxiv.org/abs/2503.20783)**
+
+2025 · Liu et al.
+
+GRPO의 응답 길이 편향을 지적하고 Dr. GRPO를 제안했다.
+
+**[Scaling Laws for Reward Model Overoptimization](https://arxiv.org/abs/2210.10760)**
+
+2022 · Gao et al.
+
+Reward Model을 지나치게 최적화할 때 실제 품질이 내려가는 관계를 측정했다.
 
 **[Catastrophic Interference in Connectionist Networks](https://doi.org/10.1016/S0079-7421\(08\)60536-8)**
 
@@ -3106,6 +3298,8 @@ MAPPO
 - [MergeKit (GitHub)](https://github.com/arcee-ai/mergekit): Task Arithmetic, TIES, DARE 등 모델 병합
 - [Avalanche (GitHub)](https://github.com/ContinualAI/avalanche): Continual Learning 알고리즘 및 Benchmark
 - [Hugging Face TRL (GitHub)](https://github.com/huggingface/trl): LLM Fine-tuning 실험 프레임워크
+- [Hugging Face TRL GRPOTrainer 문서](https://huggingface.co/docs/trl/main/en/grpo_trainer): GRPO 학습, Reward 함수, vLLM Rollout 설정 (2026년 12월 기준)
+- [verl (GitHub)](https://github.com/volcengine/verl): PPO, GRPO, RLOO, DAPO 등을 지원하는 LLM 강화학습 Framework
 - [lm-evaluation-harness (GitHub)](https://github.com/EleutherAI/lm-evaluation-harness): LLM 일반 능력 평가 자동화
 - [bitsandbytes (GitHub)](https://github.com/bitsandbytes-foundation/bitsandbytes): Quantization 및 저정밀도 Optimizer
 

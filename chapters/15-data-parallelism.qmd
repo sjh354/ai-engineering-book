@@ -8,7 +8,7 @@ execute:
 
 이 장은 **하나의 GPU에 들어가지 않는 거대한 모델을 어떻게 여러 GPU에 분산해서 학습시키는가**를 다룬다.
 
-Data Parallelism은 모델을 복제하고 데이터를 나누며, ZeRO와 FSDP는 복제된 Model State를 GPU에 나누어 저장한다. 이 장은 Gradient 동기화와 Bucket, Model State 분할, FSDP의 동작과 통신량, Multi-node에서의 HSDP, CPU·NVMe Offloading, Activation 메모리와 Checkpointing, Critical Batch Size에 따른 DP 확장의 한계를 계산과 코드로 확인한다.
+Data Parallelism은 모델을 복제하고 데이터를 나누며, ZeRO와 FSDP는 복제된 Model State를 GPU에 나누어 저장한다. 이 장은 Gradient 동기화와 Bucket, Model State 분할, FSDP의 동작과 통신량, Multi-node에서의 HSDP, CPU·NVMe Offloading, Activation 메모리와 Checkpointing, Critical Batch Size에 따른 DP 확장의 한계, Batch를 키울 때 조정하는 Learning Rate·Warmup·Schedule·Gradient Clipping을 계산과 코드로 확인한다.
 
 이 장의 목표는 모델의 Parameter, Gradient, Optimizer State가 각각 어느 GPU에 존재하고, 언제 생성되고, 언제 통신하고, 언제 해제되는지 추적할 수 있게 되는 것이다.
 
@@ -16,7 +16,7 @@ Data Parallelism은 모델을 복제하고 데이터를 나누며, ZeRO와 FSDP�
 
 - [@sec-transformer]: Transformer Block의 구성과 Hidden, Attention Head 같은 차원. Layer당 Activation 메모리를 셀 때 쓴다.
 - [@sec-llm-inference]: Parameter 수와 학습 FLOPs의 $6P_mN_{\text{tok}}$ 근사. Offloading과 Recomputation의 연산 비용을 계산할 때 쓴다.
-- [@sec-training-basics]: Forward, Backward, Optimizer Step의 순서와 Mixed Precision Adam의 Model State 메모리
+- [@sec-training-basics]: Forward, Backward, Optimizer Step의 순서, Mixed Precision Adam의 Model State 메모리, Learning Rate Schedule과 Gradient Clipping의 기본 식
 - [@sec-distributed-basics]: All-Reduce, Reduce-Scatter, All-Gather의 통신량과 Alpha-Beta 모델
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
@@ -27,6 +27,7 @@ Data Parallelism은 모델을 복제하고 데이터를 나누며, ZeRO와 FSDP�
 - FSDP는 모델 전체를 저장하지 않으면서 어떻게 Forward를 수행하는가?
 - GPU 메모리를 절약하는 것이 왜 오히려 학습 속도를 떨어뜨릴 수 있는가?
 - DP로 GPU를 늘려도 학습 시간이 줄지 않는 한계는 Critical Batch Size로 어떻게 설명하는가?
+- Global Batch를 키울 때 Learning Rate와 Warmup을 어떻게 조정하고, Cosine과 WSD Schedule은 무엇이 다른가?
 
 ## 전체 학습 지도
 
@@ -2276,7 +2277,7 @@ $Db_{\text{tok}}$이 $B_{\text{crit}}$를 넘어서면 GPU를 더 넣어도 학�
 
 Tensor Parallelism과 Pipeline Parallelism은 Sample 하나의 연산을 여러 GPU에 나누므로, 전체 GPU 수를 늘리면서도 DP 차수 $D=N/(T\cdot P)$와 Global Batch를 작게 유지할 수 있다. 메모리 외에 이것이 DP만으로 GPU 수천 개를 쓰지 않는 두 번째 이유다.
 
-Batch를 키울 때는 Learning Rate도 함께 조정해야 한다. Goyal et al.([Accurate, Large Minibatch SGD](https://arxiv.org/abs/1706.02677), 2017)은 SGD에서 Batch에 비례해 Learning Rate를 키우고 초반에 Warmup을 두는 방법으로 ImageNet을 Batch 8,192까지 학습했다. 이런 조정 규칙은 Step당 진전을 Batch에 맞추는 방법이며, $B\gg B_{\text{crit}}$에서 Step 수가 $N_{\text{step,min}}$ 아래로 줄지 않는다는 한계는 그대로다.
+Batch를 키울 때는 Learning Rate도 함께 조정해야 한다. Goyal et al.([Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour](https://arxiv.org/abs/1706.02677), 2017)은 SGD에서 Batch에 비례해 Learning Rate를 키우고 초반에 Warmup을 두는 방법으로 ImageNet을 Batch 8,192까지 학습했다. 이런 조정 규칙은 Step당 진전을 Batch에 맞추는 방법이며, $B\gg B_{\text{crit}}$에서 Step 수가 $N_{\text{step,min}}$ 아래로 줄지 않는다는 한계는 그대로다.
 
 ### 9.1 Critical Batch Size 시뮬레이터
 
@@ -2321,9 +2322,174 @@ viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024,
 
 $B_{\text{crit}}$는 모델, 데이터, 목표 Loss에 따라 달라지는 값이며 슬라이더의 값은 가정이다. 곡선은 McCandlish et al.의 $S$-$E$ 관계식을 그대로 그린 것이다.
 
-## 10. 실무에서 놓치기 쉬운 문제
+## 10. 대규모 학습 Hyperparameter {#sec-dp-large-scale-hparams}
 
-### 10.1 Loss 정규화 {#sec-dp-loss-normalization}
+DP 차수를 늘리면 Global Batch가 커지고, Batch가 바뀌면 Learning Rate, Warmup 길이, Schedule, Gradient Clipping 기준도 함께 다시 정해야 한다. 이 절은 [@sec-dp-critical-batch-size]에서 본 Batch 한계를 전제로, 대규모 학습에서 이 값들을 어떻게 정하고 공개된 모델이 실제로 어떤 값을 썼는지 정리한다. Learning Rate의 기본 정의와 Cosine Schedule 식은 [@sec-train-optimizer-practice]에서 다뤘으므로 반복하지 않는다.
+
+이 절에서 Learning Rate는 $\eta$, 학습 Step의 번호는 $s$, 학습을 마칠 때까지의 전체 Step 수는 $N_{\text{step}}$, Warmup Step 수는 $N_{\text{warm}}$, 최대 Learning Rate는 $\eta_{\max}$로 쓴다.
+
+### 10.1 Batch Size와 Learning Rate의 관계
+
+Global Batch를 기준값의 $k$배로 키울 때 Learning Rate를 얼마나 키울지는 Optimizer에 따라 다른 규칙이 보고되어 있다.
+
+| 규칙 | 적용 대상 | Learning Rate 배율 | 출처 |
+| --- | --- | --- | --- |
+| Linear Scaling Rule | Momentum SGD | $k$ | Goyal et al. 2017 |
+| Square Root Scaling Rule | RMSprop, Adam 계열 | $\sqrt{k}$ | Malladi et al. 2022 |
+
+Goyal et al.은 Batch를 $k$배로 키울 때 Weight Decay 같은 다른 Hyperparameter는 그대로 두고 Learning Rate만 $k$배로 키우는 규칙이 ImageNet의 ResNet-50에서 Batch 8,192까지 정확도를 유지했다고 보고했다. 직관은 작은 Batch로 $k$번 나눠 밟을 Step을 한 번에 밟는 것이므로 Step 크기도 $k$배가 되어야 한다는 것이다. Malladi et al.은 RMSprop과 Adam의 확률 미분 방정식(SDE) 근사를 유도해, Batch를 $k$배로 키울 때 Learning Rate를 $\sqrt{k}$배로 하는 규칙을 제안하고 대규모 Vision·Language 설정에서 실험으로 검증했다고 보고했다(NeurIPS 2022).
+
+**계산 예시.** 기준 Batch 4M Token에서 AdamW의 $\eta_{\max}=3\times10^{-4}$이 잘 동작했다고 가정하고(가정값), DP 차수를 4배로 늘려 Global Batch를 16M Token($k=4$)으로 키운다.
+
+- Linear Scaling Rule: $3\times10^{-4}\times4=1.2\times10^{-3}$
+- Square Root Scaling Rule: $3\times10^{-4}\times\sqrt{4}=6\times10^{-4}$
+
+두 규칙의 값이 2배 차이가 나므로 Adam 계열에서는 Square Root 값을 출발점으로 삼고 짧은 실험으로 확인한다.
+
+규칙이 Step당 진전을 맞춰 주더라도 Step 수를 줄여 주지는 않는다. [@sec-dp-critical-batch-size]의 식에 $B_{\text{crit}}=4$M Token(가정값)을 넣으면 Batch 4M Token에서 $N_{\text{step}}/N_{\text{step,min}}=1+4/4=2$이고, 16M Token에서 $1+4/16=1.25$다. Batch를 4배로 키워도 Step 수는 $2/1.25=1.6$배만 줄고, 처리하는 Token 수는 $E/E_{\min}$이 2에서 5로 2.5배 늘어난다.
+
+공개된 학습 설정은 이 규칙을 그대로 따르지 않는다. 아래 값은 각 기술 보고서가 보고한 값이다.
+
+| 모델 | Global Batch | Peak Learning Rate | 출처 |
+| --- | --- | --- | --- |
+| DeepSeek LLM 7B | 2,304 Sequence × 4,096 Token ≈ 9.4M Token | $4.2\times10^{-4}$ | DeepSeek-AI 2024 |
+| DeepSeek LLM 67B | 4,608 Sequence × 4,096 Token ≈ 18.9M Token | $3.2\times10^{-4}$ | DeepSeek-AI 2024 |
+| Llama 3 8B | 확인하지 못함 | $3\times10^{-4}$ | Grattafiori et al. 2024 |
+| Llama 3 70B | 확인하지 못함 | $1.5\times10^{-4}$ | Grattafiori et al. 2024 |
+| Llama 3 405B | 4M, 8M, 16M Token으로 단계적 증가 | $8\times10^{-5}$ | Grattafiori et al. 2024 |
+
+DeepSeek LLM은 모델이 커지며 Batch가 2배가 되었는데 Peak Learning Rate는 오히려 작아졌고, Llama 3도 모델이 커질수록 Peak Learning Rate가 작아졌다. Batch 규칙은 같은 모델에서 Batch만 바꿀 때의 규칙이며, 모델 크기가 다르면 Learning Rate를 따로 정해야 한다(2026년 12월 기준으로 확인한 두 보고서의 공개 값이다).
+
+Llama 3 405B는 초기 Batch를 4M Token(Sequence 길이 4,096)으로 시작해 8M Token(Sequence 길이 8,192)과 16M Token으로 두 번 2배씩 키웠다. 저자들은 초기에 작은 Batch를 쓰는 것이 학습 안정성을 높이고 나중에 키우는 것이 효율을 높인다고 설명했다. 이 방식은 학습이 진행되며 Noise Scale이 커진다는 McCandlish et al.의 관찰과 방향이 같다.
+
+```python
+import math
+
+def scale_lr(base_lr: float, base_batch: int, batch: int, rule: str) -> float:
+    k = batch / base_batch
+    if rule == "linear":
+        return base_lr * k
+    if rule == "sqrt":
+        return base_lr * math.sqrt(k)
+    raise ValueError(rule)
+
+# 4M -> 16M tokens, base LR 3e-4 (assumed values)
+print(scale_lr(3e-4, 4_000_000, 16_000_000, "linear"))  # 1.2e-3
+print(scale_lr(3e-4, 4_000_000, 16_000_000, "sqrt"))    # 6e-4
+```
+
+### 10.2 Warmup
+
+Warmup은 Learning Rate를 0에 가까운 값에서 $\eta_{\max}$까지 올리는 구간이다.
+
+$$ \eta_s=\eta_{\max}\frac{s}{N_{\text{warm}}},\qquad 0\le s<N_{\text{warm}} $$
+
+Goyal et al.은 Batch가 클수록 큰 $\eta_{\max}$로 바로 시작하면 초기 학습이 불안정해진다고 보고하고, Learning Rate를 5 Epoch 동안 점진적으로 올리는 Gradual Warmup을 제안했다. 상수 값으로 시작해 한 번에 올리는 방식은 $k$가 클 때 충분하지 않았다고 한다.
+
+LLM 사전 학습의 Warmup은 Epoch가 아니라 Step 수로 지정한다. 아래 값은 각 보고서가 보고한 값이다.
+
+| 설정 | $N_{\text{warm}}$ | 전체 학습 대비 비율 |
+| --- | --- | --- |
+| DeepSeek LLM 7B, 67B | 2,000 Step | 7B는 Token 기준 약 0.94%(계산: $2000\times9.44\text{M}/2.0\text{T}$) |
+| Llama 3 405B | 8,000 Step | Step 기준 약 0.67%(계산: $8000/1{,}200{,}000$) |
+| Llama 3 Scaling Law 실험 | 2,000 Step | 해당 보고서는 비율을 주지 않음 |
+
+Warmup이 전체 Token의 1% 안팎이라는 점이 공통이지만, 이 비율은 두 보고서에서 계산한 값일 뿐 보편 규칙이 아니다. Batch를 키우면 같은 Step 수가 더 많은 Token을 뜻하므로, Batch를 바꾼 뒤에는 Warmup도 Step이 아니라 Token 기준으로 다시 점검한다.
+
+### 10.3 Learning Rate Schedule: Cosine, Multi-step, WSD
+
+Warmup 이후의 Decay 방식은 세 가지 형태가 주로 쓰인다.
+
+- **Cosine**: $\eta_{\max}$에서 $\eta_{\min}$까지 Cosine 곡선으로 줄인다. 전체 Step 수 $N_{\text{step}}$을 미리 알아야 곡선이 정해진다.
+- **Multi-step**: 정해 둔 지점에서 Learning Rate를 한 번에 일정 비율로 낮춘다.
+- **WSD**(Warmup-Stable-Decay): Warmup 뒤에 $\eta_{\max}$를 유지하는 Stable 구간을 길게 두고, 마지막 일부 구간에서만 줄인다.
+
+**실제 설정.** Llama 3 405B는 AdamW로 Peak $8\times10^{-5}$, 8,000 Step 선형 Warmup 뒤에 Cosine으로 $8\times10^{-7}$까지 1,200,000 Step에 걸쳐 줄였다고 보고했다. 최종값은 Peak의 1/100이다. Scaling Law 실험에서는 Cosine의 최종값을 Peak의 0.1배로 두었다. DeepSeek LLM은 Cosine 대신 Multi-step을 썼다. 2,000 Step Warmup 뒤에 Token의 80%를 처리한 시점에 최대값의 31.6%로, 90% 시점에 10%로 낮췄다. 7B($\eta_{\max}=4.2\times10^{-4}$)에 적용하면 약 $1.33\times10^{-4}$를 거쳐 $4.2\times10^{-5}$가 된다. 저자들은 최종 성능이 Cosine과 본질적으로 같았고, 학습 Token을 늘릴 때 첫 단계를 재사용할 수 있어 Multi-step을 기본값으로 택했다고 보고했다.
+
+**WSD의 쓸모.** Cosine은 목표 Token 수가 곡선에 들어가 있어서 Token 예산이 달라지면 처음부터 다시 학습해야 한다. Hu et al.(MiniCPM, 2024)은 WSD를 제안하며 연속 학습과 Domain 적응에 적합하다고 보고했고, Hägele et al.(2024)은 Cooldown이 붙은 상수 Learning Rate가 Cosine과 비슷하게 예측 가능한 Scaling을 보인다고 보고했다.
+
+계산으로 보면 차이가 분명하다. $N_{\text{step}}=100{,}000$, Warmup 2,000 Step, Decay를 마지막 10%로 하면(가정값) Stable 구간은 $100{,}000-2{,}000-10{,}000=88{,}000$ Step이다. 같은 Stable 구간의 Checkpoint에서 Decay만 따로 붙이면 중간 Token 수의 모델도 얻는다. Token 예산 1T, 2T, 4T 모델이 필요하고 Decay 길이를 각 예산의 10%로 둔다고 가정하면(가정값) 다음과 같다.
+
+| 방식 | 학습해야 하는 총 Token | 계산 |
+| --- | --- | --- |
+| Cosine, 예산마다 별도 학습 | 7T | $1+2+4$ |
+| WSD, 한 Stable 구간에서 Decay만 분기 | 4.3T | 4T 학습 + 1T 모델용 0.1T + 2T 모델용 0.2T |
+
+```python
+def wsd_lr(s, n_step, n_warm, decay_frac, eta_max, eta_end=0.0):
+    n_decay = int(n_step * decay_frac)
+    if s < n_warm:
+        return eta_max * s / n_warm
+    if s < n_step - n_decay:
+        return eta_max
+    p = (s - (n_step - n_decay)) / n_decay
+    return eta_max + (eta_end - eta_max) * p  # linear decay (assumed shape)
+```
+
+#### Schedule 시뮬레이터
+
+```{ojs}
+viewof hp_peak = Inputs.range([1e-5, 1e-3], {value: 3e-4, step: 1e-5, label: "최대 Learning Rate"})
+viewof hp_nstep = Inputs.range([20000, 400000], {value: 100000, step: 10000, label: "전체 Step 수 N_step"})
+viewof hp_warm = Inputs.range([0, 10000], {value: 2000, step: 500, label: "Warmup Step 수 N_warm"})
+viewof hp_decay = Inputs.range([0.05, 0.5], {value: 0.1, step: 0.05, label: "WSD Decay 비율"})
+```
+
+```{ojs}
+{
+  const lr = {
+    cosine: (s) => s < hp_warm ? hp_peak * s / hp_warm : 0.1 * hp_peak + 0.5 * 0.9 * hp_peak * (1 + Math.cos(Math.PI * (s - hp_warm) / (hp_nstep - hp_warm))),
+    multistep: (s) => s < hp_warm ? hp_peak * s / hp_warm : s < 0.8 * hp_nstep ? hp_peak : s < 0.9 * hp_nstep ? 0.316 * hp_peak : 0.1 * hp_peak,
+    wsd: (s) => { const nd = hp_nstep * hp_decay; return s < hp_warm ? hp_peak * s / hp_warm : s < hp_nstep - nd ? hp_peak : hp_peak * (hp_nstep - s) / nd; }
+  };
+  const names = {cosine: "Cosine (최종 0.1배)", multistep: "Multi-step (80%, 90%)", wsd: "WSD (선형 Decay)"};
+  const data = d3.range(0, hp_nstep + 1, hp_nstep / 400).flatMap((s) => Object.keys(lr).map((k) => ({s, v: lr[k](s), series: names[k]})));
+  const chart = Plot.plot({
+    height: 260,
+    marginLeft: 60,
+    x: {label: "Step"},
+    y: {label: "Learning Rate", grid: true},
+    color: {legend: true},
+    marks: [Plot.line(data, {x: "s", y: "v", stroke: "series"})]
+  });
+  return html`${simCards([
+    ["Stable 구간 Step 수", `${Math.round(hp_nstep - hp_warm - hp_nstep * hp_decay).toLocaleString()}`],
+    ["Decay 구간 Step 수", `${Math.round(hp_nstep * hp_decay).toLocaleString()}`],
+    ["Multi-step 첫 하락 지점", `${(0.8 * hp_nstep).toLocaleString()} Step`]
+  ])}${chart}`;
+}
+```
+
+기본값은 본문의 WSD 예시(전체 100,000 Step, Warmup 2,000 Step, Decay 10%)와 같다. 최대 Learning Rate $3\times10^{-4}$는 가정값이고, Cosine과 Multi-step 곡선의 비율은 위에서 인용한 보고서의 값이며 WSD의 선형 Decay는 시뮬레이터의 가정이다.
+
+### 10.4 Gradient Clipping과 모니터링
+
+Gradient Clipping의 식과 Sharded Gradient에서 Norm을 구하는 방법은 각각 [@sec-train-optimizer-practice]와 이 장의 앞 절에서 다뤘다. 대규모 학습에서는 기준값 자체보다 Clipping이 얼마나 자주 걸리는지를 기록하는 것이 중요하다. DeepSeek LLM은 Gradient Clipping을 1.0으로 설정했다고 보고했다.
+
+Clipping 없이 Loss Spike가 한 번 생기면 비정상적으로 큰 Gradient가 Adam의 1차·2차 Moment 추정에 그대로 들어가 이후 여러 Step의 업데이트에 영향을 준다. Clipping은 Spike Step의 Gradient 크기를 기준값으로 제한해 이 영향을 줄인다. Batch가 클수록 Gradient Noise가 줄어 Norm이 안정되므로, Batch나 Learning Rate를 바꾼 뒤에는 Norm의 분포가 달라질 수 있다.
+
+```python
+total_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+clipped = float(total_norm > 1.0)  # total_norm is the pre-clipping norm
+```
+
+`clip_grad_norm_`은 Clipping 전의 전체 Norm을 반환한다. 이 값을 Step마다 기록하고 $\text{Clipping 비율}=\text{Clipping이 걸린 Step 수}/\text{전체 Step 수}$를 이동 평균으로 보면, Learning Rate가 높거나 데이터에 이상치가 섞였을 때 일찍 알아챌 수 있다. Clipping 비율이 계속 높으면 Clipping이 Learning Rate를 낮추는 효과를 대신하고 있다는 신호이므로 $\eta_{\max}$를 먼저 점검한다.
+
+### 10.5 모델 크기에 따른 Hyperparameter 전이
+
+위 규칙들은 Batch가 바뀔 때의 조정이고, 모델 크기가 바뀔 때는 Learning Rate의 최적값이 달라진다는 문제가 따로 있다. 큰 모델에서 Learning Rate를 직접 탐색하면 비용이 크다. Yang et al.(Tensor Programs V, NeurIPS 2021)은 Maximal Update Parametrization($\mu$P)에서는 최적 Hyperparameter가 모델 크기가 바뀌어도 거의 유지된다고 보이고, 작은 모델에서 찾은 값을 큰 모델에 그대로 옮기는 $\mu$Transfer를 제안했다. 저자들은 40M Parameter 모델에서 전이한 설정이 GPT-3 6.7B의 공개 설정보다 나은 결과를 냈고 탐색 비용이 사전 학습 비용의 약 7%였다고 보고했다.
+
+$\mu$P의 의미는 모델 크기를 키울 때 Layer별 초기화 크기와 Learning Rate 배율을 정해진 규칙으로 바꿔서 최적값이 크기에 따라 이동하지 않게 하는 것이다. 이 책에서는 구체적인 배율 식을 다루지 않고, 구현이 필요하면 저자들이 공개한 `mup` 패키지를 참고한다.
+
+| 바뀌는 것 | 조정 대상 | 방법 |
+| --- | --- | --- |
+| DP 차수(Batch) | Learning Rate, Warmup | Square Root 또는 Linear 규칙으로 출발점을 잡고 짧은 실험으로 확인 |
+| 학습 Token 예산 | Decay 시점 | Cosine은 재학습, WSD는 Stable 구간의 Checkpoint에서 Decay만 분기 |
+| 모델 크기 | Learning Rate | 크기별 재탐색 또는 $\mu$P 전이 |
+
+## 11. 실무에서 놓치기 쉬운 문제
+
+### 11.1 Loss 정규화 {#sec-dp-loss-normalization}
 
 LLM 학습에서는 각 Rank가 서로 다른 수의 유효 Token을 가질 수 있다.
 
@@ -2364,7 +2530,7 @@ loss.backward()
 
 Hugging Face Transformers는 2024년 10월 Causal LM Loss를 `reduction="sum"`으로 계산하고 전체 유효 Token 수(`num_items_in_batch`)로 나누도록 고쳤다. Data Parallelism에서 "같은 Loss 함수"를 쓰는 것만으로는 충분하지 않고, 분모가 Global 기준인지 확인해야 한다.
 
-### 10.2 Gradient Clipping
+### 11.2 Gradient Clipping
 
 전체 Gradient Norm은,
 
@@ -2378,7 +2544,7 @@ $$ \|g\|_2= \sqrt{\sum_r\|g_r\|_2^2} $$
 
 FSDP에서는 해당 버전의 Sharding-aware Gradient Clipping API를 사용해야 한다.
 
-### 10.3 FSDP의 Gradient Accumulation
+### 11.3 FSDP의 Gradient Accumulation
 
 DDP에서는 Gradient Accumulation 중 통신을 생략해도 기존 Gradient가 이미 전체 모델 크기이므로 메모리 구조가 크게 달라지지 않는다.
 
@@ -2388,7 +2554,7 @@ DDP에서는 Gradient Accumulation 중 통신을 생략해도 기존 Gradient가
 
 따라서 FSDP에서는 Accumulation Steps를 늘렸을 때 통신량뿐 아니라 Peak Memory도 측정해야 한다.
 
-### 10.4 Optimizer State 초기화
+### 11.4 Optimizer State 초기화
 
 Adam State는 일반적으로 첫 번째 Optimizer Step에서 생성된다.
 
@@ -2410,9 +2576,9 @@ torch.cuda.max_memory_reserved()
 
 `nvidia-smi`는 CUDA Context와 PyTorch 외부 할당 등도 포함할 수 있으므로 세 값은 일치하지 않을 수 있다.
 
-## 11. 실제 분산 학습 설계
+## 12. 실제 분산 학습 설계
 
-### 11.1 어떤 상황에서 어떤 방식을 선택해야 하는가?
+### 12.1 어떤 상황에서 어떤 방식을 선택해야 하는가?
 
 ```{mermaid}
 flowchart TB
@@ -2431,7 +2597,7 @@ flowchart TB
 
 이것은 일반적인 선택 순서다. 실제로는 GPU 간 Bandwidth와 모델 구조, 학습 목표에 따라 선택이 달라질 수 있다.
 
-### 11.2 RTX 3090 24GB 환경을 기준으로 생각해 보기
+### 12.2 RTX 3090 24GB 환경을 기준으로 생각해 보기
 
 지금까지의 계산을 RTX 3090 24GB 환경에 적용해 보자.
 
@@ -2454,7 +2620,7 @@ CPU Offloading, Optimizer State 저정밀도화, LoRA/QLoRA 등을 고려해야 
 
 GPU가 한 개뿐이라면 FSDP 자체의 Sharding 효과는 없지만, Mixed Precision, Activation Checkpointing, CPU Offloading 실험은 가능하다.
 
-### 11.3 70B 모델을 GPU 16개로 학습한다면?
+### 12.3 70B 모델을 GPU 16개로 학습한다면?
 
 GPU당 80GB VRAM을 가정하자.
 
@@ -2544,11 +2710,11 @@ $$ M_{\text{layer}}=SB_{\mu}H\left(34+\frac{5H_qS}{H}\right) $$
 
 FlashAttention을 쓰면 $5H_qS/H$ 항이 빠지고, Activation Checkpointing은 이 값을 저장하는 대신 Backward에서 Forward를 다시 계산한다.
 
-**⑥ Critical Batch Size** (McCandlish et al. 2018)
+**⑥ Critical Batch Size와 Learning Rate 조정** (McCandlish et al. 2018)
 
 $$ N_{\text{step}}=N_{\text{step,min}}\left(1+\frac{B_{\text{crit}}}{B}\right),\qquad E=E_{\min}\left(1+\frac{B}{B_{\text{crit}}}\right) $$
 
-Global Batch $B$가 $B_{\text{crit}}$보다 커지면 Step 수는 $N_{\text{step,min}}$ 아래로 줄지 않고 처리하는 Sample 수만 늘어난다.
+Global Batch $B$가 $B_{\text{crit}}$보다 커지면 Step 수는 $N_{\text{step,min}}$ 아래로 줄지 않고 처리하는 Sample 수만 늘어난다. Batch를 $k$배로 키울 때 Learning Rate는 SGD에서 $k$배(Linear), Adam 계열에서 $\sqrt{k}$배(Square Root)가 출발점이고, 목표 Token 수가 바뀔 수 있는 학습에는 Stable 구간이 긴 WSD Schedule을 쓴다.
 
 **⑦ CPU Offloading의 추가 시간**
 
@@ -2586,21 +2752,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**3. ZeRO Stage 1에서 분할하는 것은?**
-
-- Activation
-- Parameter
-- Optimizer State
-- Gradient와 Parameter
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: Optimizer State
-
-해설([@sec-dp-zero-stage-1]): ZeRO-1은 Optimizer State만 분할하고, Parameter와 Gradient는 모든 GPU가 복제해서 보관한다.
-
-:::
-
-**4. FSDP에서 Forward 이후 Parameter를 해제하면 Backward 전에 왜 다시 All-Gather해야 하는가?**
+**3. FSDP에서 Forward 이후 Parameter를 해제하면 Backward 전에 왜 다시 All-Gather해야 하는가?**
 
 - Loss를 다시 계산하기 위해
 - Optimizer State를 복원하기 위해
@@ -2614,21 +2766,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**5. FSDP2가 FSDP1과 구분되는 핵심 Parameter 표현 방식은?**
-
-- FP8 Tensor
-- Sparse Tensor
-- KV Cache
-- Per-Parameter DTensor
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: Per-Parameter DTensor
-
-해설([@sec-dp-fsdp2-per-parameter-sharding]): FSDP1은 Flat Parameter를 쓰고, FSDP2는 각 Parameter의 논리적 Shape을 유지하면서 DTensor로 분할한다.
-
-:::
-
-**6. Parameter와 Gradient의 통신 Dtype이 같을 때 Full Sharding FSDP의 이상적 통신량은 DDP의 몇 배인가?**
+**4. Parameter와 Gradient의 통신 Dtype이 같을 때 Full Sharding FSDP의 이상적 통신량은 DDP의 몇 배인가?**
 
 - 0.5배
 - 1배
@@ -2642,7 +2780,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**7. GPU당 처리 Token 수를 늘리면 CPU Offloading의 상대적인 비용은 어떻게 되는가?**
+**5. GPU당 처리 Token 수를 늘리면 CPU Offloading의 상대적인 비용은 어떻게 되는가?**
 
 - 커진다. CPU Adam이 Token 수에 비례하기 때문이다
 - 줄어든다. GPU 연산 시간만 Token 수에 비례하고 전송량과 CPU Optimizer 시간은 일정하기 때문이다
@@ -2656,7 +2794,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**8. HSDP를 사용하는 주요 이유는?**
+**6. HSDP를 사용하는 주요 이유는?**
 
 - 모든 Gradient 통신 제거
 - 느린 Node 간 Parameter 통신 감소
@@ -2670,7 +2808,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**9. Activation Checkpointing의 핵심 Trade-off는?**
+**7. Activation Checkpointing의 핵심 Trade-off는?**
 
 - 메모리를 줄이는 대신 재계산 증가
 - 통신량을 줄이는 대신 메모리 증가
@@ -2684,7 +2822,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 
 :::
 
-**10. $N_{\text{step,min}}=10{,}000$ Step, $B_{\text{crit}}=4{,}096$ Sample인 학습에서 Global Batch를 $B=8{,}192$ Sample로 하면 목표 Loss까지 필요한 Step 수는?**
+**8. $N_{\text{step,min}}=10{,}000$ Step, $B_{\text{crit}}=4{,}096$ Sample인 학습에서 Global Batch를 $B=8{,}192$ Sample로 하면 목표 Loss까지 필요한 Step 수는?**
 
 - 5,000
 - 10,000
@@ -2695,6 +2833,34 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 정답: 15,000
 
 해설([@sec-dp-critical-batch-size]): $N_{\text{step}}=N_{\text{step,min}}(1+B_{\text{crit}}/B)=10{,}000\times(1+4{,}096/8{,}192)=15{,}000$이다. Batch를 $B_{\text{crit}}$의 2배로 키워도 Step은 절반이 되지 않고 $N_{\text{step,min}}$의 1.5배에 머문다.
+
+:::
+
+**9. Global Batch를 기준 4M Token에서 16M Token으로 키우면서 AdamW의 최대 Learning Rate $3\times10^{-4}$에 Square Root Scaling Rule을 적용하면 새 최대 Learning Rate는?**
+
+- $7.5\times10^{-5}$
+- $6\times10^{-4}$
+- $1.2\times10^{-3}$
+- $3\times10^{-4}$ 그대로
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: $6\times10^{-4}$
+
+해설([@sec-dp-large-scale-hparams]): $k=16/4=4$이고 Square Root Scaling Rule은 Learning Rate를 $\sqrt{k}=2$배로 한다. $3\times10^{-4}\times2=6\times10^{-4}$이다. $1.2\times10^{-3}$은 SGD의 Linear Scaling Rule 값이다.
+
+:::
+
+**10. 학습 Token 예산이 정해지지 않은 상태에서 여러 예산의 모델을 얻고 싶을 때 Cosine보다 WSD Schedule이 유리한 이유는?**
+
+- Learning Rate가 항상 0에 가까워서
+- Stable 구간의 Checkpoint에서 Decay만 붙이면 중간 예산의 모델을 얻을 수 있어서
+- Warmup이 필요 없어서
+- Gradient Clipping이 필요 없어서
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Stable 구간의 Checkpoint에서 Decay만 붙이면 중간 예산의 모델을 얻을 수 있어서
+
+해설([@sec-dp-large-scale-hparams]): Cosine은 전체 Step 수가 곡선에 들어 있어 예산이 바뀌면 처음부터 다시 학습한다. WSD는 Stable 구간이 $\eta_{\max}$로 유지되므로 중간 Checkpoint에서 Decay 구간만 따로 학습하면 된다. 본문 가정에서 1T, 2T, 4T 모델을 얻는 데 Cosine은 7T, WSD는 4.3T Token이 든다.
 
 :::
 
@@ -2766,6 +2932,13 @@ distributed-training-lab/
 
 그 과정에서 Autograd Hook, CUDA Stream, NCCL Collective, Tensor Sharding이 하나의 시스템으로 어떻게 결합되는지 이해할 수 있다.
 
+### 과제 2. Schedule과 Batch 규칙 비교
+
+- 목표: Learning Rate 조정 규칙과 Schedule이 같은 모델의 학습 곡선에 주는 차이를 작은 규모에서 확인한다.
+- 준비물: GPU 1개 이상, 작은 Transformer 언어 모델(Parameter 수십 M 규모)과 공개 Text 데이터 일부
+- 단계: 기준 Batch에서 Learning Rate를 조정한 뒤, Batch를 4배로 키우고 Linear 규칙, Square Root 규칙, 조정 없음의 세 설정으로 같은 Token 수만큼 학습한다. 이어서 Cosine과 WSD를 같은 전체 Step 수로 학습하고, WSD는 Stable 구간 중간 Checkpoint에서 Decay만 따로 붙인 모델도 만든다. 모든 실행에서 Clipping 전 Gradient Norm과 Clipping 비율을 기록한다.
+- 확인할 결과: 규칙별 최종 Validation Loss와 학습 중 Loss Spike 횟수, Cosine과 WSD의 Loss 차이, 분기한 WSD 모델과 처음부터 학습한 Cosine 모델의 Loss 차이
+
 ## 참고 자료
 
 ### 핵심 논문
@@ -2822,7 +2995,43 @@ Gradient Noise Scale과 Critical Batch Size를 다루며, DP로 Global Batch를 
 
 2017 · Goyal et al.
 
-Batch에 비례한 Learning Rate 조정과 Warmup을 다룬다.
+Batch에 비례한 Learning Rate 조정(Linear Scaling Rule)과 Gradual Warmup을 다룬다.
+
+**[On the SDEs and Scaling Rules for Adaptive Gradient Algorithms](https://arxiv.org/abs/2205.10287)**
+
+2022 · Malladi et al. · NeurIPS 2022
+
+RMSprop과 Adam에서 Batch를 키울 때 Learning Rate를 Batch의 제곱근에 비례해 키우는 Square Root Scaling Rule을 유도한다.
+
+**[MiniCPM: Unveiling the Potential of Small Language Models with Scalable Training Strategies](https://arxiv.org/abs/2404.06395)**
+
+2024 · Hu et al.
+
+Warmup-Stable-Decay(WSD) Learning Rate Schedule을 제안한다.
+
+**[Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations](https://arxiv.org/abs/2405.18392)**
+
+2024 · Hägele et al.
+
+Cosine 대신 상수 Learning Rate와 Cooldown을 쓰는 Schedule이 Cosine과 비슷하게 예측 가능한 Scaling을 보인다고 보고한다.
+
+**[DeepSeek LLM: Scaling Open-Source Language Models with Longtermism](https://arxiv.org/abs/2401.02954)**
+
+2024 · DeepSeek-AI
+
+Multi-step Learning Rate Schedule과 7B, 67B 모델의 Batch Size·Learning Rate 설정을 공개한다.
+
+**[The Llama 3 Herd of Models](https://arxiv.org/abs/2407.21783)**
+
+2024 · Grattafiori et al.
+
+모델 크기별 Peak Learning Rate와 405B의 Warmup, Cosine Schedule, 단계적 Batch Size 증가를 공개한다.
+
+**[Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer](https://arxiv.org/abs/2203.03466)**
+
+2022 · Yang et al. · NeurIPS 2021
+
+Maximal Update Parametrization에서 작은 모델의 최적 Hyperparameter를 큰 모델에 옮기는 $\mu$Transfer를 다룬다.
 
 ### 공식 문서와 코드
 

@@ -5,6 +5,32 @@ execute:
 
 # Chapter 12. 확장 모델 구조: Attention 변형, VLM, Diffusion {#sec-extended-architectures}
 
+
+대규모 학습 Job은 GPU를 많이 쓴다고 효율이 오르지 않는다. 통신과 데이터 대기가 늘면 GPU가 놀고, 장비가 하나만 고장 나도 수천 GPU의 Job이 멈추며, Scheduler가 GPU를 한꺼번에 내주지 않으면 시작조차 하지 못한다. 그래서 학습 Job은 만든 뒤에 측정하고, 데이터·장애·자원 문제를 계산으로 관리해야 한다.
+
+이 장은 먼저 NCCL 벤치마크와 분산 Roofline, MFU와 Strong·Weak Scaling, Nsight Systems Profiling으로 학습 Job의 효율을 측정하는 방법을 다룬다. 이어서 DeepSpeed, Megatron-LM, TorchTitan 같은 분산 학습 Framework의 구조와 NCCL Hang을 살펴보고, 학습 데이터 Pipeline의 처리량과 재개 가능한 Sampling, Loss Spike와 Checkpoint 주기(Young·Daly 식), Slurm·Kubernetes·Ray의 Job Scheduling과 GPU 공유를 계산 예시와 함께 다룬다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: Roofline Model, GPU 메모리 대역폭과 연산 성능
+- [@sec-transformer]: Transformer의 Parameter 수와 Layer 구조
+- [@sec-llm-inference]: 학습 FLOPs의 $6P_mN_{\text{tok}}$ 근사와 MFU의 첫 소개
+- [@sec-training-basics]: Loss, Optimizer, Mixed Precision, 학습 Loop
+- [@sec-distributed-basics]: Collective 통신, 통신 비용 모델($\alpha$, $\beta$), NCCL
+- [@sec-data-parallelism]: DDP, ZeRO, FSDP와 Model State의 크기
+- [@sec-tensor-parallelism]: Tensor Parallelism과 Sequence Parallelism
+- [@sec-pipeline-parallelism]: Pipeline Parallelism과 Bubble
+- [@sec-multidimensional-parallelism]: DP, TP, PP를 함께 쓰는 설계
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- 학습 Throughput(Tokens/s)에서 MFU를 어떻게 계산하고, Strong Scaling과 Weak Scaling의 효율은 어떻게 다른가?
+- 분산 학습에서 GPU가 노는 시간을 Nsight Systems Timeline에서 어떻게 찾는가?
+- Collective 호출 순서가 Rank마다 다르면 왜 Hang이 생기고, 어떤 도구로 원인 Rank를 찾는가?
+- 학습 데이터 Pipeline이 병목인지 어떻게 측정하고, 재시작 뒤에도 같은 Batch 순서를 어떻게 보장하는가?
+- GPU 수가 4배가 되면 Checkpoint 주기는 어떻게 바뀌고, Young·Daly 식으로 주기를 어떻게 구하는가?
+- Slurm과 Kubernetes에서 선점되는 Job이 Checkpoint를 저장하고 내려가려면 무엇을 계산해 두어야 하는가?
+
 ```{ojs}
 //| output: false
 simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
@@ -455,13 +481,115 @@ DSA는 KV Cache의 **용량**을 줄이지 않는다. 어떤 Token이 다음 Ste
 | Linear Attention | 고정 크기 State | 상수 |
 | DSA | $\propto S$ (+ Indexer Key) | Indexer $\propto S$, Main Attention $\propto k$ |
 
-## 6. Diffusion 모델이 느린 이유
+## 6. VLM 구조 {#sec-arch-vlm}
+
+VLM(Vision-Language Model)은 이미지를 입력으로 받아 텍스트를 생성하는 모델이다. LLaVA와 Qwen2-VL은 LLM의 구조를 바꾸지 않고, 이미지를 LLM의 Embedding 공간에 있는 Token 열로 바꿔 텍스트 Token과 함께 입력하는 구성을 쓴다. 이 구성에서 이미지는 Token 수만큼 Prefill 연산과 KV Cache를 차지하므로, 비용 계산은 이미지가 몇 개의 Token이 되는지에서 시작한다.
+
+### 6.1 구성 요소 {#sec-arch-vlm-components}
+
+```{mermaid}
+%%| fig-cap: "VLM의 입력 경로"
+flowchart LR
+  IMG["이미지<br/>w×h 픽셀"] --> VE["Vision Encoder<br/>(ViT)"]
+  VE --> PR["Projector"]
+  PR --> IT["이미지 Token"]
+  TXT["텍스트 Token"] --> CAT["Token 열 결합"]
+  IT --> CAT
+  CAT --> LLM["LLM<br/>(Decoder-only)"]
+  LLM --> OUT["텍스트 출력"]
+```
+
+Vision Encoder는 이미지를 Patch 단위 Feature로 바꾸고, Projector는 그 Feature의 차원을 LLM의 Hidden 차원 $H$에 맞추면서 필요하면 Token 수를 줄인다. LLM은 이미지 Token을 텍스트 Token과 같은 방식으로 Prefill한다. LLaVA 논문은 사전학습된 CLIP ViT-L/14로 얻은 Feature에 학습 가능한 선형 투영을 적용해 단어 Embedding과 같은 차원의 Token을 만든다고 설명한다. 후속 논문인 LLaVA-1.5는 이 연결을 2층 MLP로 바꾸는 것만으로 멀티모달 성능이 좋아졌다고 보고한다.
+
+### 6.2 Vision Encoder: 이미지를 Patch Token으로 {#sec-arch-vit}
+
+ViT(Vision Transformer)는 이미지를 $p\times p$ 픽셀의 Patch로 자르고, 각 Patch를 펼쳐 선형 투영한 벡터를 Token으로 삼아 Transformer Encoder에 넣는다. 이미지가 $w_{\text{img}}\times h_{\text{img}}$ 픽셀이면 Patch 수는 다음과 같다.
+
+$$ N_{\text{patch}}=\frac{w_{\text{img}}\,h_{\text{img}}}{p^2} $$
+
+Encoder 안의 Attention과 FFN은 [@sec-tf-attention]과 같은 구조이고, 텍스트 생성이 아니므로 Causal Mask 없이 모든 Patch가 서로를 본다. ViT 논문이 보고한 ViT-Large는 24 Layer, Hidden 1,024, MLP 4,096, 16 Head, Parameter 307M이다. LLaVA-1.5가 쓰는 CLIP ViT-L/14를 336 픽셀 이미지에 적용하면 Patch가 $336/14=24$에서 $24\times24=576$개이므로, 이미지 한 장이 576개 Token이 된다.
+
+이 Encoder의 연산량을 계산해 보자. Layer 하나의 Linear Parameter는 Attention의 $4H^2$과 FFN의 $8H^2$을 더한 $12H^2$이고, Token 하나가 이를 통과하면 $24H^2$ FLOPs가 든다. $H=1{,}024$, $L=24$이면 Token당 $24\cdot1024^2\cdot24\approx0.60$ GFLOPs다. Attention Score와 가중합은 Token당 $4N_{\text{patch}}HL=4\cdot576\cdot1024\cdot24\approx0.06$ GFLOPs이므로 이미지 한 장의 Encoder 비용은 $576\times0.66\approx0.38$ TFLOPs다. 같은 576개 Token을 7B(가정값) LLM이 Prefill하는 비용은 [@sec-infer-flops]의 근사 $2P_mN_{\text{tok}}$으로 $2\cdot7\times10^9\cdot576\approx8.1$ TFLOPs다. Encoder는 그 약 5%이고, 이미지 비용의 대부분은 Encoder가 아니라 LLM이 이미지 Token을 처리하는 데서 나온다. Encoder는 이미지당 한 번만 실행되고 Decode 단계에서는 다시 실행되지 않는다.
+
+### 6.3 Projector: 이미지 Token 수를 정하는 단계 {#sec-arch-vlm-projector}
+
+Projector는 이미지 Token 수를 정하는 위치이기도 하다. 세 가지 방식을 비교하면 다음과 같다.
+
+| 방식 | LLM에 들어가는 Token 수 | 예 |
+| ---- | ---------------------- | -- |
+| 선형·MLP 투영 | Encoder의 Patch 수와 같다 | LLaVA, LLaVA-1.5 (336 픽셀 입력에서 576개) |
+| Q-Former | 학습된 Query 개수로 고정된다 | BLIP-2 (Query 32개, 출력 $32\times768$) |
+| 인접 Token 병합 | Patch 수의 1/4 | Qwen2-VL (인접 $2\times2$ Token을 MLP로 하나로 합침) |
+
+Q-Former는 입력 해상도와 관계없이 Token 수가 고정이므로 비용을 예측하기 쉽다. 반면 선형·MLP 투영은 Patch Feature를 그대로 LLM에 넘기므로 해상도를 올릴수록 Token이 늘어난다. Qwen2-VL 논문은 병합을 쓰는 이유를 이미지당 Token 수를 줄이기 위해서라고 설명하고, 패치 크기 14인 ViT로 $224\times224$ 이미지를 인코딩하면 Patch 256개가 64개로 합쳐지고 `<|vision_start|>`와 `<|vision_end|>`를 더한 66개 Token이 LLM에 들어간다고 예시를 든다.
+
+### 6.4 이미지 Token 수와 비용 {#sec-arch-image-token-cost}
+
+Token 하나가 이미지의 한 변 $s$ 픽셀을 덮는다고 하면 이미지 Token 수는 다음과 같다.
+
+$$ N_{\text{img}}=\left\lceil\frac{w_{\text{img}}}{s}\right\rceil\left\lceil\frac{h_{\text{img}}}{s}\right\rceil $$
+
+LLaVA-1.5는 입력을 336 픽셀로 고정하고 $s=14$이므로 $N_{\text{img}}=576$이다. Qwen2-VL은 Patch 14에 $2\times2$ 병합을 더해 $s=28$이고 해상도에 따라 Token 수가 달라진다. Anthropic의 Claude API 문서도 이미지를 $28\times28$ 픽셀 Patch로 처리하고 $\lceil w/28\rceil\times\lceil h/28\rceil$개 Token으로 계산한다고 밝힌다. 이 문서는 모델마다 최대 긴 변과 최대 Token 수를 정해 두고 넘으면 줄여서 처리한다고 설명한다. 2026년 12월 기준으로 Claude 4.7 이후 모델은 긴 변 2,576 픽셀·최대 4,784 Token, 그 밖의 모델은 긴 변 1,568 픽셀·최대 1,568 Token이다. 문서의 예시는 다음과 같다.
+
+| 이미지 크기 | 표준 한도 (처리 크기, Token 수) | 높은 해상도 한도 (처리 크기, Token 수) |
+| ---------- | ---------------------------- | ---------------------------------- |
+| 1000×1000 | 줄이지 않음, 1,296 | 줄이지 않음, 1,296 |
+| 1920×1080 | 1456×819로 축소, 1,560 | 줄이지 않음, 2,691 |
+| 3840×2160 | 1456×819로 축소, 1,560 | 2576×1449로 축소, 4,784 |
+
+Anthropic 공식 문서 표를 옮긴 값이며 2026년 12월 기준이다. 1920×1080을 $s=28$로 계산하면 $\lceil1920/28\rceil\lceil1080/28\rceil=69\times39=2{,}691$로 표와 같다.
+
+이 Token이 만드는 비용을 계산해 보자. LLM은 7B Parameter(가정값), Layer 32개, $H_{kv}=8$, $d_h=128$, BF16(가정값)이고, 이 구성에서 Token 하나의 KV Cache는 $2\cdot8\cdot128\cdot2\cdot32=131{,}072$ Byte, 즉 128 KiB다. GPU는 H100 SXM의 BF16 Dense 989 TFLOPS([@sec-gpu-gpu-ridge-point]의 표)에 MFU 50%(가정값)를 적용했고, Attention 항은 제외했다.
+
+| 이미지 | $N_{\text{img}}$ | Prefill FLOPs ($2P_mN_{\text{img}}$) | Prefill 시간 | KV Cache |
+| ----- | --------------- | ----------------------------------- | ----------- | -------- |
+| LLaVA-1.5 (336 고정) | 576 | 8.1 TFLOPs | 약 16 ms | 72 MiB |
+| 1000×1000, $s=28$ | 1,296 | 18.1 TFLOPs | 약 37 ms | 162 MiB |
+| 1920×1080, $s=28$ | 2,691 | 37.7 TFLOPs | 약 76 ms | 336 MiB |
+
+비용은 $N_{\text{img}}$에 선형이고 $N_{\text{img}}$는 픽셀 수에 비례하므로, 가로세로를 모두 2배로 하면 이미지 Token, Prefill 연산량, KV Cache가 모두 약 4배가 된다. Encoder의 Attention 항은 $N_{\text{patch}}^2$이므로 같은 변화에서 16배가 된다. 이미지가 여러 장이면 Token 수가 합산되고, 이미지 Token은 Context Length도 차지한다. 위 예에서 2,691개는 128K Context의 약 2%다. 같은 이미지를 여러 Turn에서 반복해 보내면 Prefix Caching을 쓰지 않는 한 Prefill을 매번 다시 한다.
+
+### 6.5 해상도를 처리하는 방식 {#sec-arch-vlm-resolution}
+
+입력 해상도를 고정하면 $N_{\text{img}}$가 일정해 비용 예측이 쉽지만 작은 글자나 가로로 긴 이미지의 정보가 사라진다. LLaVA-1.5 논문은 Encoder가 학습된 해상도의 격자로 이미지를 나눠 각각 인코딩한 뒤 Feature Map을 합치는 방식(LLaVA-1.5-HD)을 제안한다. Qwen2-VL의 Naive Dynamic Resolution은 ViT의 절대 위치 Embedding을 없애고 2D-RoPE를 넣어 어떤 해상도도 받으며, 이미지 여러 장을 한 Sequence로 묶을 때 전체 길이를 제한해 GPU 메모리를 관리한다고 설명한다. 저자들은 평가에서 `min_pixels`를 $100\times28\times28$, `max_pixels`를 $16384\times28\times28$로 두어 Token 수가 원래 해상도에 주로 좌우되게 했고, 이 설정이 고정 해상도보다 효율적이라고 보고한다. Hugging Face 모델 카드는 이 두 값으로 Token 수 범위(예: 256~1,280)를 정해 속도와 메모리를 맞추라고 안내한다. 해상도 정책은 결국 $N_{\text{img}}$의 상한을 정하는 일이며, 서비스에서는 이 상한이 이미지당 최대 Prefill 비용과 KV Cache가 된다.
+
+### 6.6 이미지 Token 비용 계산기
+
+7B LLM(가정값) · Layer 32개 · $H_{kv}=8$ · $d_h=128$ · BF16 · H100 SXM BF16 Dense 989 TFLOPS 기준이다. 기본값은 본문의 1920×1080 예시와 같다.
+
+```{ojs}
+viewof vlm_w = Inputs.range([224, 3840], {value: 1920, step: 8, label: "이미지 가로 (픽셀)"})
+viewof vlm_h = Inputs.range([224, 3840], {value: 1080, step: 8, label: "이미지 세로 (픽셀)"})
+viewof vlm_s = Inputs.radio(new Map([["14 (Patch 그대로)", 14], ["28 (2×2 병합)", 28]]), {value: 28, label: "Token 하나가 덮는 변 s"})
+viewof vlm_n = Inputs.range([1, 16], {value: 1, step: 1, label: "이미지 수"})
+viewof vlm_mfu = Inputs.range([10, 80], {value: 50, step: 5, label: "MFU (%)"})
+```
+
+```{ojs}
+{
+  const nTok = Math.ceil(vlm_w / vlm_s) * Math.ceil(vlm_h / vlm_s) * vlm_n;
+  const flops = 2 * 7e9 * nTok;
+  const sec = flops / (989e12 * vlm_mfu / 100);
+  const kvMiB = nTok * 131072 / 2 ** 20;
+  return simCards([
+    ["이미지 Token 수", nTok.toLocaleString()],
+    ["Prefill 연산량", `${(flops / 1e12).toFixed(1)} TFLOPs`],
+    ["Prefill 시간", `${(sec * 1000).toFixed(0)} ms`],
+    ["KV Cache", `${kvMiB.toFixed(0)} MiB`],
+    ["128K Context 대비", `${(100 * nTok / 131072).toFixed(1)}%`]
+  ]);
+}
+```
+
+모델별 최대 Token 한도와 Attention 항은 반영하지 않았다.
+
+## 7. Diffusion 모델이 느린 이유
 
 일반적인 Diffusion 또는 Flow 기반 이미지 생성은 Noise에서 시작하여 여러 번 모델을 실행한다.
 
 $$ x_T\rightarrow x_{T-1} \rightarrow\cdots\rightarrow x_0 $$
 
-### 6.1 반복 추론 횟수의 감소
+### 7.1 반복 추론 횟수의 감소
 
 ```{ojs}
 {
@@ -495,7 +623,7 @@ $$ \boxed{ t_{\text{total}} =t_{\text{text encoder}} +NFE\cdot t_{\text{denoiser
 
 Step Distillation은 주로 NFE를 줄인다.
 
-## 7. Diffusion의 기본 수학 {#sec-arch-diffusion}
+## 8. Diffusion의 기본 수학 {#sec-arch-diffusion}
 
 VP Diffusion의 Forward process를 단순화하면:
 
@@ -524,6 +652,214 @@ Noise prediction과 Velocity는 같은 경로를 다른 매개변수로 표현�
 Teacher는 작은 시간 간격을 반복적으로 이동하면서 Noise를 제거한다.
 
 Step Distillation의 목적은 Student가 더 큰 시간 간격을 한 번에 이동할 수 있도록 만드는 것이다.
+
+### 8.1 Sampling은 ODE를 적분하는 일이다 {#sec-arch-flow-sampling}
+
+위에서 정의한 Velocity는 시간 $t$에서 $x_t$가 움직이는 방향이다. Sampling은 $t=1$의 Noise $x_1=\epsilon$에서 시작해 $dx_t/dt=v_\theta(x_t,t,c)$를 $t=0$까지 적분하는 일이다. 모델 실행 횟수를 $N_{\text{NFE}}$라 하고 격자를 $u_k=1-k/N_{\text{NFE}}$로 두면 Euler 법의 한 Step은 다음과 같다.
+
+$$ x_{u_{k+1}}=x_{u_k}+\left(u_{k+1}-u_k\right)v_\theta\left(x_{u_k},u_k,c\right) $$
+
+Noise prediction 모델에서는 먼저 $\hat x_0=(x_t-\sigma_t\epsilon_\theta)/\alpha_t$로 Data를 추정하고, 더 작은 시간 $t'$로 $x_{t'}=\alpha_{t'}\hat x_0+\sigma_{t'}\epsilon_\theta$처럼 이동하는 갱신을 쓸 수 있다. 이 형태가 DDIM의 결정적 갱신이다. DDIM 논문은 DDPM과 같은 학습 목적을 쓰는 비마르코프 과정으로 고품질 샘플을 DDPM보다 10배에서 50배 빠르게 얻는다고 보고했다. 앞 절의 선형 경로 $\alpha_t=1-t$, $\sigma_t=t$를 넣으면 두 갱신이 같아진다. $x_t=(1-t)\hat x_0+t\hat\epsilon$이므로 다음이 성립한다.
+
+$$ x_{t'}-x_t=(1-t')\hat x_0+t'\hat\epsilon-(1-t)\hat x_0-t\hat\epsilon=(t'-t)\left(\hat\epsilon-\hat x_0\right)=(t'-t)\hat v $$
+
+그래서 선형 경로에서는 Flow Matching 모델의 Euler 갱신과 DDIM의 결정적 갱신이 같은 계산이고, 달라지는 것은 모델이 예측하는 양뿐이다. 실제 시스템도 같은 구조다. Black Forest Labs의 FLUX 참조 구현(`flux/sampling.py`)은 `torch.linspace(1, 0, num_steps + 1)`로 격자를 만들고, 이미지 Token 수에 따라 격자를 이동한 뒤, Step마다 모델을 한 번 호출해 `img = img + (t_prev - t_curr) * pred`로 갱신한다.
+
+Step을 줄이면 왜 샘플이 흐려지는지는 장난감 문제로 직접 볼 수 있다. Data가 $-1$과 $+1$ 두 값만 갖는 1차원 분포라고 하자. 이때 $x_t$가 주어졌을 때 $x_0$의 사후 평균은 $\tanh\left((1-t)x_t/t^2\right)$이고, 최적 Velocity는 $(x_t-\mathbb E[x_0\mid x_t])/t$다. 이 Velocity로 Euler Sampling을 실행하는 코드다. 실행에는 NumPy만 필요하다.
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(0)
+
+
+def posterior_mean(x, t):
+    # E[x0 | x_t] for data in {-1, +1} with equal probability
+    return np.tanh((1 - t) * x / t**2)
+
+
+def velocity(x, t):
+    # E[eps - x0 | x_t] under x_t = (1 - t) * x0 + t * eps
+    return (x - posterior_mean(x, t)) / t
+
+
+def sample(n_nfe, n=100_000):
+    x = rng.standard_normal(n)
+    u = np.linspace(1.0, 0.0, n_nfe + 1)
+    for k in range(n_nfe):
+        x = x + (u[k + 1] - u[k]) * velocity(x, u[k])
+    return x
+
+
+for n_nfe in [1, 2, 4, 8, 32]:
+    x = sample(n_nfe)
+    print(n_nfe, round(np.abs(x).mean(), 3), round((np.abs(x) < 0.5).mean(), 3))
+```
+
+시드 0, 샘플 100,000개로 실행한 결과는 다음과 같다. 올바른 샘플은 $|x|=1$이어야 한다.
+
+| $N_{\text{NFE}}$ | $\lvert x\rvert$의 평균 | $\lvert x\rvert<0.5$인 샘플 비율 |
+| ---------------- | ----------------------- | ------------------------------- |
+| 1 | 0.000 | 100.0% |
+| 2 | 0.557 | 41.7% |
+| 4 | 0.949 | 4.0% |
+| 8 | 0.999 | 0.1% |
+| 32 | 1.000 | 0.0% |
+
+Step이 1이면 모든 샘플이 두 값의 평균인 0에 모인다. Velocity는 같은 $x_t$에서 나올 수 있는 모든 $x_0$의 평균 방향을 가리키므로, 한 번에 $t=1$에서 $t=0$까지 이동하면 이미지에서는 여러 선명한 후보의 평균, 즉 흐린 이미지가 된다. 작은 간격으로 나눠 이동하면 Step마다 방향이 갱신되면서 한쪽 값을 고르게 된다. Rectified Flow 논문은 Reflow로 경로를 더 곧게 만들면 Euler 한 Step으로도 좋은 결과를 얻을 수 있다고 보고한다. 장난감 문제의 결과는 NFE를 줄이는 방법인 Step Distillation이 필요한 이유를 보여 주지만, 실제 모델의 품질 손실은 학습한 모델과 Sampler로 따로 측정해야 한다.
+
+### 8.2 Latent Diffusion과 모델 실행 단위 {#sec-arch-latent-diffusion}
+
+이미지 픽셀 공간에서 직접 Denoising을 반복하면 모델이 매번 다루는 값이 너무 많다. Latent Diffusion은 VAE로 이미지를 먼저 압축하고, 압축된 Latent 공간에서 Diffusion을 수행한 뒤 마지막에 VAE Decoder로 이미지를 복원한다. DiT 논문은 Stable Diffusion의 VAE가 공간 해상도를 8배 줄여 $256\times256\times3$ 이미지를 $32\times32\times4$ Latent로 바꾼다고 설명한다. FLUX 참조 구현의 Autoencoder 설정은 Latent 채널이 16개(`z_channels=16`)이고, 이미지 한 변의 Token 수를 `ceil(height / 16)`으로 계산하는 코드는 Latent 8배 축소에 Patch 2를 곱한 16픽셀당 Token 1개를 전제한다. SD3 논문도 채널 16개($d=16$)의 Autoencoder를 선택했다고 밝힌다.
+
+$1024\times1024$ 이미지의 값은 $1024\cdot1024\cdot3=3{,}145{,}728$개, Latent는 $128\cdot128\cdot16=262{,}144$개로 약 12배 적다. 뒤에서 보듯 Transformer의 비용은 Token 수에 좌우되므로, Patch 2를 쓰면 픽셀 공간에서는 $512\times512=262{,}144$개가 될 Token이 Latent 공간에서는 $64\times64=4{,}096$개가 된다. 한 번의 생성은 Text Encoder 1회, Denoiser $N_{\text{NFE}}$회, VAE Decoder 1회로 이루어지며, 앞 절의 총 추론 시간 식에서 $N_{\text{NFE}}\cdot t_{\text{denoiser}}$가 가장 큰 항이 된다.
+
+### 8.3 Conditioning과 CFG {#sec-arch-cfg}
+
+위 학습식의 $c$는 Text conditioning이다. Classifier-Free Guidance(CFG)는 하나의 모델이 조건부 예측과 무조건 예측을 모두 하게 학습한다. 학습 중 일정 확률로 $c$를 빈 조건 $\varnothing$로 바꾸고, 추론에서는 두 예측을 합친다. Ho와 Salimans의 논문 표기를 따르면 다음과 같다.
+
+$$ \tilde\epsilon_\theta(x_t,t,c)=(1+w)\,\epsilon_\theta(x_t,t,c)-w\,\epsilon_\theta(x_t,t,\varnothing) $$
+
+$w\ge0$은 Guidance 세기이고, $w=0$이면 조건부 예측 그대로다. 앞의 변환 $v=(\epsilon-x_t)/(1-t)$는 계수 합이 1인 선형 결합과 교환되므로, Velocity 모델에서도 $\tilde v=(1+w)v_\theta(x_t,t,c)-wv_\theta(x_t,t,\varnothing)$로 같은 결합을 쓴다. 이 식은 한 Step에서 모델을 조건부와 무조건으로 두 번 실행해야 함을 뜻한다. 비용은 [@sec-arch-dit-step-cfg]에서 계산한다.
+
+## 9. DiT 구조와 Diffusion 추론 최적화 {#sec-arch-dit-inference}
+
+앞 절의 $\epsilon_\theta$나 $v_\theta$를 계산하는 네트워크로 초기에는 U-Net이 쓰였고, DiT(Diffusion Transformer)는 이를 Transformer로 바꿨다. 한 Step의 비용은 Transformer의 Forward 한 번이므로 [@sec-llm-inference]의 FLOPs와 Roofline 분석이 그대로 적용된다. 다른 점은 입력이다. 한 번의 Forward가 이미지 Latent의 Token 수천 개를 한꺼번에 처리하므로 LLM의 Decode보다 Prefill에 가까운 계산이 된다.
+
+### 9.1 DiT Block {#sec-arch-dit-block}
+
+DiT는 Latent를 Patch로 나눠 Token으로 만든다. Latent가 $I\times I\times C_{\text{lat}}$이고 Patch 한 변이 $p$이면 Token 수는 $N_{\text{tok}}=(I/p)^2$이다. DiT-XL/2는 $256\times256$ 이미지의 Latent $32\times32\times4$에 $p=2$를 쓰므로 Token이 $(32/2)^2=256$개다. 논문은 Patch를 작게 할수록 Token이 길어져 Gflops가 늘지만 Parameter 수는 의미 있게 변하지 않는다고 보고한다.
+
+DiT가 채택한 adaLN-Zero Block은 시간 $t$와 조건 정보를 Token 열에 이어 붙이지 않고 Layer Norm을 조절하는 데 쓴다. 이 Block은 조건 Embedding에서 Layer Norm의 Scale과 Shift, 그리고 잔차 연결 직전에 곱하는 Scale $\alpha$를 회귀하고, 이를 만드는 MLP를 0으로 초기화한다. 논문은 DiT-XL/2에서 Block 설계를 비교해 다음 Gflops를 보고했다.
+
+| Block 설계 | 조건 주입 방식 | Gflops (DiT-XL/2) |
+| --------- | ------------- | ----------------- |
+| In-context | 조건 Token을 Sequence에 이어 붙임 | 119.4 |
+| Cross-attention | 조건 Token을 Key·Value로 별도 Attention | 137.6 |
+| adaLN, adaLN-Zero | Layer Norm의 Scale·Shift를 조건으로 회귀 | 118.6 |
+
+논문은 Cross-attention이 가장 많은 Gflops를 더해 약 15%의 추가 비용이 든다고 설명하고, adaLN-Zero가 가장 좋은 FID를 냈다고 보고한다. 이 Gflops가 무엇을 센 값인지는 직접 계산으로 확인할 수 있다. DiT-XL/2는 28 Layer, Hidden 1,152($H=1152$)이다. Layer당 Linear Parameter $12H^2$에 Token 256개를 곱하면 $28\cdot12\cdot1152^2\cdot256\approx114.2\times10^9$이고, Attention Score와 가중합의 곱셈-덧셈 $2\cdot28\cdot256^2\cdot1152\approx4.2\times10^9$을 더하면 약 118.4G로 보고값 118.6과 거의 일치한다. 곱셈-덧셈 한 쌍을 1로 센 값이라는 뜻이므로, [@sec-infer-flops]처럼 곱셈과 덧셈을 따로 세는 FLOPs로는 약 237 GFLOPs다. 논문은 Block 수나 Hidden을 늘리거나 Token을 늘려 Gflops를 높이면 FID가 일관되게 낮아졌다고 보고하며, 최종 DiT-XL/2의 ImageNet $256\times256$ Class-conditional FID는 2.27이다.
+
+### 9.2 MMDiT: 텍스트와 이미지를 한 Sequence로 {#sec-arch-mmdit}
+
+DiT는 Class Label처럼 짧은 조건을 다뤘지만 Text-to-Image 모델은 긴 Prompt를 다뤄야 한다. SD3 논문은 텍스트와 이미지 두 Modality에 별도의 Weight를 쓰면서 두 Token 열 사이에 양방향으로 정보가 흐르게 하는 구조(MMDiT)를 제안한다. 구현은 FLUX 참조 구현의 `DoubleStreamBlock`에서 볼 수 있다. 이미지와 텍스트가 각자의 QKV Linear(`img_attn`, `txt_attn`)와 MLP를 거쳐 Q, K, V를 만들고, 이 Q, K, V를 Sequence 방향으로 이어 붙여 Attention을 한 번 계산한 뒤 다시 둘로 나눈다. 텍스트와 이미지 Token이 서로를 Key로 볼 수 있으면서 Weight는 공유하지 않는다.
+
+FLUX.1은 이 Block 19개 뒤에 하나의 Weight로 결합 Sequence를 처리하는 `SingleStreamBlock` 38개를 둔다(2026년 12월 기준, 참조 구현의 flux-dev, flux-schnell 설정: Hidden 3,072, Head 24개). 두 모델은 같은 구조에서 Parameter가 12B이며 모델 카드는 12 billion parameter rectified flow transformer라고 밝힌다. FLUX.1 dev는 Guidance Distillation으로 학습되어 Guidance 값을 모델 입력으로 받고, FLUX.1 schnell은 Latent Adversarial Diffusion Distillation으로 학습되어 1~4 Step으로 이미지를 생성한다고 모델 카드에 적혀 있다. SD3 논문의 가장 큰 모델은 8B Parameter이고, 모델 크기를 Block 수 $d$로 정해 Hidden을 $64d$로 둔다.
+
+### 9.3 이미지 Token 수와 Arithmetic Intensity {#sec-arch-dit-intensity}
+
+FLUX.1로 $s\times s$ 픽셀 이미지를 생성하면 Latent는 $s/8$, Patch 2×2로 묶으면 한 변에 $s/16$개 Token이다. $1024\times1024$이면 $64\times64=4{,}096$개이고, 참조 구현의 입력 채널 수 64는 Latent 채널 16에 Patch 4칸을 곱한 값이다. 텍스트는 T5 Encoder 출력 512개 Token(참조 구현 기본값)을 이어 붙이므로 Sequence는 $N_{\text{tok}}=4{,}608$이다. 비용은 [@sec-infer-flops]와 같은 방식으로 계산한다. Linear 연산은 $2P_mN_{\text{tok}}$, Attention은 $4N_{\text{tok}}^2HL$이며, $P_m=12\times10^9$, $H=3{,}072$, $L=19+38=57$이다. 이미지 Token이 이미지용 Weight만 통과하는 효과는 무시한 근사이다.
+
+| 해상도 | 이미지 Token | 전체 $N_{\text{tok}}$ | Linear | Attention | 합계 | Attention 비중 | Step당 시간 |
+| ----- | ----------- | ------------------- | ------ | --------- | ---- | ------------- | ---------- |
+| 512×512 | 1,024 | 1,536 | 36.9 TFLOPs | 1.7 TFLOPs | 38.5 TFLOPs | 4.3% | 0.078 s |
+| 1024×1024 | 4,096 | 4,608 | 110.6 TFLOPs | 14.9 TFLOPs | 125.5 TFLOPs | 11.9% | 0.254 s |
+| 2048×2048 | 16,384 | 16,896 | 405.5 TFLOPs | 200.0 TFLOPs | 605.5 TFLOPs | 33.0% | 1.224 s |
+
+텍스트 Token 512개는 참조 구현의 기본 최대 길이이고, H100 SXM BF16 Dense 989 TFLOPS에 MFU 50%(가정값)를 적용한 추정이며 실측이 아니다. 해상도를 가로세로 2배로 키우면 이미지 Token은 4배가 되지만 연산량은 512에서 1024로 약 3.3배, 1024에서 2048로 약 4.8배가 된다. $N_{\text{tok}}^2$에 비례하는 Attention 항의 비중이 4.3%에서 33.0%로 커지기 때문이다. 해상도를 올릴수록 [@sec-arch-flashattention-speed]의 FlashAttention이 중요해진다.
+
+Arithmetic Intensity는 Weight 읽기 기준으로 계산한다. Weight는 한 Step에 한 번 읽히고 모든 Token이 같은 Weight를 쓰므로 $AI\approx2P_mN_{\text{tok}}/(bP_m)=2N_{\text{tok}}/b$이다. BF16($b=2$)이면 $AI\approx N_{\text{tok}}$이다. $N_{\text{tok}}=4{,}608$이면 약 4,608 FLOP/Byte로, H100 SXM의 Ridge Point 295 FLOP/Byte([@sec-gpu-gpu-ridge-point])보다 훨씬 크다. Batch 1 LLM Decode의 Arithmetic Intensity가 약 1인 것([@sec-infer-decode-arithmetic-intensity])과 대비된다. Weight 24 GB($12\times10^9\times2$ Byte)를 3.35 TB/s로 읽는 시간은 약 7 ms이고 계산에는 0.254 s가 걸리므로, DiT의 한 Step은 Compute-bound다. 따라서 Batch를 키워도 이미지당 처리 시간은 거의 줄지 않는다. Step 시간이 Batch에 비례해 늘어나기 때문이다. 줄여야 하는 대상은 메모리 이동이 아니라 연산량과 Step 수다. 이 기준은 $N_{\text{tok}}$가 Ridge Point 295를 넘으면 성립하므로 $512\times512$(1,536개)에서도 같다.
+
+### 9.4 Step 수와 CFG 비용 {#sec-arch-dit-step-cfg}
+
+앞의 총 추론 시간 식에서 Denoiser가 실행되는 횟수를 이 절에서 두 곱으로 나눈다. Sampling Step 수를 $n_{\text{samp}}$, Step당 모델 실행 횟수를 $m_{\text{cfg}}$라 하면 $N_{\text{NFE}}=n_{\text{samp}}\cdot m_{\text{cfg}}$이다. CFG는 조건부와 무조건 예측을 각각 한 번 실행하므로 $m_{\text{cfg}}=2$이고, Guidance 값을 모델 입력으로 받는 Guidance Distillation 모델은 $m_{\text{cfg}}=1$이다.
+
+1024×1024에서 Step당 0.254초(앞 표의 추정)인 FLUX.1 규모 Denoiser로 Text Encoder와 VAE를 제외한 Denoiser 시간을 계산한다. $n_{\text{samp}}=28$은 가정값이다.
+
+| 구성 | $n_{\text{samp}}$ | $m_{\text{cfg}}$ | $N_{\text{NFE}}$ | Denoiser 시간 |
+| ---- | ----------------- | ---------------- | ---------------- | ------------- |
+| CFG 사용 | 28 | 2 | 56 | 약 14.2 s |
+| Guidance Distillation | 28 | 1 | 28 | 약 7.1 s |
+| Guidance Distillation과 Step Distillation | 4 | 1 | 4 | 약 1.0 s |
+
+FLUX.1 dev의 참조 구현은 Step마다 모델을 한 번만 호출하고 Guidance를 입력으로 넘기므로 두 번째 행에 해당하고, 첫 행은 같은 크기의 모델이 CFG를 쓴다면 어떻게 되는지를 계산한 가정이다. 세 번째 행은 FLUX.1 schnell처럼 1~4 Step으로 생성하는 모델을 가정한 것이다. Compute-bound이므로 CFG의 두 실행을 Batch 2로 묶어도 시간은 약 2배가 된다. GPU를 둘 쓰는 CFG 병렬화는 지연시간을 반으로 줄일 뿐 총 연산량은 그대로다. 두 방법이 서로 다른 곱의 인수를 줄이므로 효과가 곱해져 NFE가 $56\to4$로 14배 줄어든다.
+
+### 9.5 Step 수·CFG 비용 계산기
+
+FLUX.1 규모(12B Parameter, Hidden 3,072, Layer 57개) · 텍스트 Token 512개 · H100 SXM BF16 Dense 989 TFLOPS 기준이다. 기본값은 본문의 1024×1024, 28 Step, Guidance Distillation 예시와 같다.
+
+```{ojs}
+viewof dit_px = Inputs.radio([512, 1024, 2048], {value: 1024, label: "해상도 (한 변 픽셀)"})
+viewof dit_steps = Inputs.range([1, 50], {value: 28, step: 1, label: "Sampling Step 수"})
+viewof dit_cfg = Inputs.radio(new Map([["1회 (Guidance Distillation)", 1], ["2회 (CFG)", 2]]), {value: 1, label: "Step당 모델 실행"})
+viewof dit_mfu = Inputs.range([10, 80], {value: 50, step: 5, label: "MFU (%)"})
+```
+
+```{ojs}
+{
+  const nTok = (dit_px / 16) ** 2 + 512;
+  const flops = 2 * 12e9 * nTok + 4 * nTok * nTok * 3072 * 57;
+  const stepSec = flops / (989e12 * dit_mfu / 100);
+  const nfe = dit_steps * dit_cfg;
+  return simCards([
+    ["Sequence 길이 N_tok", nTok.toLocaleString()],
+    ["Weight 기준 Arithmetic Intensity", `${nTok.toLocaleString()} FLOP/Byte`],
+    ["Step당 연산량", `${(flops / 1e12).toFixed(1)} TFLOPs`],
+    ["Step당 시간", `${stepSec.toFixed(3)} s`],
+    ["NFE", nfe],
+    ["Denoiser 시간", `${(nfe * stepSec).toFixed(1)} s`]
+  ]);
+}
+```
+
+Text Encoder, VAE Decoder, Overhead는 포함하지 않았고 실측이 아니다.
+
+### 9.6 추론 최적화 방법 {#sec-arch-dit-optimization}
+
+앞 절의 식에서 각 방법이 줄이는 항을 기준으로 정리하면 다음과 같다. 수치는 각 논문이 자기 실험 조건에서 보고한 값이며 서로 비교할 수 없다.
+
+| 방법 | 줄이는 항 | 보고된 결과 |
+| ---- | --------- | ----------- |
+| Step Distillation | $n_{\text{samp}}$ | Progressive Distillation은 Step을 반씩 줄이는 증류를 반복해 4 Step에서 CIFAR-10 FID 3.0을 보고한다. Adversarial Diffusion Distillation은 1~4 Step에서 SDXL과 비슷한 품질을 보고한다. |
+| Guidance Distillation | $m_{\text{cfg}}$ | Meng 등은 Guided 모델을 단일 모델로 증류한 뒤 Step 증류를 더해 Latent 모델에서 1~4 Step, 기존 방법 대비 10배 이상 빠르다고 보고한다. |
+| Feature Cache | 일부 Step의 $t_{\text{denoiser}}$ | DeepCache는 U-Net 고수준 Feature를 인접 Step에서 재사용해 Stable Diffusion v1.5에서 2.3배를 보고한다. TeaCache는 입력 변화량으로 재사용 시점을 정해 Open-Sora-Plan에서 최대 4.41배를 보고한다. |
+| 병렬화 | 지연시간 | xDiT는 Sequence Parallel, Patch 단위 Pipeline Parallel인 PipeFusion, CFG 병렬화를 조합한다. 총 연산량은 그대로이고 GPU에 나눠 지연시간을 줄인다. |
+
+Step Distillation과 Guidance Distillation은 모델을 다시 학습해야 하고, Feature Cache와 병렬화는 학습 없이 Serving 단계에서 적용한다. Weight만 낮은 Precision으로 저장하는 Quantization은 읽는 Byte를 줄이는 방법이라 Compute-bound인 DiT에서는 효과가 작고, 연산량을 줄이려면 Activation까지 낮은 Precision으로 계산해야 한다.
+
+## 핵심 정리
+
+**① IO-aware Attention**
+
+$$ I=\frac{F}{Q} $$
+
+FlashAttention은 연산량 $F$를 거의 줄이지 않고 $S\times S$ 중간 행렬의 HBM 이동량 $Q$를 줄여 Arithmetic Intensity를 높인다.
+
+**② Online Softmax**
+
+$$ \ell\leftarrow e^{m_{\text{old}}-m_{\text{new}}}\,\ell+\sum_je^{s_j-m_{\text{new}}} $$
+
+새 Tile에서 Max가 바뀌면 이전 누적값에 보정 계수를 곱해 Tile 단위로 정확한 Softmax를 계산한다.
+
+**③ Local/Global KV Cache**
+
+$$ M_{\text{KV}}=2BH_{kv}d_hb\left(L_gS+L_l\min(S,W)\right) $$
+
+Long Context에서는 Global Layer 수가 Cache 크기를 정한다. Linear Attention은 고정 크기 State, DSA는 읽는 양만 $k$개 Token으로 줄인다.
+
+**④ 이미지 Token 비용**
+
+$$ N_{\text{img}}=\left\lceil\frac{w_{\text{img}}}{s}\right\rceil\left\lceil\frac{h_{\text{img}}}{s}\right\rceil,\qquad F_{\text{prefill}}\approx2P_mN_{\text{img}} $$
+
+이미지는 Token 수만큼 Prefill 연산과 KV Cache를 차지하며, 가로세로를 2배로 하면 비용이 약 4배가 된다.
+
+**⑤ Flow Matching의 Sampling**
+
+$$ x_{u_{k+1}}=x_{u_k}+(u_{k+1}-u_k)\,v_\theta(x_{u_k},u_k,c) $$
+
+Sampling은 Velocity를 $t=1$에서 $t=0$까지 적분하는 일이고, Step이 적으면 같은 $x_t$에서 나올 수 있는 모든 $x_0$의 평균으로 이동해 흐려진다.
+
+**⑥ DiT 한 Step의 Arithmetic Intensity**
+
+$$ AI\approx\frac{2N_{\text{tok}}}{b} $$
+
+Token이 수천 개인 DiT의 한 Step은 Ridge Point를 크게 넘는 Compute-bound이므로 줄여야 하는 대상은 연산량과 Step 수다.
+
+**⑦ Step 수와 CFG 비용**
+
+$$ t_{\text{total}}=t_{\text{text encoder}}+n_{\text{samp}}\,m_{\text{cfg}}\,t_{\text{denoiser}}+t_{\text{VAE}}+t_{\text{overhead}} $$
+
+Step Distillation은 $n_{\text{samp}}$를, Guidance Distillation은 $m_{\text{cfg}}$를 줄이며 두 효과는 곱해진다.
 
 ## 이해도 확인
 
@@ -597,6 +933,99 @@ Step Distillation의 목적은 Student가 더 큰 시간 간격을 한 번에 �
 
 :::
 
+**6. 28×28 픽셀 Patch 하나를 Token 하나로 세는 VLM에 1120×840 이미지를 넣을 때 이미지 Token 수는? (모델의 최대 Token 한도는 무시한다)**
+
+- 약 600개
+- 약 1,200개
+- 약 2,400개
+- 약 4,800개
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 1,200개
+
+해설([@sec-arch-image-token-cost]): $\lceil1120/28\rceil\times\lceil840/28\rceil=40\times30=1{,}200$이다. 가로세로를 모두 2배로 하면 Token은 약 4배가 되므로 4,800개는 2240×1680에 해당한다.
+
+:::
+
+**7. Qwen2-VL이 ViT 뒤에서 인접한 $2\times2$ Token을 하나로 합치는 이유는?**
+
+- LLM에 들어가는 이미지 Token 수를 줄이기 위해
+- ViT의 Parameter 수를 줄이기 위해
+- Causal Mask를 이미지에도 적용하기 위해
+- 이미지 해상도를 4배로 올리기 위해
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: LLM에 들어가는 이미지 Token 수를 줄이기 위해
+
+해설([@sec-arch-vlm-projector]): 병합은 LLM이 Prefill할 이미지 Token을 1/4로 줄인다. 논문의 예시에서 $224\times224$ 이미지는 Patch 256개가 64개로 합쳐지고 시작·끝 Token 2개가 더해져 66개가 LLM에 들어간다.
+
+:::
+
+**8. 선형 경로로 학습한 Flow Matching 모델을 Euler 한 Step만으로 Sampling하면 서로 다른 두 값을 갖는 Data가 하나의 평균값으로 모이는 이유는?**
+
+- Noise가 한 Step에는 제거되지 않기 때문에
+- VAE Decoder가 Latent를 평균으로 복원하기 때문에
+- Velocity는 같은 $x_t$에서 나올 수 있는 모든 $x_0$의 평균 방향이기 때문에
+- Velocity와 Noise prediction이 서로 변환되지 않기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Velocity는 같은 $x_t$에서 나올 수 있는 모든 $x_0$의 평균 방향이기 때문에
+
+해설([@sec-arch-flow-sampling]): $x_t$만으로는 어느 Data에서 왔는지 알 수 없으므로 학습된 Velocity는 가능한 $x_0$의 평균을 향한다. $t=1$에서 $t=0$까지 한 번에 이동하면 두 값 $\pm1$의 평균 0에 모이고, Step을 나누면 Step마다 방향이 갱신되어 한쪽 값을 고른다.
+
+:::
+
+**9. BF16 Weight 12B 모델이 Token 4,608개를 한 번에 Forward할 때 Weight 읽기 기준 Arithmetic Intensity의 근사값은?**
+
+- 약 1 FLOP/Byte
+- 약 295 FLOP/Byte
+- 약 4,608 FLOP/Byte
+- 약 24,000 FLOP/Byte
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 4,608 FLOP/Byte
+
+해설([@sec-arch-dit-intensity]): $AI\approx2P_mN_{\text{tok}}/(bP_m)=2N_{\text{tok}}/b$이고 BF16에서 $b=2$이므로 $N_{\text{tok}}$와 같은 약 4,608이다. H100 SXM의 Ridge Point 295보다 훨씬 커서 Compute-bound다. 약 1은 Batch 1 LLM Decode 수준이다.
+
+:::
+
+**10. Step당 0.25초가 걸리는 Denoiser로 28 Step을 CFG(조건·무조건 예측을 Step마다 한 번씩 실행)로 Sampling하면 Denoiser 시간은? (Compute-bound이므로 두 실행을 Batch 2로 묶어도 시간이 2배라고 가정한다)**
+
+- 약 3.5초
+- 약 7초
+- 약 14초
+- 약 28초
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 14초
+
+해설([@sec-arch-dit-step-cfg]): $N_{\text{NFE}}=n_{\text{samp}}m_{\text{cfg}}=28\times2=56$이고 $56\times0.25=14$초다. Guidance를 모델 입력으로 받는 Guidance Distillation 모델은 $m_{\text{cfg}}=1$이므로 약 7초다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. Attention 백엔드별 시간과 메모리 측정
+
+- 목표: PyTorch의 Attention 구현을 Math 백엔드와 Flash 백엔드로 바꿔 Sequence 길이별 시간과 최대 메모리를 측정하고, [@sec-arch-flashattention-why-fast]의 HBM 트래픽 계산과 비교한다.
+- 준비물: Flash 백엔드를 지원하는 NVIDIA GPU, PyTorch, `torch.nn.attention.sdpa_kernel`
+- 단계: BF16 Q, K, V를 만들고($B=1$, Head 16개, $d_h=128$) `sdpa_kernel(SDPBackend.MATH)`와 `sdpa_kernel(SDPBackend.FLASH_ATTENTION)` 안에서 `scaled_dot_product_attention`을 호출한다. $S=1{,}024$부터 16,384까지 2배씩 늘리며 실행 시간과 `torch.cuda.max_memory_allocated`를 기록한다. 본문의 $S\times S$ 행렬 크기 계산과 측정 메모리를 나란히 적는다.
+- 확인할 결과: 백엔드별 시간·최대 메모리 표, $S$가 2배일 때 두 백엔드의 메모리 증가 배율, 본문 계산과 측정값의 차이
+
+### 과제 2. VLM 이미지 Token 수 측정
+
+- 목표: Qwen2-VL의 Processor가 만드는 이미지 Token 수를 이미지 크기별로 측정하고 [@sec-arch-image-token-cost]의 식과 비교한다.
+- 준비물: `transformers`, `qwen-vl-utils`, Hugging Face의 `Qwen/Qwen2-VL-2B-Instruct` Processor(모델 Weight는 필요 없다), 크기가 다른 이미지 4장
+- 단계: `AutoProcessor`로 같은 질문 텍스트를 이미지 없이 처리했을 때와 이미지와 함께 처리했을 때의 `input_ids` 길이를 구하고 차이를 이미지 Token 수로 기록한다. `min_pixels`, `max_pixels`를 `256*28*28`, `1280*28*28`로 바꿔 같은 이미지를 다시 측정한다. 본문의 식과 비용 표 계산(7B 모델 가정, Token당 KV Cache 128 KiB)으로 이미지마다 Prefill 연산량과 KV Cache를 계산한다.
+- 확인할 결과: 이미지 크기별 측정 Token 수와 식의 값, 시작·끝 Token 2개의 차이, `max_pixels`가 Token 수 상한을 어떻게 정하는지
+
+### 과제 3. Sampling Step 수와 DiT 비용 계산
+
+- 목표: 장난감 Flow Matching Sampler의 Step 수에 따른 품질 변화를 재현하고, 선택한 Text-to-Image 모델의 Step 비용을 식으로 계산해 실측과 비교한다.
+- 준비물: NumPy, 공개된 Text-to-Image 모델 하나(예: Apache 2.0 라이선스로 공개된 FLUX.1 schnell과 `diffusers`의 `FluxPipeline`이며, 메모리 요구량은 모델 문서에서 확인한다)
+- 단계: [@sec-arch-flow-sampling]의 코드를 실행해 표를 재현하고, Data를 $-1$, $0$, $+1$ 세 값으로 바꿔 사후 평균을 수정한 뒤 같은 표를 만든다. 선택한 모델의 Hidden, Layer 수, Parameter 수로 [@sec-arch-dit-intensity]의 식을 적용해 Step당 연산량과 시간을 추정한다. `num_inference_steps`를 1, 2, 4로 바꿔 생성 시간을 측정한다.
+- 확인할 결과: Step 수별 장난감 Sampler 결과 표, 추정 Step당 시간과 실측값의 비율, 실측 생성 시간이 Step 수에 거의 비례하는지
+
 ## 참고 자료 {#sec-arch-references}
 
 ### 핵심 논문
@@ -621,6 +1050,120 @@ Decode에서 KV를 Split해 병렬로 처리하고 Online Softmax로 합치는 S
 
 Hopper의 TMA·WGMMA 비동기 실행과 FP8을 활용한 최적화.
 
+**[An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale](https://arxiv.org/abs/2010.11929)**
+
+2020 · Dosovitskiy et al.
+
+이미지를 Patch Token 열로 바꿔 Transformer Encoder에 넣는 ViT의 출발점이다. Vision Encoder의 Token 수 계산 근거다.
+
+**[Visual Instruction Tuning](https://arxiv.org/abs/2304.08485)**
+
+2023 · Liu et al.
+
+CLIP ViT-L/14 Feature를 선형 투영으로 LLM Embedding 공간에 연결하는 LLaVA 구조.
+
+**[Improved Baselines with Visual Instruction Tuning](https://arxiv.org/abs/2310.03744)**
+
+2023 · Liu et al.
+
+Projector를 MLP로 바꾸고 336 픽셀 CLIP Encoder를 쓰는 LLaVA-1.5와 격자 분할 방식(LLaVA-1.5-HD).
+
+**[BLIP-2: Bootstrapping Language-Image Pre-training with Frozen Image Encoders and Large Language Models](https://arxiv.org/abs/2301.12597)**
+
+2023 · Li et al.
+
+고정된 개수의 학습 Query로 이미지 Token 수를 정하는 Q-Former.
+
+**[Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution](https://arxiv.org/abs/2409.12191)**
+
+2024 · Wang et al.
+
+Naive Dynamic Resolution과 인접 $2\times2$ Token 병합으로 해상도에 따라 이미지 Token 수가 달라지는 구조.
+
+**[Denoising Diffusion Probabilistic Models](https://arxiv.org/abs/2006.11239)**
+
+2020 · Ho et al.
+
+Noise prediction으로 학습하는 Diffusion 모델의 기본 형태.
+
+**[Denoising Diffusion Implicit Models](https://arxiv.org/abs/2010.02502)**
+
+2020 · Song et al.
+
+DDPM과 같은 학습 목적으로 결정적 갱신과 적은 Step의 Sampling을 가능하게 한 DDIM.
+
+**[High-Resolution Image Synthesis with Latent Diffusion Models](https://arxiv.org/abs/2112.10752)**
+
+2021 · Rombach et al.
+
+VAE Latent 공간에서 Diffusion을 수행하는 Latent Diffusion.
+
+**[Classifier-Free Diffusion Guidance](https://arxiv.org/abs/2207.12598)**
+
+2022 · Ho, Salimans
+
+조건부와 무조건 예측을 하나의 모델로 학습하고 추론에서 합치는 CFG.
+
+**[Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)**
+
+2022 · Lipman et al.
+
+고정된 조건부 확률 경로의 Vector Field를 회귀해 Continuous Normalizing Flow를 학습하는 Flow Matching.
+
+**[Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow](https://arxiv.org/abs/2209.03003)**
+
+2022 · Liu et al.
+
+경로를 직선에 가깝게 만드는 Rectified Flow와 Reflow.
+
+**[Scalable Diffusion Models with Transformers](https://arxiv.org/abs/2212.09748)**
+
+2022 · Peebles, Xie
+
+U-Net을 Transformer로 바꾼 DiT와 adaLN-Zero Block, Gflops와 FID의 관계.
+
+**[Scaling Rectified Flow Transformers for High-Resolution Image Synthesis](https://arxiv.org/abs/2403.03206)**
+
+2024 · Esser et al.
+
+텍스트와 이미지에 별도 Weight를 쓰는 MMDiT와 Rectified Flow의 규모 확장.
+
+**[Progressive Distillation for Fast Sampling of Diffusion Models](https://arxiv.org/abs/2202.00512)**
+
+2022 · Salimans, Ho
+
+Sampling Step을 반씩 줄이는 증류를 반복하는 Step Distillation.
+
+**[On Distillation of Guided Diffusion Models](https://arxiv.org/abs/2210.03142)**
+
+2022 · Meng et al.
+
+CFG로 Guided된 모델을 단일 모델로 증류하고 Step 증류를 더하는 방법.
+
+**[Adversarial Diffusion Distillation](https://arxiv.org/abs/2311.17042)**
+
+2023 · Sauer et al.
+
+Score Distillation과 Adversarial Loss로 1~4 Step Sampling을 만드는 ADD.
+
+**[DeepCache: Accelerating Diffusion Models for Free](https://arxiv.org/abs/2312.00858)**
+
+2023 · Ma et al.
+
+인접 Step에서 U-Net의 고수준 Feature를 재사용하는 학습 없는 Cache.
+
+**[Timestep Embedding Tells: It's Time to Cache for Video Diffusion Model](https://arxiv.org/abs/2411.19108)**
+
+2024 · Liu et al.
+
+입력 변화량으로 Cache 재사용 시점을 정하는 TeaCache.
+
+**[xDiT: an Inference Engine for Diffusion Transformers (DiTs) with Massive Parallelism](https://arxiv.org/abs/2411.01738)**
+
+2024 · Fang et al.
+
+Sequence Parallel, PipeFusion, CFG 병렬화를 조합하는 DiT 추론 엔진.
+
 ### 공식 문서와 코드
 
 | 자료                                                                                                                                          | 학습 내용                       |
@@ -628,4 +1171,10 @@ Hopper의 TMA·WGMMA 비동기 실행과 FP8을 활용한 최적화.
 | [FlashAttention GitHub](https://github.com/Dao-AILab/flash-attention)                                                | 실제 CUDA Attention Kernel    |
 | [FlashMLA](https://github.com/deepseek-ai/FlashMLA)                                                                  | MLA 전용 고성능 Kernel           |
 | [Triton Fused Attention Tutorial](https://triton-lang.org/main/getting-started/tutorials/06-fused-attention.html)    | FlashAttention 계열 Triton 구현 |
-
+| [FLUX 참조 구현 (GitHub)](https://github.com/black-forest-labs/flux) | `DoubleStreamBlock`, 참조 Euler Sampler와 Timestep Shift |
+| [FLUX.1-dev 모델 카드](https://huggingface.co/black-forest-labs/FLUX.1-dev) | Guidance Distillation으로 학습한 12B Rectified Flow Transformer |
+| [FLUX.1-schnell 모델 카드](https://huggingface.co/black-forest-labs/FLUX.1-schnell) | 1~4 Step으로 생성하는 증류 모델 |
+| [Diffusers FLUX 문서](https://huggingface.co/docs/diffusers/main/en/api/pipelines/flux) | `FluxPipeline` 사용법과 Step 수·Guidance 설정 |
+| [Claude API Vision 문서](https://platform.claude.com/docs/en/build-with-claude/vision) | 이미지 Token 계산식과 해상도별 한도 (2026년 12월 기준) |
+| [Qwen2-VL-2B-Instruct 모델 카드](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct) | `min_pixels`·`max_pixels`로 이미지 Token 수 범위를 정하는 방법 |
+| [PyTorch `sdpa_kernel` 문서](https://docs.pytorch.org/docs/2.15/generated/torch.nn.attention.sdpa_kernel.html) | Attention 백엔드를 고정해 비교하는 방법 |
