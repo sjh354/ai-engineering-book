@@ -42,6 +42,7 @@ number-sections: false
 format:
   html:
     toc: true
+    css: styles.css
     fig-align: center
     include-in-header:
       text: |

@@ -1,0 +1,27 @@
+#quarto-document-content #title-block-header {
+  margin-block-end: 2.5rem;
+}
+
+#quarto-document-content p,
+#quarto-document-content li {
+  line-height: 1.75;
+}
+
+#quarto-document-content p {
+  margin-bottom: 1.25rem;
+}
+
+#quarto-content #quarto-document-content h2 {
+  margin-top: 4.5rem;
+  margin-bottom: 1.25rem;
+}
+
+#quarto-document-content h3 {
+  margin-top: 2.5rem;
+  margin-bottom: 1rem;
+}
+
+#quarto-document-content h4 {
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+}
