@@ -13,10 +13,13 @@ LLM을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스�
 ├── index.qmd       서문 (책의 첫 페이지)
 ├── chapters/       장 원고 01~26 (.qmd)
 ├── docs/           책 구성안, 집필 지침, 기호 표
+├── scripts/        publish.sh (빌드 결과를 GitHub Release로 게시)
 └── images/         챕터에 넣은 사진
 ```
 
 렌더링 결과인 `_book/`과 Quarto 캐시인 `.quarto/`는 Git에 넣지 않습니다.
+
+`scripts/publish.sh [태그]`는 `quarto render`로 빌드한 `_book/`을 `book.tar.gz`로 묶어 GitHub Release에 올립니다. 커밋하지 않은 변경이 있거나 HEAD가 원격에 없으면 멈춥니다. 태그를 생략하면 `YYYY.MM.DD-HHMM` 형식으로 만듭니다. sjh354.xyz 관리 화면의 Books에서 Sync를 누르면 이 Release가 `/books/ai-engineering-book/`에 반영됩니다.
 
 | 편 | 장 | 파일 |
 | --- | --- | --- |
