@@ -8,7 +8,8 @@ LLM을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스�
 
 ```
 .
-├── _quarto.yml     책 설정 (챕터 순서, HTML 형식, 공통 CSS)
+├── _quarto.yml     책 설정 (챕터 순서, HTML 형식, 도식·시뮬레이터 CSS)
+├── styles.css      본문 간격 CSS (제목 여백, 줄 간격, 문단 여백)
 ├── index.qmd       서문 (책의 첫 페이지)
 ├── chapters/       장 원고 01~26 (.qmd)
 ├── docs/           책 구성안, 집필 지침, 기호 표
