@@ -6,30 +6,25 @@ execute:
 # Chapter 12. 확장 모델 구조: Attention 변형, VLM, Diffusion {#sec-extended-architectures}
 
 
-대규모 학습 Job은 GPU를 많이 쓴다고 효율이 오르지 않는다. 통신과 데이터 대기가 늘면 GPU가 놀고, 장비가 하나만 고장 나도 수천 GPU의 Job이 멈추며, Scheduler가 GPU를 한꺼번에 내주지 않으면 시작조차 하지 못한다. 그래서 학습 Job은 만든 뒤에 측정하고, 데이터·장애·자원 문제를 계산으로 관리해야 한다.
+Transformer의 Attention은 Sequence 길이 $S$에 대해 $S\times S$ 점수 행렬을 만들고, Decode에서는 Context 전체의 KV Cache를 읽는다. Context가 길어지면 연산보다 메모리 이동과 KV Cache 크기가 먼저 한계에 닿는다. LLM이 이미지를 입력으로 받거나 이미지를 생성하면, 비용을 정하는 것도 텍스트 Token 수에서 이미지 Token 수와 반복 횟수로 바뀐다.
 
-이 장은 먼저 NCCL 벤치마크와 분산 Roofline, MFU와 Strong·Weak Scaling, Nsight Systems Profiling으로 학습 Job의 효율을 측정하는 방법을 다룬다. 이어서 DeepSpeed, Megatron-LM, TorchTitan 같은 분산 학습 Framework의 구조와 NCCL Hang을 살펴보고, 학습 데이터 Pipeline의 처리량과 재개 가능한 Sampling, Loss Spike와 Checkpoint 주기(Young·Daly 식), Slurm·Kubernetes·Ray의 Job Scheduling과 GPU 공유를 계산 예시와 함께 다룬다.
+이 장은 먼저 FlashAttention과 Online Softmax로 Attention의 메모리 이동을 줄이는 원리를 다루고, Sliding Window와 Local/Global 교차, Hybrid Linear Attention, DeepSeek Sparse Attention이 KV Cache와 연산량을 어떻게 줄이는지 비교한다. 이어서 VLM이 이미지를 Token으로 바꾸는 구조와 이미지 Token 비용을 계산하고, Diffusion과 Flow Matching의 Sampling을 ODE 적분으로 본 뒤 DiT의 구조와 Step 수·CFG가 추론 비용을 정하는 방식을 다룬다.
 
 이 장은 다음 장의 개념을 쓴다.
 
-- [@sec-gpu-roofline]: Roofline Model, GPU 메모리 대역폭과 연산 성능
-- [@sec-transformer]: Transformer의 Parameter 수와 Layer 구조
-- [@sec-llm-inference]: 학습 FLOPs의 $6P_mN_{\text{tok}}$ 근사와 MFU의 첫 소개
-- [@sec-training-basics]: Loss, Optimizer, Mixed Precision, 학습 Loop
-- [@sec-distributed-basics]: Collective 통신, 통신 비용 모델($\alpha$, $\beta$), NCCL
-- [@sec-data-parallelism]: DDP, ZeRO, FSDP와 Model State의 크기
-- [@sec-tensor-parallelism]: Tensor Parallelism과 Sequence Parallelism
-- [@sec-pipeline-parallelism]: Pipeline Parallelism과 Bubble
-- [@sec-multidimensional-parallelism]: DP, TP, PP를 함께 쓰는 설계
+- [@sec-gpu-roofline]: Roofline Model과 Arithmetic Intensity. Attention과 DiT 한 Step의 병목을 판단하는 데 쓴다.
+- [@sec-transformer]: Attention, MHA·GQA, Hidden 크기와 Layer 구조. Attention 변형과 DiT Block을 설명하는 데 쓴다.
+- [@sec-llm-inference]: KV Cache 크기와 Prefill·Decode의 차이. Local/Global KV Cache와 이미지 Token 비용 계산에 쓴다.
+- [@sec-cuda-triton]: Tiling, Kernel Fusion, Shared Memory. FlashAttention의 구현 원리에 쓴다.
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
-- 학습 Throughput(Tokens/s)에서 MFU를 어떻게 계산하고, Strong Scaling과 Weak Scaling의 효율은 어떻게 다른가?
-- 분산 학습에서 GPU가 노는 시간을 Nsight Systems Timeline에서 어떻게 찾는가?
-- Collective 호출 순서가 Rank마다 다르면 왜 Hang이 생기고, 어떤 도구로 원인 Rank를 찾는가?
-- 학습 데이터 Pipeline이 병목인지 어떻게 측정하고, 재시작 뒤에도 같은 Batch 순서를 어떻게 보장하는가?
-- GPU 수가 4배가 되면 Checkpoint 주기는 어떻게 바뀌고, Young·Daly 식으로 주기를 어떻게 구하는가?
-- Slurm과 Kubernetes에서 선점되는 Job이 Checkpoint를 저장하고 내려가려면 무엇을 계산해 두어야 하는가?
+- FlashAttention은 연산량을 거의 줄이지 않는데 왜 빠르고, Online Softmax는 Tile 단위로 어떻게 정확한 Softmax를 계산하는가?
+- Sliding Window와 Local/Global 교차, Linear Attention, Sparse Attention은 각각 KV Cache와 연산량의 무엇을 줄이는가?
+- VLM에서 이미지 한 장은 몇 Token이 되고, Projector와 해상도 처리 방식은 그 수를 어떻게 바꾸는가?
+- Diffusion과 Flow Matching의 Sampling은 왜 ODE 적분으로 볼 수 있고, Step 수를 줄이면 무엇이 달라지는가?
+- DiT 한 Step은 이미지 Token 수에 따라 Compute-bound와 Memory-bound 중 어디에 놓이는가?
+- Step 수와 CFG는 이미지 하나를 생성하는 비용을 몇 배로 바꾸는가?
 
 ```{ojs}
 //| output: false

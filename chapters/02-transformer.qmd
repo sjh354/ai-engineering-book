@@ -6,7 +6,7 @@ execute:
 # Chapter 2. Transformer 구조 {#sec-transformer}
 
 
-[@sec-gpu-roofline]에서는 GPU가 물리적으로 어떻게 연산을 수행하는지, [@sec-cuda-triton]에서는 CUDA와 Triton을 통해 그 하드웨어를 어떻게 효율적으로 활용하는지 공부했다.
+[@sec-gpu-roofline]에서는 GPU가 물리적으로 어떻게 연산을 수행하는지 공부했다. CUDA와 Triton으로 Kernel을 직접 작성해 그 하드웨어를 활용하는 방법은 심화편 [@sec-cuda-triton]에서 다룬다.
 
 이 장에서는 **실제로 LLM이 GPU에 어떤 연산을 요청하고, 왜 그러한 연산 구조를 가지며, 어디에서 성능 병목이 발생하는지** 공부한다.
 
@@ -1659,7 +1659,7 @@ hidden = F.silu(gate) * up
 
 이후 SiLU와 Elementwise Multiplication을 Fusion하면 중간 Activation의 메모리 이동을 줄일 수 있다.
 
-[@sec-cuda-triton]에서 배운 Kernel Fusion이 실제 LLM에서 적용되는 대표적인 사례다.
+Kernel Fusion(심화편 [@sec-cuda-triton])이 실제 LLM에서 적용되는 대표적인 사례다.
 
 ## 11. RMSNorm과 Residual Connection
 
@@ -1732,7 +1732,7 @@ GEMM의 $O(BSH^2)$와 비교하면 매우 작다.
 
 따라서 대부분의 경우 Memory-bound Kernel이다.
 
-[@sec-cuda-triton]에서 구현했던 Fused RMSNorm Kernel이 여기에서 사용된다.
+심화편 [@sec-cuda-triton]에서 구현하는 Fused RMSNorm Kernel이 여기에서 사용된다.
 
 ```python
 class RMSNorm(nn.Module):
@@ -2318,7 +2318,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 
 ### 과제 1. Mini LLM Inference Runtime
 
-- 목표: Transformer의 각 구성 요소를 직접 구현해 작은 LLM Inference Runtime으로 조립하고, KV Cache와 Attention 변형이 성능에 주는 영향을 측정한다. [@sec-gpu-roofline]과 [@sec-cuda-triton]에서 구현한 Kernel을 조합해 실제 모델을 실행하는 방향으로 발전시킨다.
+- 목표: Transformer의 각 구성 요소를 직접 구현해 작은 LLM Inference Runtime으로 조립하고, KV Cache와 Attention 변형이 성능에 주는 영향을 측정한다. [@sec-gpu-roofline]의 측정 방법과 심화편 [@sec-cuda-triton]에서 구현하는 Kernel을 조합해 실제 모델을 실행하는 방향으로 발전시킨다.
 - 준비물: PyTorch와 NVIDIA GPU 1개. Triton Fused Attention 실습에는 Triton이 필요하다.
 - 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
 - 확인할 결과: Cache 유무에 따른 Logit 일치 여부, Prefill과 Decode의 Latency, Context Length별 KV Cache 크기, Roofline 기반 성능 보고서
@@ -2469,7 +2469,7 @@ Top-p(Nucleus) Sampling을 제안한 논문이다.
 
 구현과 함께 공부하기 좋은 자료도 있다.
 
-이 중 Triton Fused Attention Tutorial에서는 [@sec-cuda-triton]에서 배운 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이 장의 Attention과 어떻게 결합되는지 확인할 수 있다.
+이 중 Triton Fused Attention Tutorial에서는 심화편 [@sec-cuda-triton]에서 다루는 Triton, Tiling, `tl.dot()`, Shared Memory, Software Pipelining이 이 장의 Attention과 어떻게 결합되는지 확인할 수 있다.
 
 | 자료                                                                                                                                          | 학습 내용                       |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |

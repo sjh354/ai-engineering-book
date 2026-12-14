@@ -12,8 +12,7 @@ execute:
 이 장은 다음 장의 개념을 쓴다.
 
 - [@sec-transformer]: Token Embedding과 Softmax Temperature. 대조 학습의 손실 함수와 Embedding 차원을 설명하는 데 쓴다.
-- [@sec-llm-inference]: Prefill과 Decode, KV Cache. 지연 예산에서 LLM이 첫 문장을 만드는 시간을 계산하는 데 쓴다.
-- [@sec-cluster-serving]: TTFT와 TPOT. 지연 예산의 항목을 정의하는 데 쓴다.
+- [@sec-llm-inference]: Prefill과 Decode, KV Cache, TTFT와 TPOT. 지연 예산의 항목을 정의하고 LLM이 첫 문장을 만드는 시간을 계산하는 데 쓴다.
 - [@sec-training-basics]: Cross-Entropy 손실과 Fine-tuning 방법의 선택. InfoNCE 손실과 Prompt 최적화 대 Fine-tuning의 판단에 쓴다.
 - [@sec-llm-api-rag]: Prompt Caching, Prompt Engineering, 기본 RAG(Chunking, Hybrid 검색, Reranking), Vector DB. 이 장의 모든 비용 계산과 검색 구성의 출발점이다.
 - [@sec-tools-agents]: Tool Calling과 Agent Loop. Agentic RAG의 검색 Tool 호출 구조에 쓴다.

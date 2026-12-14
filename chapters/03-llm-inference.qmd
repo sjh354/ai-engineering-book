@@ -7,7 +7,7 @@ execute:
 
 LLM은 Token을 하나씩 생성한다. 같은 모델이라도 입력을 한 번에 처리하는 Prefill과 Token을 하나씩 만드는 Decode는 병목이 다르고, 생성이 길어질수록 KV Cache가 메모리를 차지한다. 그래서 추론 비용을 줄이려면 먼저 Token 하나를 만드는 데 연산이 얼마나 들고 메모리를 얼마나 읽는지를 계산할 수 있어야 한다.
 
-이 장은 KV Cache와 Prefill·Decode의 차이에서 출발해 LLM 전체의 FLOPs와 메모리를 계산하고, Roofline Model로 Tokens/s의 상한을 구한다. 이어서 단일 장비에서 추론 비용을 줄이는 방법으로 Quantization과 Pruning을 다루고, 노트북·스마트폰 같은 기기에서 모델을 실행하는 On-device Inference를 같은 계산으로 분석한다. 마지막으로 답하기 전에 긴 추론 Token을 생성하는 Reasoning 모델이 비용과 지연시간을 어떻게 바꾸는지 계산한다.
+이 장은 KV Cache와 Prefill·Decode의 차이에서 출발해 LLM 전체의 FLOPs와 메모리를 계산하고, Roofline Model로 Tokens/s의 상한과 사용자가 보는 지연시간(TTFT, TPOT)을 구한다. 이어서 단일 장비에서 추론 비용을 줄이는 방법으로 Quantization과 Pruning을 다루고, 노트북·스마트폰 같은 기기에서 모델을 실행하는 On-device Inference를 같은 계산으로 분석한다. 마지막으로 답하기 전에 긴 추론 Token을 생성하는 Reasoning 모델이 비용과 지연시간을 어떻게 바꾸는지 계산한다.
 
 이 장은 다음 장의 개념을 쓴다.
 
@@ -1039,7 +1039,7 @@ viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cac
 }
 ```
 
-Layer=32, D=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
+Layer=32, Hidden=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
 
 #### 같은 GPU에서 본 Prefill과 Decode의 시간
 
@@ -1050,7 +1050,22 @@ Layer=32, D=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모�
 | Prefill (Prompt 2,048 Token) | $2P_mN_{\text{tok}}/71\text{T}\approx$ 462 ms | 약 17 ms | Compute |
 | Decode (Token 1개) | $2P_m/71\text{T}\approx$ 0.23 ms | 약 17 ms | Memory |
 
-Prefill은 Weight를 한 번 읽는 동안 2,048개 Token에 재사용하므로 Compute 시간이 Memory 시간의 약 27배다. Decode는 같은 Weight를 읽고 Token 하나만 계산하므로 Memory 시간이 Compute 시간의 약 76배다. 이 76배가 Ridge Point 75.9와 일치하는 것은 우연이 아니라 $M=1$일 때 $AI\approx1$이기 때문이다. 첫 Token이 나오기까지의 시간(TTFT)이 Prefill에, Token 사이의 간격(TPOT)이 Decode 한 Step에 대응하며, [@sec-cluster-serving]에서 이 지표들을 다룬다.
+Prefill은 Weight를 한 번 읽는 동안 2,048개 Token에 재사용하므로 Compute 시간이 Memory 시간의 약 27배다. Decode는 같은 Weight를 읽고 Token 하나만 계산하므로 Memory 시간이 Compute 시간의 약 76배다. 이 76배가 Ridge Point 75.9와 일치하는 것은 우연이 아니라 $M=1$일 때 $AI\approx1$이기 때문이다. 첫 Token이 나오기까지의 시간(TTFT)이 Prefill에, Token 사이의 간격(TPOT)이 Decode 한 Step에 대응한다. 두 지표는 다음 절에서 정의한다.
+
+### 5.8 사용자가 보는 지연시간: TTFT와 TPOT {#sec-infer-ttft-tpot}
+
+Prefill과 Decode는 병목이 다르므로, 사용자가 느끼는 지연시간도 두 값으로 나눠 잰다.
+
+- **TTFT**(Time To First Token): 요청이 도착한 뒤 첫 Token이 나올 때까지의 시간이다. Queue 대기, Prompt 전체의 Prefill, 첫 Token의 Sampling이 들어간다.
+- **TPOT**(Time Per Output Token): 첫 Token 이후 Token 하나가 나오는 평균 간격이다. Decode Step 하나의 시간에 해당한다.
+
+요청 하나의 출력 Token 수를 $N_{\text{out}}$, $i$번째 Token이 나온 시각을 $t_i$라 하면 다음과 같다.
+
+$$ TPOT=\frac{t_{N_{\text{out}}}-t_1}{N_{\text{out}}-1},\qquad T_{\text{E2E}}=TTFT+(N_{\text{out}}-1)\cdot TPOT $$
+
+$T_{\text{E2E}}$는 요청이 도착해서 마지막 Token이 나올 때까지의 시간이다. 앞의 RTX 3090 예에서 Queue 대기가 없다면 TTFT의 하한은 Prompt 2,048 Token의 Prefill 시간인 약 462 ms이고, TPOT의 하한은 Weight 16 GB를 한 번 읽는 시간인 약 17.1 ms다. 출력이 500 Token이면 $T_{\text{E2E}}\ge0.462+499\times0.0171\approx9.0$ s다. Prompt가 길어지면 TTFT가 늘고, 출력이 길어지면 TPOT를 곱하는 횟수가 는다. Streaming은 TTFT 뒤부터 Token을 보여 줄 뿐 $T_{\text{E2E}}$를 줄이지 않는다.
+
+Batch를 키우면 Weight 읽기를 여러 요청이 나눠 쓰므로 GPU 전체의 처리량은 늘지만([@sec-infer-batching-decode]), Decode Step 하나가 길어져 요청마다 TPOT가 늘어난다. 여러 요청이 동시에 들어올 때 Queue 대기와 SLO를 함께 고려해 GPU 수를 정하는 방법은 심화편 [@sec-cluster-serving]에서 다룬다.
 
 ## 6. Quantization과 Pruning
 

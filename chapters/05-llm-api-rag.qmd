@@ -13,9 +13,7 @@ LLM 애플리케이션의 대부분은 모델을 직접 학습하지 않고, 호
 
 - [@sec-gpu-roofline]: Arithmetic Intensity와 Memory-bound. Vector 검색이 Index를 읽는 속도에 묶이는 이유를 설명하는 데 쓴다.
 - [@sec-transformer]: Token Embedding과 Sampling. Embedding 모델과 Temperature를 설명하는 데 쓴다.
-- [@sec-llm-inference]: Prefill과 Decode, KV Cache, Quantization, Reasoning 모델의 비용. API 요금과 지연시간, 모델 크기별 메모리 계산에 쓴다.
-- [@sec-serving-engine]: Prefix Caching. API의 Prompt Caching과 Agent Loop의 입력 비용을 설명하는 데 쓴다.
-- [@sec-cluster-serving]: TTFT와 TPOT. 호출 하나의 지연시간 식에 쓴다.
+- [@sec-llm-inference]: Prefill과 Decode, KV Cache, TTFT와 TPOT, Quantization, Reasoning 모델의 비용. API 요금과 호출 하나의 지연시간, 모델 크기별 메모리 계산에 쓴다.
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
@@ -33,7 +31,7 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 
 ## 1. LLM API 사용과 비용 {#sec-rag-llm-api-cost}
 
-LLM을 애플리케이션에 넣는 가장 단순한 방법은 호스팅된 모델의 HTTP API를 호출하는 것이다. 요청 하나를 보내고 응답 하나를 받는 구조는 단순하지만, 비용은 요청마다 보낸 Token 수와 받은 Token 수로 정해지고, 처리량은 Rate Limit이 제한하며, 응답이 끝날 때까지 걸리는 시간은 [@sec-cluster-serving]에서 다룬 TTFT와 TPOT가 정한다. 이 절은 API 요청의 구조에서 출발해 Token 단위 과금, Streaming, Rate Limit, Prompt Caching, Batch API가 각각 비용과 지연시간을 어떻게 바꾸는지 계산한다.
+LLM을 애플리케이션에 넣는 가장 단순한 방법은 호스팅된 모델의 HTTP API를 호출하는 것이다. 요청 하나를 보내고 응답 하나를 받는 구조는 단순하지만, 비용은 요청마다 보낸 Token 수와 받은 Token 수로 정해지고, 처리량은 Rate Limit이 제한하며, 응답이 끝날 때까지 걸리는 시간은 [@sec-infer-ttft-tpot]에서 정의한 TTFT와 TPOT가 정한다. 이 절은 API 요청의 구조에서 출발해 Token 단위 과금, Streaming, Rate Limit, Prompt Caching, Batch API가 각각 비용과 지연시간을 어떻게 바꾸는지 계산한다.
 
 ### 1.1 Message 구조
 
@@ -113,7 +111,7 @@ Streaming을 켜면 서버가 전체 답이 완성될 때까지 기다리지 않
 
 중간에 `ping` 이벤트가 섞일 수 있고, 과부하일 때는 스트림 안에서 `overloaded_error` 이벤트가 올 수 있다. 스트림이 시작된 뒤에는 HTTP 상태 코드로 오류를 알릴 수 없으므로, 오류는 상태 코드가 아니라 이벤트로 도착한다. 클라이언트는 이벤트의 `type`을 보고 오류를 처리해야 하고, 중간에 끊긴 응답을 완전한 답으로 취급하면 안 된다.
 
-Streaming은 총 생성 시간을 줄이지 않는다. 사용자가 첫 글자를 보기까지의 시간만 TTFT로 줄인다. [@sec-cluster-serving]의 식으로 호출 하나의 지연시간은 다음과 같다.
+Streaming은 총 생성 시간을 줄이지 않는다. 사용자가 첫 글자를 보기까지의 시간만 TTFT로 줄인다. [@sec-infer-ttft-tpot]의 식으로 호출 하나의 지연시간은 다음과 같다.
 
 $$ T_{\text{LLM}} = TTFT+(N_{\text{out}}-1)\cdot TPOT $$
 
@@ -294,7 +292,7 @@ $C_0=2{,}000$, $m=1{,}000$, $T=20$이면 누적 입력은 $20\times2{,}000+1{,}0
 
 ## 2. Prefix Cache를 고려한 비용
 
-위 식은 매 호출의 입력 전체를 새로 처리한다고 가정한다. 하지만 History를 뒤에 덧붙이기만 하는 Agent Loop에서는 호출 $t$의 입력 앞부분 $C_{t-1}$이 직전 호출의 입력과 완전히 같다. [@sec-serving-engine]의 Prefix Caching 절에서 본 것처럼 이 부분의 KV Cache를 재사용하면, 새로 Prefill하는 양은 호출마다 $m$ Token뿐이다. API 과금도 재사용된 Prefix에는 일반 입력 단가 $c_{\text{in}}$보다 낮은 Cached Input 단가 $c_{\text{cached}}$를 적용하는 경우가 많다.
+위 식은 매 호출의 입력 전체를 새로 처리한다고 가정한다. 하지만 History를 뒤에 덧붙이기만 하는 Agent Loop에서는 호출 $t$의 입력 앞부분 $C_{t-1}$이 직전 호출의 입력과 완전히 같다. 심화편 [@sec-serving-engine]의 Prefix Caching 절에서 다루듯이 이 부분의 KV Cache를 재사용하면, 새로 Prefill하는 양은 호출마다 $m$ Token뿐이다. API 과금도 재사용된 Prefix에는 일반 입력 단가 $c_{\text{in}}$보다 낮은 Cached Input 단가 $c_{\text{cached}}$를 적용하는 경우가 많다.
 
 첫 호출은 Cache Miss라고 하면 $T$번 호출의 입력 비용은,
 
@@ -787,7 +785,7 @@ viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "�
 
 ### 5.2 Agent Latency와 Model Serving의 관계
 
-[@sec-cluster-serving]에서 배운 TTFT와 TPOT를 다시 사용하자.
+[@sec-infer-ttft-tpot]에서 정의한 TTFT와 TPOT를 다시 사용하자.
 
 LLM 호출 하나의 지연 시간은 대략,
 
