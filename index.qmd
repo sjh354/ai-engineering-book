@@ -1,45 +1,69 @@
 # 서문 {.unnumbered}
 
-이 책은 대규모 언어 모델(LLM)을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스템 지식을 정리한 AI Engineer 학습 노트입니다. GPU 하드웨어에서 출발해 커널, Transformer 연산, 서빙 엔진, 분산 학습, 모델 경량화와 특화를 거쳐 Multi-Agent 시스템까지 아래 계층에서 위 계층으로 쌓아 올리는 순서로 구성했습니다.
+이 책은 대규모 언어 모델(LLM)을 이해하고, 서비스로 만들고, 학습·경량화·확장하는 데 필요한 지식을 정리한 AI Engineer 학습 노트입니다. GPU 한 장의 성능 상한에서 출발해 Transformer 연산과 추론 비용을 계산하고, LLM API·RAG·Agent로 서비스를 만들고 평가하는 데까지를 기초편에서 다룹니다. 심화편에서는 CUDA Kernel, Serving Engine, 분산 학습, 클러스터 Serving, 모델 적응, Multi-Agent와 Agent 운영처럼 규모를 늘리거나 내부를 직접 고치는 주제를 다룹니다.
 
 각 장은 개념을 설명하는 데서 끝나지 않고, 수식으로 비용을 계산하고, PyTorch·CUDA·Triton 코드로 구현하고, 실제 시스템(vLLM, SGLang, Megatron-LM, DeepSpeed, NCCL 등)이 그 문제를 어떻게 푸는지까지 다룹니다.
 
-## 다루는 내용
+## 책의 구성
 
-**0장. 학습 과정 개요**
+기초편 10개 장은 "GPU 한 장, 모델 하나, Agent 하나, 이미 주어진 가중치"라는 범위 안에서 동작 원리를 이해하고, 기존 모델·API·도구로 서비스를 만들고 평가하는 데 필요한 내용을 모았습니다. 심화편 16개 장은 그 범위를 벗어나는 내용을 모았습니다. 내부를 직접 구현하거나 고치는 주제(CUDA Kernel, Serving Engine), 여러 GPU·여러 Replica·여러 Agent로 규모를 늘리는 주제(Parallelism, 클러스터 Serving, Multi-Agent), 가중치를 바꾸는 기법을 설계하는 주제(Knowledge Distillation, Post-training), Production 운영에서만 생기는 주제(보안, 규제, Tracing)가 여기에 속합니다.
 
-책 전체의 학습 지도입니다. 각 분야가 어떤 문제를 해결하려고 하는지, 어떤 순서로 공부하면 좋은지를 정리합니다.
+## 학습 지도
 
-**1~3장. GPU와 Transformer 연산의 기초**
+### 기초편
 
-- 1장: GPU 아키텍처, 메모리 계층, Roofline Model로 연산이 Compute-bound인지 Memory-bound인지 판단하는 방법
-- 2장: CUDA 컴파일 과정과 Kernel 실행 원리, Memory Coalescing, Tensor Core, Triton으로 Kernel 직접 작성하기
-- 3장: Attention, MHA·MQA·GQA·MLA, RoPE, SwiGLU, KV Cache, Prefill과 Decode까지 Transformer 내부 연산
+| 장 | 해결하려는 문제 |
+|---|---|
+| [@sec-gpu-roofline] | 이 연산은 왜 느린가? 연산 성능과 메모리 대역폭 중 무엇이 병목인가? |
+| [@sec-transformer] | LLM의 Forward 경로는 어떤 연산으로 이루어지고, 각 Tensor의 Shape는 어떻게 바뀌는가? |
+| [@sec-llm-inference] | Token 하나를 만드는 데 연산과 메모리가 얼마나 들고, 한 장비에서 추론 비용을 어떻게 줄이는가? |
+| [@sec-training-basics] | 모델은 어떻게 학습되고, Prompt·RAG·Fine-tuning 중 무엇으로 모델을 적응시킬 것인가? |
+| [@sec-llm-api-rag] | LLM API와 Prompt, 검색을 조합해 애플리케이션을 만들 때 비용과 지연시간은 어떻게 정해지는가? |
+| [@sec-tools-agents] | Tool Calling과 Agent Loop는 어떻게 동작하고, 단일 Agent의 Context를 어떻게 관리하는가? |
+| [@sec-software-basics] | LLM 기능을 신뢰할 수 있는 서비스로 제공하려면 Backend·테스트·배포를 어떻게 갖추는가? |
+| [@sec-coding-agents] | 코딩 에이전트에게 작업을 맡기고 결과를 검증하려면 어떻게 일해야 하는가? |
+| [@sec-evaluation] | LLM 기능의 품질을 어떻게 수치로 판단하고, 실패 사례를 개선으로 연결하는가? |
+| [@sec-product] | 품질·비용·지연 Trade-off를 기준으로 AI 기능의 범위를 어떻게 정하고, 팀에 어떻게 전달하는가? |
 
-**4장. Model Serving**
+### 심화편
 
-vLLM·SGLang 같은 서빙 엔진의 내부 구조를 다룹니다. PagedAttention, Continuous Batching, Prefix Caching, Speculative Decoding, Prefill-Decode Disaggregation과 서빙 성능 지표를 설명합니다.
+심화편은 처음부터 끝까지 순서대로 읽는 구성이 아니라, 아래 4개 묶음 가운데 필요한 묶음을 골라 읽는 구성입니다.
 
-**5~10장. 분산 학습과 Parallelism**
+| 묶음 | 장 | 해결하려는 문제 |
+|---|---|---|
+| 단일 GPU 성능과 Serving | [@sec-cuda-triton] | 병목이 되는 연산을 Kernel로 직접 빠르게 만들려면? |
+| | [@sec-extended-architectures] | Attention 변형, VLM, Diffusion 모델의 구조와 비용은 어떻게 다른가? |
+| | [@sec-serving-engine] | Serving Engine은 KV Cache와 Batch를 어떻게 관리해 처리량을 높이는가? |
+| | [@sec-cluster-serving] | 여러 GPU와 Replica로 Serving을 확장할 때 GPU 대수와 Token 단가를 어떻게 산정하는가? |
+| 분산 학습 | [@sec-distributed-basics] | GPU 사이에서 데이터를 얼마나 빨리 주고받을 수 있는가? |
+| | [@sec-data-parallelism] | Gradient와 Model State를 여러 GPU에 나누면 메모리와 통신량은 어떻게 바뀌는가? |
+| | [@sec-tensor-parallelism] | Layer 하나의 행렬 연산을 여러 GPU에서 계산하려면? |
+| | [@sec-pipeline-parallelism] | 모델의 Layer들을 여러 GPU에 나눠 실행할 때 Bubble을 어떻게 줄이는가? |
+| | [@sec-expert-parallelism] | MoE의 Expert를 여러 GPU에 배치할 때 통신과 부하 불균형을 어떻게 다루는가? |
+| | [@sec-multidimensional-parallelism] | 여러 Parallelism을 조합해 주어진 모델과 클러스터에 맞는 구성을 어떻게 설계하는가? |
+| | [@sec-distributed-operations] | 대규모 학습 Job의 효율을 어떻게 측정하고, 장애·데이터·자원 문제를 어떻게 다루는가? |
+| 모델 적응 | [@sec-knowledge-distillation] | 작은 모델로 큰 모델의 성능을 재현하려면? |
+| | [@sec-model-specialization] | 기존 능력을 유지하면서 모델을 특화하고, Post-training으로 성능을 높이려면? |
+| 애플리케이션과 Agent | [@sec-advanced-llm-apps] | 기본 RAG와 Prompt로 해결되지 않는 품질 문제를 어떻게 개선하고, 이미지·음성 입력을 어떻게 다루는가? |
+| | [@sec-multi-agent] | 여러 Agent로 작업을 나누는 구조는 언제 타당하고, 그 비용과 성공률을 어떻게 평가하는가? |
+| | [@sec-agent-operations] | Agent를 Production에서 안전하게 실행하고 품질을 계속 관찰하려면? |
 
-- 5장: NVLink·InfiniBand 같은 연결 구조, Collective Communication, Ring All-Reduce, NCCL 내부 구조
-- 6장: Data Parallelism, DDP, ZeRO, FSDP와 Activation Checkpointing
-- 7장: Megatron-LM 방식의 Tensor Parallelism과 Sequence Parallelism
-- 8장: GPipe, 1F1B, Zero Bubble 등 Pipeline Parallelism 스케줄
-- 9장: Mixture of Experts의 Router와 Expert Parallelism의 All-to-All 통신
-- 10장: 여러 Parallelism을 조합하는 3D·다차원 설계, Context Parallelism, MFU와 전략 탐색
+### 성능 문제를 계층별로 진단하기
 
-**11~12장. 모델 경량화와 특화**
+LLM 서비스가 느리거나 비쌀 때 원인은 한 계층에만 있지 않습니다. 위 계층에서 아래 계층으로 내려가며 다음 질문을 확인하면, 이 책의 어느 장을 펼쳐야 하는지 정할 수 있습니다.
 
-- 11장: Knowledge Distillation의 원리(Temperature, KL Divergence)부터 On-policy·Reasoning Distillation까지
-- 12장: 특정 분야에 특화하면서 기존 능력을 잃지 않는 방법(EWC, LoRA, Model Merging, TIES, DARE)
-
-**13장. AI Swarm과 Multi-Agent 시스템**
-
-여러 Agent가 협업하는 시스템의 Orchestration, Task Routing, Agent 간 통신, Context Engineering, Multi-Agent Debate, 실제 프레임워크를 다룹니다.
+- Agent가 불필요하게 많은 LLM 호출을 하는가? ([@sec-tools-agents], [@sec-multi-agent])
+- Router가 필요 이상으로 큰 모델을 고르는가? ([@sec-llm-api-rag])
+- Context가 지나치게 커졌는가? ([@sec-tools-agents], [@sec-llm-api-rag])
+- Serving Scheduler가 GPU를 효율적으로 쓰지 못하는가? ([@sec-serving-engine], [@sec-cluster-serving])
+- GPU 사이의 통신이 병목인가? ([@sec-distributed-basics], [@sec-distributed-operations])
+- Attention이나 GEMM Kernel의 Arithmetic Intensity가 낮은가? ([@sec-gpu-roofline], [@sec-cuda-triton], [@sec-extended-architectures])
+- 메모리 대역폭이 포화되었는가? ([@sec-gpu-roofline], [@sec-llm-inference])
 
 ## 읽는 방법
 
-- 처음 읽는다면 0장에서 전체 지도를 보고 1~3장을 먼저 읽습니다. 4장 이후는 1~3장의 개념을 전제로 합니다.
-- 6~10장의 Parallelism은 5장에서 설명한 통신 비용 모델을 계속 사용하므로 5장을 먼저 읽는 것이 좋습니다.
+- 기초편은 번호 순서대로 읽는 것을 전제로 했습니다. 1장의 Roofline Model과 2장의 Transformer 구조를 3장이 사용하고, 5장과 6장은 3장의 Prefill·Decode와 KV Cache로 API 비용과 지연시간을 계산합니다.
+- 심화편은 묶음 안에서 번호 순서대로 읽습니다. 다만 13장은 11장 없이도 읽을 수 있습니다.
+- 묶음 사이에 의존하는 장도 있습니다. 21장은 13장을 전제로 하고, 여러 GPU로 모델 하나를 나누는 절은 분산 학습 묶음의 14장과 16~19장을 사용합니다. 23장의 Reinforcement Learning 절은 Rollout 생성에 13장의 추론 엔진과 14장의 분산 학습을 사용하고, 22장의 Distillation 평가를 이어받습니다.
+- 각 장의 도입부에 그 장이 사용하는 앞 장의 개념과, 장을 읽은 뒤 답할 수 있어야 하는 질문을 적었습니다. 장 끝에는 핵심 정리, 이해도 확인, 실습 프로젝트, 참고 자료가 있습니다.
 - 본문 곳곳에 값을 바꿔 볼 수 있는 시뮬레이터가 있습니다. 브라우저에서 바로 실행됩니다.
