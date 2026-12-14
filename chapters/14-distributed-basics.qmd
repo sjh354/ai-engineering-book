@@ -1728,7 +1728,7 @@ $$ 64\times10\mu s=0.64ms $$
 - **One-shot:** 각 GPU가 모든 Peer의 Buffer를 NVLink P2P로 직접 읽어 한 단계에 합산한다. 시간은 $\alpha+\frac{(N-1)M}{B}$다.
 - **Two-shot:** Reduce-Scatter와 All-Gather를 두 단계로 수행한다. 시간은 $2\alpha+2\frac{N-1}{N}\frac{M}{B}$다.
 
-여기서 $N$은 TP Size, $M$은 메시지 크기, $B$는 단방향 대역폭이다. TP=4, Hidden 4,096, BF16, 8KiB 메시지, NVLink 450GB/s, $\alpha=1.5\mu s$를 같은 $\alpha$로 두고 비교하면 다음과 같다.
+여기서 $N$은 All-Reduce에 참여하는 GPU 수로, 이 절에서는 TP degree $T$와 같다. $M$은 메시지 크기, $B$는 단방향 대역폭이다. TP=4, Hidden 4,096, BF16, 8KiB 메시지, NVLink 450GB/s, $\alpha=1.5\mu s$를 같은 $\alpha$로 두고 비교하면 다음과 같다.
 
 | 알고리즘 | TP=4 | TP=8 |
 | --- | --- | --- |

@@ -481,9 +481,9 @@ $$ \mathcal L_{\text{balance}}=E $$
 
 가 된다.
 
-여기서 $f_e$는 Top-K 선택 결과를 센 값이라 미분할 수 없고, $P_e$는 Router 확률이라 미분 가능하다. $\mathcal L_{\text{balance}}=E\sum_e f_eP_e$는 Dispatch 분포 $f$와 평균 Router 확률 $P$의 내적이다. 일반적으로 $f_e=P_e$는 성립하지 않는다. 예를 들어 $f$가 Expert 0에만, $P$가 Expert 1에만 집중되면 Loss는 0이 될 수 있다.
+여기서 $f_e$는 Top-K 선택 결과를 센 값이라 미분할 수 없고, $P_e$는 Router 확률이라 미분 가능하다. $\mathcal L_{\text{balance}}=E\sum_e f_eP_e$는 Dispatch 분포 $(f_e)$와 평균 Router 확률 $(P_e)$의 내적이다. 일반적으로 $f_e=P_e$는 성립하지 않는다. 예를 들어 $f_e$가 Expert 0에만, $P_e$가 Expert 1에만 집중되면 Loss는 0이 될 수 있다.
 
-$f_e\approx P_e$인 국소 영역에서만 $E\sum_eP_e^2\ge1$ (Cauchy-Schwarz)이고, 모든 $P_e=1/E$일 때 등호다. 즉 균등 Routing은 이 근사 아래에서 최솟값 1을 갖는다. 일반적으로는 $f$와 $P$가 어긋날 수 있으므로 이 Loss만으로 균등 Load가 보장되지는 않는다. 이 Loss가 직접 줄이는 것은 과부하 Expert의 Router 확률이고, Capacity·z-loss·Bias 기반 균형이 함께 쓰이는 이유다. Top-K Collapse로 같은 $K$개 Expert에 $f_e=P_e=1/K$가 몰리면 값은 $E/K$가 된다. Top-1($K=1$)이면 $E$, Top-2($K=2$)이면 $E/2$다.
+$f_e\approx P_e$인 국소 영역에서만 $E\sum_eP_e^2\ge1$ (Cauchy-Schwarz)이고, 모든 $P_e=1/E$일 때 등호다. 즉 균등 Routing은 이 근사 아래에서 최솟값 1을 갖는다. 일반적으로는 $f_e$와 $P_e$가 어긋날 수 있으므로 이 Loss만으로 균등 Load가 보장되지는 않는다. 이 Loss가 직접 줄이는 것은 과부하 Expert의 Router 확률이고, Capacity·z-loss·Bias 기반 균형이 함께 쓰이는 이유다. Top-K Collapse로 같은 $K$개 Expert에 $f_e=P_e=1/K$가 몰리면 값은 $E/K$가 된다. Top-1($K=1$)이면 $E$, Top-2($K=2$)이면 $E/2$다.
 
 ### 5.3 Gradient는 어떻게 흐르는가?
 

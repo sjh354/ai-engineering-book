@@ -245,17 +245,17 @@ Weight 메모리와 GEMM 연산량은 각각 1/4로 줄어든다. 입력 Activat
 
 Loss에 대한 출력 Gradient를 $G_i$라고 하자.
 
-$$ G_i=\frac{\partial L}{\partial Y_i} $$
+$$ G_i=\frac{\partial \mathcal L}{\partial Y_i} $$
 
 각 GPU의 Weight Gradient는 다음과 같다.
 
-$$ \frac{\partial L}{\partial W_i} =X^\top G_i $$
+$$ \frac{\partial \mathcal L}{\partial W_i} =X^\top G_i $$
 
 이 연산은 GPU 내부에서 독립적으로 수행할 수 있다.
 
 하지만 Input Gradient는 다르다.
 
-$$ \frac{\partial L}{\partial X} =\sum_{i=0}^{T-1}G_iW_i^\top $$
+$$ \frac{\partial \mathcal L}{\partial X} =\sum_{i=0}^{T-1}G_iW_i^\top $$
 
 각 GPU는 전체 Input Gradient의 일부 기여분만 계산할 수 있다.
 
@@ -346,9 +346,9 @@ GPU 0과 GPU 1 모두 최종적으로 동일한 결과를 보유하게 된다.
 
 출력 Gradient $G$는 모든 GPU에 동일하게 존재한다.
 
-$$ \frac{\partial L}{\partial W_i}=X_i^\top G $$
+$$ \frac{\partial \mathcal L}{\partial W_i}=X_i^\top G $$
 
-$$ \frac{\partial L}{\partial X_i}=GW_i^\top $$
+$$ \frac{\partial \mathcal L}{\partial X_i}=GW_i^\top $$
 
 각 GPU는 자신의 Input Gradient만 계산하면 된다.
 
@@ -836,7 +836,7 @@ SP를 켜면 이 두 자리의 연산이 All-Gather·Reduce-Scatter 쌍으로 �
 
 왜 All-Reduce의 Backward가 Identity일까?
 
-논리적인 Loss $L$은 하나이고 모든 Rank가 같은 $Y$로 같은 $L$을 계산한다. $Y=\sum_iP_i$이므로 $\partial L/\partial P_i=\partial L/\partial Y$이고, 각 Rank는 이미 $\partial L/\partial Y$를 온전히 가지고 있으므로 더할 것이 없다. 따라서 Backward는 Identity다. 만약 Rank마다 Loss를 따로 두고 $T$개를 합하면 Gradient가 $T$배가 되므로, 복제 의미론에서는 그렇게 정의하지 않는다. $f$는 반대로 입력 $X$가 $T$개 경로에서 쓰이므로 다변수 연쇄 법칙에 따라 Gradient를 더해야 하고, 이것이 All-Reduce다. [@sec-tp-dtensor-layout]의 DTensor도 같은 규칙을 `Partial → Replicate` 변환으로 표현한다([@sec-tp-dtensor-layout]).
+논리적인 Loss $\mathcal L$은 하나이고 모든 Rank가 같은 $Y$로 같은 $\mathcal L$을 계산한다. $Y=\sum_iP_i$이므로 $\partial \mathcal L/\partial P_i=\partial \mathcal L/\partial Y$이고, 각 Rank는 이미 $\partial \mathcal L/\partial Y$를 온전히 가지고 있으므로 더할 것이 없다. 따라서 Backward는 Identity다. 만약 Rank마다 Loss를 따로 두고 $T$개를 합하면 Gradient가 $T$배가 되므로, 복제 의미론에서는 그렇게 정의하지 않는다. $f$는 반대로 입력 $X$가 $T$개 경로에서 쓰이므로 다변수 연쇄 법칙에 따라 Gradient를 더해야 하고, 이것이 All-Reduce다. [@sec-tp-dtensor-layout]의 DTensor도 같은 규칙을 `Partial → Replicate` 변환으로 표현한다([@sec-tp-dtensor-layout]).
 
 이를 직접 PyTorch로 구현하면 다음과 같다.
 
@@ -2580,7 +2580,7 @@ TP Size가 커질수록 $I_{\text{network}}$가 작아지므로, TP는 $B_{\text
 ::: {.callout-tip collapse="true" title="정답과 해설"}
 정답: $T$배가 된다
 
-해설([@sec-tp-megatron-f-g]): $g$의 Forward는 복제된 출력을 만들고, 각 Rank는 같은 Loss $L$을 계산한다. Backward에서 다시 All-Reduce하면 $\partial L/\partial Y$를 $T$번 더하게 되어 Gradient가 $T$배가 된다. 그래서 $g$의 Backward는 Identity다.
+해설([@sec-tp-megatron-f-g]): $g$의 Forward는 복제된 출력을 만들고, 각 Rank는 같은 Loss $\mathcal L$을 계산한다. Backward에서 다시 All-Reduce하면 $\partial \mathcal L/\partial Y$를 $T$번 더하게 되어 Gradient가 $T$배가 된다. 그래서 $g$의 Backward는 Identity다.
 
 :::
 

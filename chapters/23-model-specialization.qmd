@@ -1024,11 +1024,11 @@ $$ p_\theta^\tau=\operatorname{softmax}(z_\theta/\tau) $$
 
 Forward KL은 다음과 같다.
 
-$$ D_{KL}(p_0^\tau\|p_\theta^\tau) = \sum_v p_{0,v}^\tau \log\frac{p_{0,v}^\tau}{p_{\theta,v}^\tau} $$
+$$ D_{KL}(p_0^\tau\|p_\theta^\tau) = \sum_i p_{0,i}^\tau \log\frac{p_{0,i}^\tau}{p_{\theta,i}^\tau} $$
 
 Student Logit에 대해 미분하면,
 
-$$ \boxed{ \frac{\partial(\tau^2D_{KL})} {\partial z_{\theta,v}} = \tau(p_{\theta,v}^\tau-p_{0,v}^\tau) } $$
+$$ \boxed{ \frac{\partial(\tau^2D_{KL})} {\partial z_{\theta,i}} = \tau(p_{\theta,i}^\tau-p_{0,i}^\tau) } $$
 
 Temperature가 1이면 Teacher와 Student의 확률 차이가 그대로 Gradient가 된다.
 
@@ -1933,11 +1933,11 @@ Teacher Forward는,
 
 $$ F_{\text{teacher}}\approx2P_m $$
 
-일반 데이터가 전체 Student 학습 토큰의 $\rho$만큼이고 해당 데이터에만 Teacher Forward를 수행한다면, Student가 처리한 전체 Token 수를 $N$이라 할 때
+일반 데이터가 전체 Student 학습 토큰의 $\rho$만큼이고 해당 데이터에만 Teacher Forward를 수행한다면, Student가 처리한 전체 Token 수를 $N_{\text{tok}}$이라 할 때
 
-$$ F_{\text{total}} \approx 4P_mN+2P_m(\rho N) = (4+2\rho)P_mN $$
+$$ F_{\text{total}} \approx 4P_mN_{\text{tok}}+2P_m(\rho N_{\text{tok}}) = (4+2\rho)P_mN_{\text{tok}} $$
 
-이다. 여기서 $\rho$는 [@sec-spec-replay-basic]의 표에 나온 **Batch 혼합 비율**이고, $N$은 전문 데이터와 일반 데이터를 합친 Student Token 수다. [@sec-spec-integrated-training-step]의 코드처럼 Loss 가중치를 쓰면 $\rho$는 데이터 비율이 아니므로, 연산량을 계산할 때는 코드의 `lambda_replay`가 아니라 실제 Token 수의 비율을 넣어야 한다. 실습 프로젝트의 "기록해야 할 성능 지표" 절이 "총 학습 토큰 고정"과 "전문 데이터 노출량 고정"을 구분하라고 한 이유도 여기에 있다.
+이다. 여기서 $\rho$는 [@sec-spec-replay-basic]의 표에 나온 **Batch 혼합 비율**이고, $N_{\text{tok}}$은 전문 데이터와 일반 데이터를 합친 Student Token 수다. [@sec-spec-integrated-training-step]의 코드처럼 Loss 가중치를 쓰면 $\rho$는 데이터 비율이 아니므로, 연산량을 계산할 때는 코드의 `lambda_replay`가 아니라 실제 Token 수의 비율을 넣어야 한다. 실습 프로젝트의 "기록해야 할 성능 지표" 절이 "총 학습 토큰 고정"과 "전문 데이터 노출량 고정"을 구분하라고 한 이유도 여기에 있다.
 
 실제 FLOPs에는 Attention, Adapter 연산, Activation Checkpointing의 Recomputation 등이 추가된다.
 
@@ -2197,7 +2197,9 @@ flowchart LR
 
 Loss를 계산할 때 Tool 출력 Token은 Policy가 만든 것이 아니므로 Mask하고, 모델이 생성한 Token에만 Policy Gradient를 적용한다.
 
-$$ \nabla_\theta J=\mathbb E_{\tau\sim\pi_\theta}\left[\sum_{t\in\text{model tokens}}\nabla_\theta\log\pi_\theta(a_t\mid h_t)\,A(\tau)\right] $$
+$$ \nabla_\theta J=\mathbb E_{\xi\sim\pi_\theta}\left[\sum_{t\in\text{model tokens}}\nabla_\theta\log\pi_\theta(a_t\mid h_t)\,A(\xi)\right] $$
+
+$\xi$는 Trajectory 하나, $A(\xi)$는 그 Trajectory의 Advantage다. 이 장에서 $\tau$는 Temperature로 쓰므로 Trajectory에는 쓰지 않는다.
 
 Reward는 Test 통과, 정답 일치, Format 준수처럼 자동으로 검증 가능한 신호를 쓴다. Turn이 여러 개면 어느 Turn의 행동이 최종 Reward에 기여했는지 나누는 Credit Assignment가 필요하며, [@sec-spec-credit-assignment-problem]의 Counterfactual Baseline이나 GRPO의 Group-relative Advantage를 쓸 수 있다. GRPO는 같은 Prompt로 $G$개의 Trajectory를 Sampling하고, 각 Trajectory의 Reward를 Group 평균과 비교해 $A_i=(r_i-\bar r)/\sigma_r$로 Advantage를 만든다. Critic 없이 동작하므로 LLM에 적용하기 쉽다.
 

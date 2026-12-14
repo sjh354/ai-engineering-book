@@ -2740,21 +2740,21 @@ Arithmetic Intensity는 이상적으로 3배 증가한다.
 
 Kernel 하나를 실행하는 데 고정 오버헤드가 존재한다고 하자.
 
-이를 $\tau$라고 하면 단순 모델에서
+이를 $t_{\text{launch}}$라고 하면 단순 모델에서
 
-$$ t_{\text{unfused}} \approx3\tau+\frac{24N}{BW} $$
+$$ t_{\text{unfused}} \approx3t_{\text{launch}}+\frac{24N}{BW} $$
 
-$$ t_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
+$$ t_{\text{fused}} \approx t_{\text{launch}}+\frac{8N}{BW} $$
 
 Fusion은 데이터 이동량뿐 아니라 Kernel Launch 횟수도 줄일 수 있다.
 
 작은 Tensor에서는 Launch Overhead의 감소가 특히 중요할 수 있다.
 
-$\tau$는 GPU Kernel Launch 기준 약 3~5 μs이고, PyTorch Eager에서 연산 하나를 발행하는 CPU Overhead는 약 5~20 μs다. 후자는 GPU가 놀고 있어도 CPU가 다음 연산을 준비하느라 생기는 비용이다. $\tau=5$ μs, $BW=1$ TB/s를 넣으면 Launch Overhead 절감 $2\tau$와 메모리 이동 절감 $16N/BW$가 같아지는 원소 수는
+$t_{\text{launch}}$는 GPU Kernel Launch 기준 약 3~5 μs이고, PyTorch Eager에서 연산 하나를 발행하는 CPU Overhead는 약 5~20 μs다. 후자는 GPU가 놀고 있어도 CPU가 다음 연산을 준비하느라 생기는 비용이다. $t_{\text{launch}}=5$ μs, $BW=1$ TB/s를 넣으면 Launch Overhead 절감 $2t_{\text{launch}}$와 메모리 이동 절감 $16N/BW$가 같아지는 원소 수는
 
-$$ N^*=\frac{2\tau BW}{16}\approx6.3\times10^5 $$
+$$ N^*=\frac{2t_{\text{launch}} BW}{16}\approx6.3\times10^5 $$
 
-이다. FP32라면 약 2.5 MB보다 작은 Tensor에서는 Fusion의 이득 가운데 Launch Overhead 감소가 더 크고, 그보다 크면 메모리 이동량 감소가 더 크다. [@sec-kernel-torch-compile-comparison]에서 쓰는 $N=2^{24}$(FP32 64 MiB) 예에서는 Unfused가 $3\tau+24N/BW\approx0.42$ ms, Fused가 $\tau+8N/BW\approx0.14$ ms로 약 3배 차이가 날 것으로 예상한다. 실제 값은 측정으로 확인한다.
+이다. FP32라면 약 2.5 MB보다 작은 Tensor에서는 Fusion의 이득 가운데 Launch Overhead 감소가 더 크고, 그보다 크면 메모리 이동량 감소가 더 크다. [@sec-kernel-torch-compile-comparison]에서 쓰는 $N=2^{24}$(FP32 64 MiB) 예에서는 Unfused가 $3t_{\text{launch}}+24N/BW\approx0.42$ ms, Fused가 $t_{\text{launch}}+8N/BW\approx0.14$ ms로 약 3배 차이가 날 것으로 예상한다. 실제 값은 측정으로 확인한다.
 
 ### 16.3 실제 Triton Fusion 구현
 
@@ -3229,9 +3229,9 @@ $$ c^*=\arg\min_{c\in\mathcal C}t(c) $$
 
 **⑥ Kernel Fusion**
 
-$$ t_{\text{unfused}} \approx3\tau+\frac{24N}{BW},\ t_{\text{fused}} \approx\tau+\frac{8N}{BW} $$
+$$ t_{\text{unfused}} \approx3t_{\text{launch}}+\frac{24N}{BW},\ t_{\text{fused}} \approx t_{\text{launch}}+\frac{8N}{BW} $$
 
-Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인다. $N$은 원소 수, $\tau$는 Kernel Launch 오버헤드다.
+Fusion은 중간 결과의 VRAM 왕복과 Kernel Launch 횟수를 함께 줄인다. $N$은 원소 수, $t_{\text{launch}}$는 Kernel Launch 오버헤드다.
 
 **⑦ DSL의 Tile 자원 계산**
 
