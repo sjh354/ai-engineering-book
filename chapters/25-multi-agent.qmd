@@ -37,7 +37,7 @@ execute:
 
 지금까지 배운 기술들이 최종적으로 하나의 AI 시스템에서 어떻게 결합되는지 이해하는 것이 이 장의 목표다.
 
-이 장은 여러 Agent로 작업을 나누는 구조를 설계하고, Framework를 고르며, 비용과 성공률로 그 구조가 타당한지 평가하는 방법을 다룬다. 먼저 Multi-Agent 구조의 종류와 사용 판단 기준, Debate와 Consensus를 살펴본다. 이어서 작업을 나누고 Scheduling하는 방법, Task Routing, Agent 사이의 통신 방식을 다루고, 대표적인 Agent Framework를 비교한다. 마지막으로 Production Agent 시스템의 구조와 상태 관리, Multi-Agent 시스템의 성능 평가 방법을 설명한다.
+이 장은 여러 Agent로 작업을 나누는 구조를 설계하고, Framework를 고르며, 비용과 성공률로 그 구조가 타당한지 평가하는 방법을 다룬다. 먼저 Multi-Agent 구조의 종류와 사용 판단 기준, Debate와 Consensus를 살펴본다. 이어서 작업을 나누고 Scheduling하는 방법, Task Routing, Agent 사이의 통신 방식을 다루고, 대표적인 Agent Framework를 구조와 상태 관리 기준으로 비교한다. 그 뒤 Production Agent 시스템의 구조와 상태 관리, 승인 흐름, Checkpoint와 재개, Background 실행, Durable Execution을 설명하고, 마지막으로 Multi-Agent 시스템의 성능 평가 방법을 다룬다.
 
 이 장은 다음 장의 개념을 쓴다.
 
@@ -52,7 +52,7 @@ execute:
 - Agent를 여러 개 두어도 Majority Voting의 정확도가 기대만큼 오르지 않는 이유는 무엇인가?
 - 작업을 Graph로 나눴을 때 실행 시간의 하한과 최적 Agent 수는 무엇이 정하는가?
 - Task Routing은 정확도, 비용, 지연 시간을 어떻게 함께 고려하고, 통신 구조에 따라 메시지 수는 어떻게 달라지는가?
-- 대표적인 Agent Framework는 어떤 추상화를 중심으로 다르며, Production Agent는 어떤 상태 전이를 거치는가?
+- 대표적인 Agent Framework는 상태 저장과 승인 처리에서 어떻게 다르며, 사람의 승인을 기다리거나 중간에 실패한 Agent는 어떻게 이어서 실행하는가?
 - Multi-Agent가 Single Agent보다 낫다는 것을 어떻게 공정하게 평가하는가?
 
 ## 1. Multi-Agent System과 AI Swarm
@@ -1346,7 +1346,53 @@ CrewAI는 Agent에 Role, Goal, Backstory를 부여하고 Task를 할당해 Crew�
 
 먼저 Agent Loop를 직접 구현하고, 이후 프레임워크가 어떤 복잡성을 대신 처리해 주는지 이해하는 순서다.
 
-## 8. Production Agent System 설계
+### 7.5 Claude Agent SDK {#sec-mas-claude-agent-sdk}
+
+Claude Agent SDK는 Claude Code가 쓰는 Agent Loop, 내장 Tool, Context 관리를 Python과 TypeScript 라이브러리로 제공한다. 공식 문서는 Claude Code를 라이브러리로 삼아 Production Agent를 만드는 도구로 소개하며, 공식 이전 안내(Migration guide)는 Claude Code SDK 패키지에서 이 SDK로 옮기는 방법을 다룬다(2026년 12월 기준).
+
+앞의 Framework들과 추상화의 위치가 다르다. LangGraph는 개발자가 Graph를 그리고, Agents SDK는 Agent와 Handoff를 코드로 선언한다. Claude Agent SDK는 Agent Loop를 SDK가 이미 가지고 있어서, 개발자는 허용할 Tool, 권한 규칙, Hook, Subagent 정의를 넘겨 Loop의 바깥 경계를 정한다. [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)가 나열하는 기능은 다음과 같다(2026년 12월 기준).
+
+| 기능 | 하는 일 | 이 장의 개념과의 관계 |
+|---|---|---|
+| Built-in tools | 파일 읽기·쓰기·편집, 명령 실행, 웹 검색 | [@sec-tools-agents]의 Tool Calling을 미리 구현해 둔 것 |
+| Subagents | 좁은 하위 작업에 특화된 Agent를 띄움 | 구조상 Manager가 Agent를 호출하는 Agents-as-Tools([@sec-mas-openai-agents-sdk])와 가깝다 |
+| Hooks | Agent 수명 주기의 정해진 시점에 사용자 코드를 실행 | Tool 호출 전후에 Runtime이 개입하는 검증 지점([@sec-mas-agent-state-machine]) |
+| Permissions | 자동 실행할 Tool과 승인이 필요한 Tool을 구분 | 승인 흐름([@sec-mas-approval-flow]) |
+| Sessions | 대화 기록을 이어서 쓰거나 분기(Fork) | Checkpoint와 재개([@sec-mas-checkpoint-resume]) |
+| MCP | 외부 Tool과 데이터 연결 | [@sec-tools-agents] |
+
+Subagent는 Multi-Agent 구성의 단위다. 한 가지 제약이 있다. 공식 문서에 따르면 `AskUserQuestion`(사용자에게 되묻는 Tool)은 Agent Tool로 띄운 Subagent에서는 쓸 수 없으므로, 사람의 판단이 필요한 지점은 Subagent가 아니라 최상위 Agent에 둔다.
+
+이 SDK는 Graph 같은 명시적 제어 흐름을 제공하지 않는다. 실행 순서를 코드로 고정해야 하는 Workflow는 [@sec-mas-framework-comparison]의 LangGraph나 Microsoft Agent Framework의 Workflow가 맞고, 모델이 순서를 정하는 개방형 작업(코드 수정, 조사)은 Claude Agent SDK처럼 Loop를 가진 Agent가 맞다. Microsoft Agent Framework 문서도 같은 구분을 "단계가 정해진 과정은 Workflow, 개방형 작업은 Agent"로 설명한다.
+
+### 7.6 Production 관점에서 Framework를 고르는 기준 {#sec-mas-framework-criteria}
+
+[@sec-mas-framework-comparison]의 표는 추상화와 제어 흐름을 비교했다. 작업이 몇 분을 넘기거나 사람의 승인을 기다리는 시스템에서는 다른 기준이 선택을 좌우한다. 아래 표는 2026년 12월 기준 공식 문서에서 확인한 내용이며, 승인·재개 기능의 세부 이름은 버전에 따라 바뀔 수 있다.
+
+| Framework | 상태 저장 단위 | 사람의 승인 | 중단 뒤 재개 |
+|---|---|---|---|
+| LangGraph | Thread별 Graph 상태를 Checkpoint로 저장 | Node 안에서 `interrupt()`를 호출하면 상태를 저장하고 대기 | 같은 `thread_id`로 `Command(resume=...)`를 호출 |
+| Microsoft Agent Framework | Workflow의 Superstep이 끝날 때마다 Executor 상태, 대기 중인 메시지, 요청과 응답, 공유 상태를 저장 | Workflow가 요청 이벤트를 내면 대기하고, 응답이 오면 이어 실행. 대기 중인 요청도 Checkpoint에 저장 | `checkpoint_id`를 지정해 같은 Workflow 인스턴스나 새 인스턴스에서 재개 |
+| OpenAI Agents SDK | `RunState` | Tool에 `needs_approval`을 지정하면 실행이 멈추고 `interruptions`에 대기 항목이 담김 | `RunState`를 JSON으로 저장하고 `Runner.run(agent, state)`로 이어 실행 |
+| Claude Agent SDK | Session(대화 기록) | `canUseTool` 콜백이 허용·거부를 반환 | Session ID로 `resume`. 다른 Host에서는 `SessionStore` 어댑터 필요 |
+| CrewAI | Flow State | 이 장에서 다루지 않음 | Flow State를 단계와 실행 사이에 유지 |
+| Google ADK | Session과 State | 공식 문서에 Action confirmations 항목이 있음 | 공식 문서에 Resume Agents 항목이 있음 |
+
+이 표를 읽는 기준은 네 가지다.
+
+**① 무엇을 저장하는가.** LangGraph와 Microsoft Agent Framework는 Graph나 Workflow의 실행 위치까지 저장한다. Claude Agent SDK의 Session은 대화 기록이고, 공식 문서는 Session이 파일 시스템 변경을 저장하지 않는다고 밝힌다. 파일을 고치는 Agent를 되돌리려면 별도의 File Checkpointing이 필요하다.
+
+**② 어디에 저장하는가.** LangGraph의 `InMemorySaver`는 프로세스가 재시작되면 Checkpoint를 잃는다. 공식 문서는 Production에 `PostgresSaver`를 권한다. Microsoft Agent Framework의 Python 구현은 메모리, 로컬 파일, Azure Cosmos DB 세 저장소를 내장하며 Production에는 Cosmos DB를 안내한다. Claude Agent SDK의 Session 파일은 만든 머신에 있어서, CI Worker나 서버리스처럼 Host가 바뀌는 환경에서는 `SessionStore` 어댑터로 외부 저장소에 복제해야 한다.
+
+**③ 재개할 때 무엇이 다시 실행되는가.** LangGraph에서 `interrupt()`를 호출한 Node는 재개될 때 처음부터 다시 실행되므로, `interrupt()` 앞에 둔 부수 효과는 멱등해야 한다. OpenAI Agents SDK의 문서는 승인이 정확히 한 번 실행을 보장하지 않으며, 오래된 `RunState`로 재개하면 부수 효과가 있는 Tool이 다시 실행될 수 있다고 경고한다. 두 문서 모두 부수 효과가 있는 Tool에 멱등성을 요구한다.
+
+**④ 어떤 언어와 환경에서 쓰는가.** Microsoft Agent Framework는 .NET, Python, Go를 지원하고 Go는 공개 미리보기 단계다. Google ADK는 Python, TypeScript, Go, Java, Kotlin을 지원한다. Claude Agent SDK는 Python과 TypeScript를 지원한다. 팀의 기존 언어와 배포 환경(Azure, Google Cloud)이 Framework의 성능 차이보다 먼저 선택지를 줄이는 경우가 많다.
+
+저장소가 외부 데이터를 담는 Trust Boundary라는 점도 기준이다. Microsoft Agent Framework 문서는 Python Checkpoint가 `pickle`로 직렬화되므로 신뢰할 수 없는 출처의 Checkpoint를 읽지 말라고 경고하고, OpenAI Agents SDK 문서도 `RunState` 스냅샷이 인증되지 않으므로 신뢰하는 저장소의 것만 복원하라고 한다.
+
+Framework가 상태를 저장해 주더라도, 외부 시스템에 이미 일어난 부수 효과까지 되돌려 주지는 않는다. 이 문제는 Framework가 아니라 [@sec-mas-production-agent]의 Runtime 설계에서 다룬다.
+
+## 8. Production Agent System 설계 {#sec-mas-production-agent}
 
 ### 8.1 전체 시스템 아키텍처
 
@@ -1399,6 +1445,136 @@ stateDiagram-v2
 LLM의 출력만으로 작업 상태를 결정하지 않고 Runtime이 허용된 State Transition을 검증한다.
 
 장시간 실행되는 Agent라면 실행 상태를 메모리에만 저장하지 않고 Checkpoint를 저장해야 한다.
+
+### 8.3 승인 흐름 {#sec-mas-approval-flow}
+
+[@sec-mas-agent-state-machine]의 State Machine에는 `WaitingApproval` 상태가 있다. 승인이 필요한 Tool Call에서 Agent를 멈추고, 사람의 결정에 따라 `Running`이나 `Cancelled`로 보내는 상태다. 구현에서 먼저 정할 것은 기다리는 동안 프로세스를 살려 둘지 여부다.
+
+**프로세스를 유지하는 방식.** Claude Agent SDK의 `canUseTool` 콜백은 허용이나 거부를 반환할 때까지 실행을 멈추고, 공식 문서에 따르면 콜백은 무기한 대기할 수 있다. 구현이 가장 단순하지만 사람이 늦게 응답하면 그동안 Worker와 연결을 계속 점유한다.
+
+**상태를 저장하고 종료하는 방식.** LangGraph의 `interrupt()`는 상태를 저장한 뒤 재개를 기다리고, OpenAI Agents SDK는 `needs_approval`이 지정된 Tool에서 실행을 멈추고 `RunResult.interruptions`에 대기 항목을 담아 돌려준다. Claude Agent SDK 문서도 사용자의 응답이 프로세스 수명보다 오래 걸릴 수 있으면 콜백에서 기다리지 말고 `PreToolUse` Hook의 `defer` 결정으로 프로세스를 종료한 뒤 저장된 Session에서 재개하라고 안내한다.
+
+두 방식의 비용 차이는 계산으로 확인할 수 있다. Agent 작업 하나에서 Tool Call 수를 $n_{\text{call}}$, 승인이 필요한 Call의 비율을 $a$, 사람의 평균 응답 시간을 $t_{\text{wait}}$, Agent가 실제로 일하는 시간을 $t_{\text{work}}$라고 하면 Worker가 점유되는 시간은 다음과 같다.
+
+$$ t_{\text{hold}}=t_{\text{work}}+a\,n_{\text{call}}\,t_{\text{wait}},\qquad t_{\text{suspend}}=t_{\text{work}} $$
+
+$n_{\text{call}}=20$, $a=0.1$, $t_{\text{wait}}=300$초, $t_{\text{work}}=180$초(모두 가정값)이면 승인 대기는 2회 발생하고 $t_{\text{hold}}=180+0.1\times20\times300=780$초다. 대기 시간이 작업 시간의 3.3배라서 점유 시간은 $780/180\approx4.3$배가 된다. 저장하고 종료하면 Worker는 180초만 쓰고 대기 중에는 다른 작업을 처리한다. 이 차이는 승인 대기 시간이 길수록 커지므로, 사람이 응답하는 흐름이면 저장하고 종료하는 방식이 기본이다. 대신 승인 요청을 저장하는 Store와, 응답이 도착하면 Agent를 다시 깨우는 경로가 필요하다.
+
+```{mermaid}
+%%| fig-cap: "승인 대기 중 Worker를 해제하는 흐름"
+sequenceDiagram
+  participant W as Worker
+  participant S as State Store
+  participant H as 승인자
+  W->>S: Tool Call 직전 상태와 요청 저장
+  W-->>W: 프로세스 종료, Worker 해제
+  S->>H: 승인 요청 알림 (Tool 이름·인자)
+  H->>S: 허용 / 수정 후 허용 / 거부(사유)
+  S->>W: 새 Worker가 상태를 읽고 재개
+  W->>W: 승인된 Tool 실행
+```
+
+승인 요청에는 사람이 판단할 수 있는 정보가 들어가야 한다. Claude Agent SDK의 콜백은 Tool 이름과 입력 인자를 받아 허용, 입력을 고쳐서 허용, 거부 중 하나를 반환하며, 거부할 때 쓴 메시지는 Agent가 읽고 다른 방법을 시도한다. 승인자의 거부 사유가 Agent의 다음 행동에 반영되므로 "삭제하지 말고 압축하라"처럼 대안을 적을 수 있게 설계한다.
+
+어떤 Tool Call에 승인을 요구할지는 Framework의 평가 순서에 따라 달라진다. Claude Agent SDK는 Hook, Deny 규칙, Ask 규칙, Permission Mode, Allow 규칙, `canUseTool` 콜백 순으로 Tool 요청을 검사한다. 앞 단계에서 허용된 호출은 콜백에 도달하지 않으므로, `allowed_tools`에 넣은 Tool이나 `bypassPermissions` 모드에서는 대부분의 호출에서 콜백에 넣은 검사가 실행되지 않는다. 모든 호출을 검사하려면 앞 단계에서도 실행되는 `PreToolUse` Hook에 검사를 둔다. 이 순서는 [@sec-mas-agent-state-machine]의 원칙, 곧 LLM의 출력이 아니라 Runtime이 전이를 검증한다는 원칙의 구체적인 구현이다.
+
+### 8.4 Checkpoint와 재개 {#sec-mas-checkpoint-resume}
+
+Agent는 Step마다 LLM 호출과 Tool 실행을 거치므로 중간에 실패하면 이미 쓴 Token 비용과 Tool 부수 효과가 남는다. 처음부터 다시 실행하면 비용을 다시 쓰고, 같은 부수 효과(메일 발송, 결제)가 두 번 일어날 수 있다. Checkpoint는 실행 상태를 저장해 마지막 저장 지점부터 이어 가게 한다.
+
+**저장 간격.** 작업이 $n_{\text{step}}$개 Step으로 이루어지고, Step 하나가 실패할 확률이 $r$, Step 하나의 실행 시간이 $t_{\text{step}}$, Checkpoint 한 번을 저장하는 시간이 $t_{\text{ckpt}}$라고 하자. $q$ Step마다 저장하면 Step당 저장 비용은 $t_{\text{ckpt}}/q$이고, 실패하면 평균 $q/2$ Step을 다시 실행한다. 따라서 Step당 기대 오버헤드와 이를 최소화하는 간격은 다음과 같다.
+
+$$ O(q)=\frac{t_{\text{ckpt}}}{q}+r\cdot\frac q2\cdot t_{\text{step}},\qquad q^*=\sqrt{\frac{2\,t_{\text{ckpt}}}{r\,t_{\text{step}}}} $$
+
+$t_{\text{step}}=8$초(LLM 호출 하나와 Tool 하나), $t_{\text{ckpt}}=0.05$초(DB 쓰기 한 번), $r=0.02$(모두 가정값)이면 $q^*=\sqrt{0.1/0.16}\approx0.79$이므로 최적 간격은 1 Step보다 짧다. $q$는 1 이상의 정수이므로 Step마다 저장하며, 이때 $O(1)=0.13$초다. $q=5$이면 0.41초, $q=10$이면 0.805초로 오히려 커진다. LLM Agent에서는 저장 비용이 Step 비용보다 훨씬 작으므로 Step마다 저장하는 것이 대체로 맞다.
+
+저장하지 않을 때와 비교한다. 50 Step 작업($r=0.02$)이 한 번에 끝날 확률은 $0.98^{50}\approx0.364$이다. 실패할 때마다 처음부터 다시 실행하면 기대 실행 Step 수는 $(1/0.364-1)/0.02\approx87.3$이고, Step마다 저장하면 실패한 Step만 다시 실행하므로 $50/(1-0.02)\approx51.0$이다. Step당 LLM 비용을 0.04달러(가정값)로 두면 각각 약 3.49달러와 2.04달러다.
+
+**무엇을 저장하는가.** LLM은 같은 입력에도 다른 출력을 낼 수 있으므로, 재개할 때 같은 LLM 호출을 다시 하는 것으로는 이전 실행을 재현할 수 없다. 완료된 Step의 결과(LLM 출력, Tool 결과)를 저장하고, 재개할 때는 저장된 결과를 읽어 다음 Step으로 넘어가야 한다. [@sec-mas-framework-criteria]에서 본 Framework들은 상태를 저장해 이어 간다. Microsoft Agent Framework는 Workflow의 Superstep이 끝날 때 Executor 상태와 대기 중인 메시지를 저장하고, LangGraph는 Thread별로 Graph 상태를 저장한다.
+
+**멱등 키.** Tool을 실행한 직후 Checkpoint를 저장하기 전에 프로세스가 죽으면, 재개된 Agent는 같은 Tool을 다시 실행한다. 이 틈은 Checkpoint 간격으로 없앨 수 없으므로 Tool이 `run_id:step` 같은 멱등 키를 받아 같은 키의 중복 실행을 무시하게 해야 한다. 아래 코드는 이 구조의 최소 구현이다. 표준 라이브러리만 쓰며, 승인이 필요한 Step에서 종료했다가 승인이 저장된 뒤 같은 `run_id`로 다시 호출하면 완료된 Step은 건너뛰고 이어서 실행한다.
+
+```python
+import json
+import sqlite3
+
+db = sqlite3.connect("agent.db")
+db.execute(
+    "CREATE TABLE IF NOT EXISTS steps "
+    "(run_id TEXT, idx INTEGER, result TEXT, PRIMARY KEY (run_id, idx))"
+)
+db.execute("CREATE TABLE IF NOT EXISTS approvals (run_id TEXT, idx INTEGER, decision TEXT)")
+
+
+class WaitingApproval(Exception):
+    pass
+
+
+def save(run_id, idx, result):
+    db.execute("INSERT INTO steps VALUES (?,?,?)", (run_id, idx, json.dumps(result)))
+    db.commit()
+
+
+def run_step(run_id, idx, tool, needs_approval=False):
+    row = db.execute(
+        "SELECT result FROM steps WHERE run_id=? AND idx=?", (run_id, idx)
+    ).fetchone()
+    if row:
+        return json.loads(row[0])  # completed before the crash: reuse the result
+    if needs_approval:
+        d = db.execute(
+            "SELECT decision FROM approvals WHERE run_id=? AND idx=?", (run_id, idx)
+        ).fetchone()
+        if d is None:
+            raise WaitingApproval(idx)  # caller releases the worker
+        if d[0] != "approve":
+            save(run_id, idx, {"denied": True})
+            return {"denied": True}
+    result = tool(idempotency_key=f"{run_id}:{idx}")
+    save(run_id, idx, result)
+    return result
+```
+
+이 코드에서 `run_step`을 호출하는 Agent Loop는 `WaitingApproval`을 받으면 Worker를 반환하고, 승인이 `approvals` 테이블에 들어오면 새 Worker가 같은 `run_id`로 Loop를 다시 시작한다. 세 Step(`search`, 승인이 필요한 `deploy`, `report`)으로 실행했을 때 첫 실행은 `search`를 실행하고 `deploy`에서 멈추며, 재개하면 `search`를 다시 호출하지 않고 `deploy`와 `report`만 실행한다.
+
+Checkpoint는 계속 쌓이므로 관리가 필요하다. LangGraph 문서는 긴 대화에서 Checkpoint가 누적되어 지연 시간과 저장 비용이 늘 수 있다고 설명하고, 주기적인 정리나 보존 정책을 권한다.
+
+### 8.5 Background 실행 {#sec-mas-background-execution}
+
+Agent 작업이 수 분에서 수 시간 걸리면 요청을 보낸 Client가 연결을 유지할 수 없다. Background 실행은 요청을 접수하면 작업 ID를 바로 돌려주고, 실행은 서버나 Worker가 이어서 하며, Client는 ID로 상태를 조회하거나 완료 알림을 받는 방식이다. 구성 요소는 작업 접수 API, 작업 상태 Store, Worker, 상태 조회와 취소 API다. [@sec-mas-agent-state-machine]의 `Pending` 상태가 접수 직후의 상태에 해당하고, 상태 Store는 [@sec-mas-checkpoint-resume]의 Checkpoint와 같은 곳을 쓸 수 있다.
+
+OpenAI Responses API의 Background 모드가 이 구조의 사례다(2026년 12월 기준, [공식 문서](https://developers.openai.com/api/docs/guides/background)). `background`를 `true`로 지정하면 응답 ID가 반환되고, Client는 상태가 `queued`나 `in_progress`인 동안 폴링하며, 취소 요청은 두 번 보내도 같은 최종 응답 객체를 돌려주므로 멱등이다. 연결이 끊긴 스트리밍 응답은 마지막으로 받은 이벤트의 순서 번호부터 이어 받을 수 있다. 공식 문서는 Background 요청이 `store`를 `false`로 하거나 Zero Data Retention을 쓰더라도 응답 데이터를 임시로 저장한다고 밝히므로, 데이터 보존 요건이 있는 시스템은 이 점을 확인해야 한다. 완료 시한 옵션 `2h`와 `8h`는 Standard 요금보다 각각 30%, 40% 낮은 Token 요금으로 처리되고, 이 옵션에서는 스트리밍을 쓸 수 없다.
+
+폴링 간격은 요청 수와 지연 사이의 선택이다. 작업 시간이 $t_{\text{job}}$, 폴링 간격이 $t_{\text{poll}}$이면 폴링 요청은 $t_{\text{job}}/t_{\text{poll}}$회 발생하고, 완료를 알아차리는 데 평균 $t_{\text{poll}}/2$만큼 늦다. 20분(1,200초) 작업을 10초 간격으로 폴링하면 120회 요청에 평균 5초 지연이고, 30초 간격이면 40회 요청에 평균 15초 지연이다. 작업 수가 많으면 Webhook으로 완료 알림을 받는 편이 요청 수를 줄인다.
+
+비용 쪽 이득은 사람이 기다리지 않는 작업에서 나온다. 작업당 Standard 비용이 0.50달러(가정값)인 야간 평가 작업 1,000건을 `8h` 옵션으로 보내면 Token 요금이 40% 낮아져 $1000\times0.50\times(1-0.4)=300$달러가 되어 200달러를 줄인다. 대신 결과가 즉시 오지 않으므로, 사용자가 화면 앞에서 기다리는 요청에는 쓰지 않고 평가, 대량 요약, 야간 Batch 작업에 쓴다. 또한 같은 문서는 `2h`와 `8h` 요청이 Batch API 작업과 Rate Limit을 공유한다고 설명한다.
+
+Background 실행에서도 [@sec-mas-approval-flow]의 문제가 남는다. 작업이 사람의 승인을 요구하는 Tool을 만나면 Background 작업은 완료도 실패도 아닌 `WaitingApproval` 상태로 오래 머물 수 있으므로, 작업 상태 조회 API가 이 상태와 승인 요청 내용을 Client에 보여 줘야 한다.
+
+### 8.6 Durable Execution {#sec-mas-durable-execution}
+
+[@sec-mas-checkpoint-resume]의 Checkpoint는 실행 상태의 스냅샷을 저장하는 방식이다. 개발자가 무엇을 언제 저장할지 정해야 하고, 저장 직전에 죽은 구간의 부수 효과는 멱등 키로 직접 막아야 한다. Durable Execution은 이 책임을 실행 엔진으로 옮긴 방식이다. 대표적인 엔진인 Temporal의 공식 문서(2026년 12월 기준)가 설명하는 구조는 다음과 같다.
+
+- Workflow의 진행 상황을 Event History에 순서대로 기록한다. 이 기록이 Workflow 상태의 기준이다.
+- 중단된 Workflow를 재개할 때는 스냅샷에서 메모리를 복원하지 않는다. Workflow 코드를 처음부터 다시 실행하면서 기록된 Event로 상태를 재구성한다(Replay).
+- Replay가 같은 결정에 도달하려면 Workflow 코드가 결정적이어야 한다. 현재 시각, 난수, Activity 밖의 네트워크 호출처럼 실행마다 달라질 수 있는 값은 Temporal이 제공하는 Replay 안전 API로 바꿔 쓰거나 쓰지 않는다.
+- API 호출, DB 조회, 파일 입출력 같은 외부 작업은 Activity로 실행한다. Activity의 결과는 Event History에 저장되고, Replay 때 Activity를 다시 실행하지 않고 저장된 결과를 쓴다.
+- Activity가 실패하면 Retry Policy에 따라 자동으로 재시도된다. 공식 문서는 재시도로 부수 효과가 중복되지 않도록 Activity를 멱등으로 만들기를 권한다.
+- Timer도 Event로 저장되므로 Replay에서 대기 시간이 처음부터 다시 시작되지 않는다.
+
+Agent에 적용하면 구분이 분명하다. Agent Loop의 제어 흐름(다음에 무엇을 할지 정하는 코드)은 Workflow 코드이고, LLM 호출과 Tool 실행은 모두 비결정적이므로 Activity다. LLM 호출이 Activity에 들어가는 이유는 Replay 때 다시 호출하면 다른 출력이 나와 Workflow가 이전 실행과 다른 경로로 갈 수 있기 때문이다. Activity 결과가 Event History에 있으면 Replay에서 LLM을 다시 호출하지 않으므로, Worker 프로세스가 죽어도 이미 쓴 Token 비용은 반복되지 않는다. 승인 대기에 시간 제한을 둘 때 쓰는 Timer도 Event로 저장되므로, Replay에서 대기 시간이 처음부터 다시 시작되지 않는다.
+
+[@sec-mas-checkpoint-resume]의 계산을 Durable Execution에 적용하면, Step마다 결과를 기록하는 것과 같은 효과이므로 50 Step 작업의 기대 실행 Step 수는 실패한 Step만 재시도하는 약 51.0이다. 비용은 Event History가 Step 수에 비례해 커지고, Workflow 코드가 결정적이어야 한다는 제약을 지켜야 한다는 점이다. 예를 들어 Step마다 LLM 호출 Activity와 Tool 실행 Activity가 하나씩이면 50 Step 작업의 Event History에는 결과 100개가 쌓이고, Workflow 코드가 같은 History에서 다른 결정을 내리면 Replay가 성립하지 않는다.
+
+Checkpoint 방식과 Durable Execution 중 무엇을 고를지는 세 가지 기준으로 정한다.
+
+| 기준 | Framework Checkpoint로 충분한 경우 | 별도 Durable Execution 엔진이 맞는 경우 |
+|---|---|---|
+| 실행 길이 | 분 단위. 실패하면 사람이 다시 시작해도 됨 | 시간·일 단위이고 중간 실패를 사람이 처리할 수 없음 |
+| 부수 효과 | Tool 대부분이 읽기 전용이거나 멱등 | 결제, 발송처럼 중복이 치명적인 Tool이 많음 |
+| 운영 부담 | 이미 쓰는 Framework 저장소(Postgres, Cosmos DB)로 충분 | 엔진 운영과 Workflow 코드의 결정성 제약을 감당할 수 있음 |
+
+이 절 앞의 시스템 구조도에 있는 Task Queue와 Shared State는 Checkpoint 방식에서는 직접 구현하는 부분이고, Durable Execution 엔진에서는 엔진이 대신하는 부분이다.
 
 ## 9. Multi-Agent 시스템의 성능 평가
 
@@ -1578,11 +1754,11 @@ $$ C_{\text{mesh}}=N(N-1)M $$
 
 Agent가 $N$개이고 메시지 크기가 $M$ Token이면 Full Mesh의 통신량은 $N^2$에 비례한다. Supervisor 구조는 $2(N-1)$개 메시지로 줄어든다.
 
-**⑥ State Graph 실행**
+**⑥ State Graph 실행과 Checkpoint 간격**
 
-$$ s_{t+1}=f_{v_t}(s_t),\qquad v_{t+1}=\operatorname{Route}(s_{t+1}) $$
+$$ s_{t+1}=f_{v_t}(s_t),\quad v_{t+1}=\operatorname{Route}(s_{t+1}),\qquad q^*=\sqrt{\frac{2\,t_{\text{ckpt}}}{r\,t_{\text{step}}}} $$
 
-LangGraph 같은 Framework는 Node가 상태를 바꾸고 Edge가 다음 Node를 정한다. Production Agent는 여기에 Runtime이 검증하는 State Transition과 Checkpoint를 더한다.
+LangGraph 같은 Framework는 Node가 상태를 바꾸고 Edge가 다음 Node를 정한다. Production Agent는 여기에 Runtime이 검증하는 State Transition과 Checkpoint를 더한다. Checkpoint 저장 시간 $t_{\text{ckpt}}$가 Step 실행 시간 $t_{\text{step}}$과 Step 실패 확률 $r$의 곱보다 훨씬 작으면 최적 간격 $q^*$가 1 Step 이하이므로 Step마다 저장하고, 승인 대기처럼 오래 걸리는 구간에서는 Worker를 해제한다.
 
 **⑦ 반복 실행 신뢰성과 Cost per Success**
 
@@ -1592,20 +1768,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 ## 이해도 확인
 
-**1. MoE와 Multi-Agent의 핵심 차이는?**
-
-- 둘은 완전히 동일하다.
-- Multi-Agent는 반드시 MoE보다 빠르다.
-- MoE는 모델 내부, Multi-Agent는 주로 시스템 수준에서 Routing한다.
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: MoE는 모델 내부, Multi-Agent는 주로 시스템 수준에서 Routing한다.
-
-해설([@sec-mas-moe-multi-agent-system]): MoE는 Neural Network 내부에서 Token Hidden State 단위로, Multi-Agent는 Application Layer에서 Task·Message 단위로 Routing한다.
-
-:::
-
-**2. 전체 작업량 100초, Critical Path 30초, Worker 10개라면 실행 시간 하한은?**
+**1. 전체 작업량 100초, Critical Path 30초, Worker 10개라면 실행 시간 하한은?**
 
 - 10초
 - 30초
@@ -1618,7 +1781,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 :::
 
-**3. Full Mesh Communication의 메시지 전달 복잡도는?**
+**2. Full Mesh Communication의 메시지 전달 복잡도는?**
 
 - O(N²)
 - O(log N)
@@ -1631,20 +1794,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 :::
 
-**4. Blackboard Architecture의 핵심은?**
-
-- 모든 Agent가 동일한 모델 Weight를 사용한다.
-- Agent마다 별도의 GPU가 필요하다.
-- 공유 상태를 중심으로 작업하고 협력한다.
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 공유 상태를 중심으로 작업하고 협력한다.
-
-해설([@sec-mas-blackboard-architecture]): Blackboard Architecture는 Agent끼리 모든 메시지를 직접 주고받는 대신 공유 상태를 읽고 수정하면서 협력한다.
-
-:::
-
-**5. 개별 Agent의 정확도가 40%인 독립적인 이진 분류에서 Majority Voting은?**
+**3. 개별 Agent의 정확도가 40%인 독립적인 이진 분류에서 Majority Voting은?**
 
 - 오히려 정확도를 떨어뜨릴 수 있다.
 - 항상 100%가 된다.
@@ -1657,7 +1807,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 :::
 
-**6. 같은 LLM을 사용하는 Agent를 여러 개 만들 때 주의할 점은?**
+**4. 같은 LLM을 사용하는 Agent를 여러 개 만들 때 주의할 점은?**
 
 - Agent가 많으면 오류가 반드시 독립적이다.
 - 모델의 파라미터가 자동으로 증가한다.
@@ -1670,7 +1820,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 :::
 
-**7. Handoff와 Agents-as-Tools의 차이는?**
+**5. Handoff와 Agents-as-Tools의 차이는?**
 
 - 두 방식 모두 반드시 제어권을 이전한다.
 - Handoff는 Tool을 사용할 수 없다.
@@ -1683,7 +1833,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 :::
 
-**8. 실제 코딩 Agent의 결과를 검증할 때 가장 강력한 방법은?**
+**6. 실제 코딩 Agent의 결과를 검증할 때 가장 강력한 방법은?**
 
 - 같은 모델에게 맞는지 반복해서 질문한다.
 - Agent의 자신감 점수를 사용한다.
@@ -1696,7 +1846,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 :::
 
-**9. 승인이 필요한 Tool Call 때문에 대기 중인 Agent 작업을 사람이 거부하면 작업이 도달하는 상태는?**
+**7. 승인이 필요한 Tool Call 때문에 대기 중인 Agent 작업을 사람이 거부하면 작업이 도달하는 상태는?**
 
 - Failed
 - Cancelled
@@ -1707,6 +1857,34 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 정답: Cancelled
 
 해설([@sec-mas-agent-state-machine]): `WaitingApproval` 상태에서 승인되면 `Running`으로 돌아가고, 거부되면 `Cancelled`가 된다. `Failed`는 Step Limit이나 Budget을 넘었을 때 도달한다. 이런 전이는 LLM의 출력이 아니라 Runtime이 허용된 State Transition인지 검증해서 결정한다.
+
+:::
+
+**8. Claude Agent SDK의 Session을 CI Worker처럼 Host가 매번 바뀌는 환경에서 `resume`으로 재개하려면 무엇이 필요한가?**
+
+- Session ID만 넘기면 어느 Host에서든 재개된다.
+- `SessionStore` 어댑터로 Session을 외부 저장소에 복제해 둔다.
+- `bypassPermissions` 모드로 실행한다.
+- Tool에 멱등 키를 추가한다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: `SessionStore` 어댑터로 Session을 외부 저장소에 복제해 둔다.
+
+해설([@sec-mas-framework-criteria]): 공식 문서에 따르면 Session 파일은 만든 머신에 있으므로, Host가 바뀌는 환경에서는 `SessionStore` 어댑터로 Session을 외부 저장소에 복제해야 다른 Host에서 재개할 수 있다. 멱등 키는 재개 시 부수 효과의 중복을 막는 장치이고, Host 사이의 Session 이동과는 별개다.
+
+:::
+
+**9. Tool Call 20회 중 10%가 사람의 승인을 요구하고, 승인 한 번을 평균 300초 기다리며, Agent가 실제로 일하는 시간이 180초일 때, 승인을 기다리는 동안 Worker를 점유하면 점유 시간은 상태를 저장하고 종료하는 경우의 약 몇 배인가?**
+
+- 1.7배
+- 3.3배
+- 4.3배
+- 6.0배
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 4.3배
+
+해설([@sec-mas-approval-flow]): 승인 대기는 $0.1\times20=2$회이므로 점유 시간은 $180+2\times300=780$초다. 저장하고 종료하면 Worker는 180초만 쓰므로 $780/180\approx4.3$배다. 3.3배는 대기 시간(600초)을 작업 시간으로 나눈 값이어서 작업 시간 자체를 더하지 않은 오답이다.
 
 :::
 
@@ -1873,55 +2051,62 @@ flowchart TB
 - [ ] Cost-matched Ablation Study
 - [ ] Task Success와 Pareto Frontier 평가
 
+### 과제 2. 승인과 재개가 있는 Agent 실행
+
+- 목표: Step마다 결과를 저장하고, 승인이 필요한 Step에서 프로세스를 종료했다가 승인 뒤 이어서 실행하는 Agent Loop를 구현해, 완료된 Step이 다시 실행되지 않는지 확인한다.
+- 준비물: Python 3과 `sqlite3`. [@sec-mas-checkpoint-resume]의 `run_step` 코드. LLM 호출 없이 Tool을 Python 함수로 대체해도 된다.
+- 단계: 세 Step(조회, 승인이 필요한 배포, 보고)으로 Agent Loop를 만들고 Tool이 호출될 때마다 호출 기록을 남긴다. 두 번째 Step에서 `WaitingApproval`로 종료하게 한 뒤, 승인을 저장하고 같은 `run_id`로 다시 실행한다. 이어서 Tool 실행 직후 Checkpoint를 저장하기 전에 예외를 일으켜 같은 Step이 다시 실행되는 경우를 만들고, 멱등 키로 중복을 막는다.
+- 확인할 결과: 재개 뒤 호출 기록에서 첫 Step이 한 번만 나타나는지, 승인을 거부했을 때 배포 Tool이 호출되지 않는지, 저장 직전에 죽은 Step이 같은 멱등 키로 두 번 호출되는지
+
 ## 참고 자료 {#sec-mas-references}
 
 이 장의 논문은 개념의 출발점과 대표적인 연구를 중심으로 선정했다. 최신 연구 전체를 조사한 Systematic Review는 아니다. Python 코드는 실제 알고리즘과 API를 바탕으로 작성했지만 외부 LLM API를 호출하거나 설치 환경에서 실행 검증하지 않았으므로 라이브러리 버전에 따른 수정이 필요할 수 있다.
 
 ### 핵심 논문
 
-**[Self-Consistency](https://arxiv.org/abs/2203.11171)**
+**[Self-Consistency Improves Chain of Thought Reasoning in Language Models](https://arxiv.org/abs/2203.11171)**
 
 2022 · Wang et al.
 
 여러 추론 결과를 종합해 답을 정하는 방법이다.
 
-**[Multi-Agent Debate](https://arxiv.org/abs/2305.14325)**
+**[Improving Factuality and Reasoning in Language Models through Multiagent Debate](https://arxiv.org/abs/2305.14325)**
 
 2023 · Du et al.
 
 여러 Agent가 서로의 답변을 검토하고 수정하는 방식이다.
 
-**[AutoGen](https://arxiv.org/abs/2308.08155)**
+**[AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation](https://arxiv.org/abs/2308.08155)**
 
 2023 · Wu et al.
 
 Multi-Agent Conversation으로 Agent 협력을 구성하는 Framework이다.
 
-**[MetaGPT](https://arxiv.org/abs/2308.00352)**
+**[MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework](https://arxiv.org/abs/2308.00352)**
 
 2023 · Hong et al.
 
 SOP 기반으로 Agent 협업을 구성한다.
 
-**[ChatDev](https://arxiv.org/abs/2307.07924)**
+**[ChatDev: Communicative Agents for Software Development](https://arxiv.org/abs/2307.07924)**
 
 2023 · Qian et al.
 
 소프트웨어 개발 Agent의 협력 방식을 다룬다.
 
-**[AgentVerse](https://arxiv.org/abs/2308.10848)**
+**[AgentVerse: Facilitating Multi-Agent Collaboration and Exploring Emergent Behaviors](https://arxiv.org/abs/2308.10848)**
 
 2023 · Chen et al.
 
 동적으로 Agent 협력을 구성하는 방식이다.
 
-**[GPTSwarm](https://arxiv.org/abs/2402.16823)**
+**[Language Agents as Optimizable Graphs](https://arxiv.org/abs/2402.16823)**
 
 2024 · Zhuge et al.
 
 Agent Graph를 최적화하는 방법이다.
 
-**[Magentic-One](https://arxiv.org/abs/2411.04468)**
+**[Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks](https://arxiv.org/abs/2411.04468)**
 
 2024 · Fourney et al.
 
@@ -1943,6 +2128,16 @@ Multi-Agent 시스템의 실패 유형을 분석한다.
 | [CrewAI (GitHub)](https://github.com/crewAIInc/crewAI) | Role 기반 Crew와 Flow |
 | [Google ADK (GitHub)](https://github.com/google/adk-python) | Workflow Agent와 A2A 연동 |
 | [OpenAI Agents SDK (GitHub)](https://github.com/openai/openai-agents-python) | Agent Runtime, Handoff, Guardrails, Tracing |
+| [Claude Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) | Agent Loop를 내장한 SDK, Permissions, Sessions, Subagents |
+| [Claude Agent SDK: Handle approvals and user input](https://code.claude.com/docs/en/agent-sdk/user-input) | `canUseTool` 콜백과 승인 대기 |
+| [Claude Agent SDK: Work with sessions](https://code.claude.com/docs/en/agent-sdk/sessions) | Session 저장, `resume`, Fork, Host 사이 재개 |
+| [LangGraph: Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) | `interrupt()`와 `Command(resume=...)`를 쓴 승인 흐름 |
+| [LangGraph: Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) | Checkpointer와 Thread |
+| [Microsoft Agent Framework: Workflow Checkpoints](https://learn.microsoft.com/en-us/agent-framework/workflows/checkpoints) | Superstep 단위 Checkpoint와 재개 |
+| [OpenAI Agents SDK: Human in the loop](https://openai.github.io/openai-agents-python/human_in_the_loop/) | `needs_approval`, `RunState` 직렬화 |
+| [OpenAI API: Background mode](https://developers.openai.com/api/docs/guides/background) | 폴링, 취소, 완료 시한 옵션 |
+| [Temporal: Workflows](https://docs.temporal.io/workflows) | Event History, Replay, 결정성 |
+| [Temporal: Activities](https://docs.temporal.io/activities) | Activity 재시도와 멱등성 |
 | [PettingZoo (GitHub)](https://github.com/Farama-Foundation/PettingZoo) | Multi-Agent Reinforcement Learning 환경 |
 | [OpenHands (GitHub)](https://github.com/OpenHands/OpenHands) | 실제 소프트웨어 개발 Agent 시스템 |
 

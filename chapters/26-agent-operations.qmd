@@ -5,7 +5,243 @@ execute:
 
 # Chapter 26. Agent 실행 환경, 보안, 운영 {#sec-agent-operations}
 
-## 1. Security와 Permission Boundary
+Agent는 코드를 실행하고, 브라우저를 조작하고, 사용자의 권한으로 외부 서비스를 호출한다. 모델이 한 번 잘못 판단하면 그 결과가 틀린 문장으로 끝나지 않고 파일 삭제나 데이터 전송 같은 실제 행동으로 남는다. 따라서 Agent를 Production에 올릴 때는 모델의 정확도와 별개로 행동이 일어나는 환경을 격리하고, 공격과 유해 출력에 대응하고, 실행 기록으로 품질을 계속 관찰하고, 법이 요구하는 의무를 지켜야 한다.
+
+이 장은 Agent를 만드는 쪽의 관점으로 쓴다. 먼저 코드와 Browser가 실행되는 환경의 격리 수준과 Agent의 신원·권한 위임을 다루고, 화면을 보고 조작하는 Computer Use Agent의 구조와 비용을 계산한다. 이어서 Prompt Injection과 Tool 권한, 데이터 유출을 막는 보안 설계, 입력·출력 필터와 Red Teaming, Trace와 버전 관리를 통한 품질 모니터링, 개인정보 보호법·AI 기본법·EU AI Act가 서비스 설계에 요구하는 것을 차례로 다룬다. 코딩 에이전트를 쓰는 사람의 관점은 [@sec-coding-safety-permission]에서 다룬다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-tools-agents]: Tool Calling과 Agent Loop, MCP의 구성과 Transport
+- [@sec-software-basics]: 인증과 Secret, Multi-tenant 격리, Container 실행 설정
+- [@sec-coding-agents]: 코딩 에이전트의 방어 계층, Sandbox와 권한 모드
+- [@sec-evaluation]: Wilson 구간과 표본 수, 오류 분석 루프와 회귀 테스트
+- [@sec-multi-agent]: Agent State Machine과 Agent 사이의 메시지 Schema
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- Agent가 생성한 코드를 실행하는 환경을 Container, gVisor, microVM 가운데 무엇으로 격리하고, 격리 수준은 시작 시간과 메모리를 어떻게 바꾸는가?
+- 화면을 보고 조작하는 Agent는 단계마다 Token을 얼마나 쓰고, 단계별 성공률은 작업 성공률로 어떻게 누적되는가?
+- Prompt Injection을 모델 안에서 막기 어려운 이유는 무엇이고, 어떤 설계가 모델이 속아도 피해를 제한하는가?
+- 입력·출력 필터의 오탐은 정밀도를 어떻게 낮추며, Red Teaming에서 실패가 0건이면 무엇을 말할 수 있는가?
+- Agent 실행 기록을 어떤 단위로 남기고 어떤 버전을 함께 기록해야 품질 저하의 원인을 찾을 수 있는가?
+- Agent가 개인정보를 처리하거나 고영향 영역에서 쓰일 때 개인정보 보호법, AI 기본법, EU AI Act는 서비스 설계에 무엇을 요구하는가?
+
+## 1. Agent 실행 환경 {#sec-aops-runtime-env}
+
+Agent에게 코드 실행 Tool을 주면 모델이 쓴 코드가 서비스 서버에서 돌아간다. 이 코드는 개발자가 검토한 코드가 아니다. 모델의 실수로 `rm -rf`나 무한 Fork가 실행될 수 있고, 외부 문서에 숨은 지시가 섞이면 의도적으로 Secret을 읽고 전송하는 코드가 만들어질 수도 있다. 그래서 코드 실행 환경은 모델이 틀린다고 가정하고 피해 범위를 정한다. 이 절은 격리 수준, Sandbox의 수명, Browser 환경, 그리고 Agent가 누구의 권한으로 외부 서비스를 호출하는지를 다룬다.
+
+### 1.1 격리 수준: Container, gVisor, microVM {#sec-aops-isolation-levels}
+
+격리는 코드와 Host 사이에 어떤 경계를 두느냐로 구분한다. 세 가지가 많이 쓰인다(2026년 12월 기준).
+
+| 방식 | 격리 경계 | 대표 구현 | 비용과 제약 |
+| --- | --- | --- | --- |
+| Container | Host Kernel을 공유하고 namespace, cgroup, seccomp로 제한 | Docker, runc | 시작이 가장 빠르고 오버헤드가 작다. Kernel 취약점이 곧 탈출 경로다. |
+| 사용자 공간 Kernel | 사용자 공간에서 동작하는 Kernel이 시스템 호출을 대신 처리 | gVisor(`runsc`) | Linux 기능을 다시 구현한 것이라 구현되지 않은 기능은 쓸 수 없다. |
+| microVM | 전용 Guest Kernel과 하드웨어 가상화 | Firecracker, Kata Containers | Guest Kernel 부팅과 Guest 메모리가 필요하다. |
+
+gVisor 공식 문서에 따르면 Sentry라는 Go 언어로 작성된 Kernel이 Sandbox 안 워크로드의 시스템 호출을 처리하고, 시스템 호출을 Host에 그대로 전달하지 않는다. 기본 Platform인 Systrap은 하드웨어 가상화 없이 seccomp-bpf로 시스템 호출을 가로챈다. 문서는 gVisor가 실행 전에 일어나는 Container Runtime 공격, Spectre 계열 Side Channel, 워크로드 내부의 취약점은 막아 주지 않는다고 밝힌다([gVisor Architecture Guide](https://gvisor.dev/docs/architecture_guide/intro/)).
+
+Firecracker 사양은 최소 Kernel과 Root Filesystem, Serial Console을 끈 구성에서 `InstanceStart` API 호출부터 Guest의 `/sbin/init` 시작까지 125 ms 이하, vCPU 1개와 메모리 128 MiB인 microVM에서 VMM Thread의 메모리 오버헤드가 5 MiB 이하라고 적는다([Firecracker SPECIFICATION.md](https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md)). 이 수치는 사양이 정한 조건에서의 값이고, 실제 Image와 Workload에서는 더 크다. Kata Containers는 Container마다 별도의 경량 VM을 두면서 OCI 표준과 호환되게 만든 Runtime이다([Kata Containers](https://katacontainers.io/)).
+
+어느 수준을 고를지는 실행할 코드를 얼마나 신뢰하느냐와 같은 Host에 몇 Tenant가 있느냐로 정한다. 다음은 저자가 정리한 기준이다.
+
+- 팀이 작성하고 검토한 코드만 실행한다면 Container에 `--network none`과 자원 제한을 더한 구성으로 충분한 경우가 많다.
+- 모델이 생성한 코드를 실행하지만 Tenant가 하나라면 gVisor로 Kernel 노출을 줄이는 방법이 있다. 호환성은 실제 워크로드로 확인해야 한다.
+- 여러 고객의 Agent가 같은 Host에서 모델이 생성한 코드를 실행한다면 microVM처럼 Guest Kernel을 따로 두는 방식을 우선한다.
+
+### 1.2 시작 시간과 Sandbox 수명 {#sec-aops-sandbox-lifetime}
+
+Sandbox를 호출마다 새로 만들지, 세션마다 하나를 유지할지에 따라 비용이 달라진다. Agent 작업 하나가 코드 실행 Tool을 40번 호출한다고 가정하자(가정값). Firecracker 사양의 상한인 125 ms를 시작 시간으로 쓰면 호출마다 새 Sandbox를 만들 때 시작에만 $40\times0.125=5$초가 들고, 세션당 하나를 유지하면 0.125초다. 시작 시간이 2초인 Image(가정값)라면 같은 계산에서 80초와 2초가 된다. 호출마다 새로 만들면 이전 호출의 상태가 남지 않아 오염이 없지만, 설치한 패키지와 만든 파일도 사라진다.
+
+세션마다 하나를 유지하면 호출 사이에 파일과 설치 상태가 이어져 Agent가 작업을 이어 가기 쉽다. 대신 앞선 호출이 만든 상태가 뒤 호출에 영향을 주므로, 세션이 끝나면 Sandbox를 버리고 필요한 산출물만 외부 저장소로 옮긴다. 메모리는 동시 세션 수에 비례한다. 동시 세션 1,000개가 각각 Guest 메모리 128 MiB(가정값)와 VMM 오버헤드 5 MiB를 쓰면 $1000\times133\ \text{MiB}\approx130\ \text{GiB}$다. 오버헤드보다 Guest 메모리가 대부분을 차지하므로, 유휴 세션에 시간 제한을 두어 종료하는 정책이 필요하다.
+
+자원 제한은 CPU, 메모리, 프로세스 수, 실행 시간, 출력 크기를 모두 건다. 출력 크기를 제한하지 않으면 코드가 만든 대량의 출력이 그대로 Agent의 Context로 들어가 [@sec-agent-context-explosion]의 문제를 일으킨다.
+
+### 1.3 Container Sandbox 실행 {#sec-aops-container-sandbox}
+
+아래 함수는 Docker로 코드를 실행하는 명령을 만든다. 각 옵션이 Docker 공식 문서에서 정의한 동작은 다음과 같다([docker container run](https://docs.docker.com/reference/cli/docker/container/run/), [none network driver](https://docs.docker.com/engine/network/drivers/none/)).
+
+```python
+def build_docker_cmd(image, code_dir, cmd, memory="512m", cpus="1", pids=128):
+    return [
+        "docker", "run", "--rm",
+        "--network", "none",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--user", "65534:65534",
+        "--memory", memory,
+        "--cpus", cpus,
+        "--pids-limit", str(pids),
+        "-v", f"{code_dir}:/work:ro",
+        image, *cmd,
+    ]
+```
+
+`--network none`은 loopback을 제외한 모든 네트워크를 끊는다. `--read-only`는 Root Filesystem을 읽기 전용으로 두고, 쓰기는 지정한 Volume과 `--tmpfs`로 만든 메모리 파일시스템에서만 가능하다. `--cap-drop ALL`은 Linux Capability를 모두 제거하고, `no-new-privileges`는 프로세스가 `su`나 `sudo`로 권한을 올리지 못하게 한다. `--memory`, `--cpus`, `--pids-limit`는 자원 상한이다. 코드 디렉터리는 `:ro`로 읽기 전용으로 마운트하고 결과는 표준 출력으로 받는다.
+
+gVisor를 쓰려면 `runsc` Runtime을 Docker에 등록한 뒤 위 명령에 `--runtime=runsc`를 추가한다([gVisor Docker Quick Start](https://gvisor.dev/docs/user_guide/quick_start/docker/)). 실행 시간 제한은 `subprocess.run`의 `timeout`처럼 호출하는 쪽에서도 걸고, 시간이 지나면 Container를 종료한다. 패키지를 설치해야 하는 작업은 네트워크를 끊은 채로 실행할 수 없으므로, [@sec-aops-egress]에서 다루는 허용 목록 Proxy를 거치게 하거나 Image에 미리 설치해 둔다.
+
+### 1.4 Browser 실행 환경 {#sec-aops-browser-env}
+
+Browser Agent는 웹을 탐색하고 Form을 채운다. Anthropic의 Computer Use 문서는 최소 권한의 전용 VM이나 Container에서 실행하고, 민감한 데이터와 로그인 자격 증명에서 떼어 놓고, 인터넷 접근을 허용 Domain 목록으로 제한하라고 권한다. 문서의 참조 구현은 Docker 안에 Xvfb 가상 디스플레이와 Window Manager, Firefox 같은 애플리케이션을 설치한 구성이다(2026년 12월 기준, [Computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)).
+
+Agent를 만드는 쪽에서 Browser 환경에 더할 항목은 다음과 같다.
+
+- 세션마다 새 Profile을 쓴다. Cookie, Local Storage, 로그인 상태를 세션 사이에 공유하면 한 사용자의 Agent가 다른 사용자의 세션을 쓸 수 있다.
+- 다운로드 디렉터리는 세션 전용으로 두고, 내려받은 파일을 사용자 파일 시스템으로 옮기기 전에 검사한다.
+- 로그인이 필요한 사이트에는 사용자의 Session Cookie를 그대로 넣지 않는다. 그렇게 하면 Agent가 사용자와 같은 권한을 갖는다. 권한이 낮은 별도 계정을 쓰거나 [@sec-aops-mcp-oauth]의 위임 방식으로 필요한 범위만 준다.
+- Browser가 열 수 있는 주소는 허용 Domain으로 제한하고, 사설 주소와 Cloud Metadata 주소로 가는 요청은 막는다. [@sec-aops-egress]의 검사를 Browser에도 적용한다.
+
+### 1.5 Agent 신원과 권한 위임: MCP OAuth {#sec-aops-mcp-oauth}
+
+Agent가 외부 서비스를 호출할 때는 누구의 권한으로 호출하는지를 정해야 한다. 크게 두 가지다.
+
+| 방식 | 토큰의 주체 | 쓰는 경우 | 위험 |
+| --- | --- | --- | --- |
+| 사용자 위임 | 사용자가 동의한 Scope로 발급된 토큰 | 사용자 요청에 따라 Agent가 사용자의 메일·문서에 접근 | 토큰 Scope가 넓으면 Agent가 사용자 권한 전체를 갖는다. |
+| Agent 자체 신원 | 서비스 계정이나 `client_credentials`로 발급된 토큰 | 사용자 없이 도는 정기 작업 | 어느 사용자의 요청인지 기록하지 않으면 감사가 불가능하다. |
+
+MCP의 2026-07-28 사양은 HTTP 기반 Transport에서 이 위임을 OAuth 2.1로 정의한다. stdio Transport는 이 사양을 따르지 않고 환경에서 자격 증명을 가져온다. MCP Server는 OAuth 2.1의 Resource Server이고 MCP Client는 OAuth 2.1의 Client다([MCP Authorization, 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)). 흐름은 다음과 같다.
+
+```{mermaid}
+%%| fig-cap: "MCP OAuth 흐름. Client는 401 응답의 WWW-Authenticate로 Resource Server의 메타데이터를 찾고, PKCE와 resource 매개변수로 대상 서버를 지정한 토큰을 받는다."
+sequenceDiagram
+  participant C as MCP Client
+  participant M as MCP Server
+  participant A as Authorization Server
+  C->>M: 토큰 없이 요청
+  M-->>C: 401 + WWW-Authenticate(resource_metadata)
+  C->>M: Protected Resource Metadata 요청
+  M-->>C: authorization_servers
+  C->>A: Authorization Server Metadata 조회
+  C->>A: 인가 요청(code_challenge, resource)
+  A-->>C: 인가 코드(+ iss)
+  C->>A: 토큰 요청(code_verifier, resource)
+  A-->>C: Access Token
+  C->>M: Authorization Bearer Access Token
+```
+
+사양에서 Agent 설계와 직접 관련된 MUST 요구는 다음과 같다.
+
+- MCP Server는 OAuth 2.0 Protected Resource Metadata(RFC 9728)를 구현해야 하고, Client는 이를 Authorization Server 탐색에 써야 한다.
+- Client는 인가 요청과 토큰 요청 모두에 `resource` 매개변수(RFC 8707)로 대상 MCP Server를 지정해야 한다. 토큰이 그 서버를 Audience로 갖게 하려는 것이다.
+- Client는 PKCE를 쓰고, 인가 응답의 `iss`는 미리 기록한 Issuer와 비교한다(RFC 9207).
+- Client 등록은 사전 등록, Client ID Metadata Document, Dynamic Client Registration 가운데 하나로 한다. 사양은 Client ID Metadata Document를 권장(SHOULD)하고 Dynamic Client Registration은 하위 호환을 위해 남긴 Deprecated 방식이라고 적는다.
+- Server는 자신을 Audience로 발급한 토큰만 받아야 하고, 그 밖의 토큰을 받거나 중계해서는 안 된다. Server가 상위 API를 호출해야 하면 받은 토큰을 그대로 넘기지 않고 상위 API용으로 따로 발급받은 토큰을 쓴다. 2025-11-25 사양은 이를 Token Passthrough 금지로 설명하고, 그렇지 않으면 상위 API가 토큰을 MCP Server가 검증한 것으로 오해하는 Confused Deputy 문제가 생긴다고 설명한다.
+- Access Token을 URI Query String에 넣어서는 안 되고, 모든 HTTP 요청의 `Authorization` 헤더로 보낸다.
+- Scope가 모자라면 Server는 `403`과 `error="insufficient_scope"`, 필요한 `scope`를 돌려주고, Client는 이전에 받은 Scope와 합쳐 다시 인가를 요청하되 재시도 횟수를 제한해야 한다(Step-up Authorization).
+
+2025-11-25 사양은 Access Token을 수명이 짧게 발급하라고 권고(SHOULD)한다. 아래 함수는 서명 검증을 마친 토큰의 Claim에서 Audience, 만료, Scope를 확인하는 Server 쪽 검사다. 서명과 Issuer 검증은 JWT 라이브러리가 맡는다고 가정한다.
+
+```python
+import time
+
+
+def check_mcp_token(claims, expected_audience, required_scope, now=None):
+    now = time.time() if now is None else now
+    aud = claims.get("aud")
+    audiences = [aud] if isinstance(aud, str) else (aud or [])
+    if expected_audience not in audiences:
+        return "reject: audience"
+    if claims.get("exp", 0) <= now:
+        return "reject: expired"
+    if required_scope not in claims.get("scope", "").split():
+        return "step-up: insufficient_scope"
+    return "ok"
+```
+
+Audience가 다른 토큰은 다른 서비스를 위해 발급된 토큰이므로 `401`로 거부하고, Scope가 부족한 토큰만 Step-up을 요청한다. Agent를 만드는 쪽에서는 모든 Tool 호출 기록에 토큰의 주체, 위임한 사용자, 사용한 Scope를 남긴다. 그래야 [@sec-aops-trace-model]의 Trace에서 어떤 행동이 누구의 권한으로 일어났는지 추적할 수 있다. Multi-tenant 서비스에서 Tenant를 자격 증명으로 정하는 원칙은 [@sec-sw-tenant-isolation]과 같다.
+
+## 2. Computer Use와 Browser Agent {#sec-aops-computer-use}
+
+Tool이 API로 열려 있지 않은 업무도 사람이 화면으로는 처리한다. Computer Use Agent는 화면을 이미지로 받아 클릭과 입력을 생성하고, Browser Agent는 같은 방식을 웹 페이지에 한정한다. API 호출보다 느리고 불안정하지만 API가 없는 시스템에 접근할 수 있다. 이 절은 구조, 관찰 방식, 비용과 신뢰성 계산, 구현 골격, 보안을 다룬다.
+
+### 2.1 화면을 보고 조작하는 Agent의 구조 {#sec-aops-computer-loop}
+
+Computer Use는 [@sec-agent-agent-runtime]의 Agent Loop에서 Tool이 화면 조작인 경우다. Anthropic 문서에 따르면 모델은 환경에 직접 연결되지 않고, 애플리케이션이 모델이 요청한 행동을 자신의 환경에서 실행한 뒤 결과 Screenshot을 돌려준다.
+
+```{mermaid}
+%%| fig-cap: "Computer Use의 Agent Loop. 애플리케이션이 행동을 실행하고 Screenshot을 돌려준다."
+sequenceDiagram
+  participant M as 모델
+  participant App as 애플리케이션
+  participant Env as 격리된 환경
+  App->>M: 작업 + Screenshot
+  M-->>App: left_click(coordinate)
+  App->>Env: 클릭 실행
+  Env-->>App: 새 화면
+  App->>M: tool_result(Screenshot)
+  M-->>App: type(text)
+  App->>M: tool_result(Screenshot)
+  M-->>App: 완료
+```
+
+2026년 12월 기준으로 이 문서는 `computer_toolset_20260801` 타입의 Toolset 하나가 여러 Tool을 제공한다고 설명한다. 대표적인 행동은 `screenshot`, `zoom`, `left_click`, `type`, `key`, `scroll`, `wait` 등이고, 한 턴에 여러 행동이 오면 순서대로 실행하되 하나가 실패하면 나머지를 실행하지 않는다. 이전 모델은 `computer_20251124` 타입과 Beta 헤더를 쓰고, 모델 세대에 따라 Tool 타입이 다르다. 좌표는 Screenshot의 픽셀 공간(원점은 왼쪽 위)이므로 Screenshot을 줄여서 보냈다면 모델이 돌려준 좌표를 같은 비율로 되돌려 실행한다. 문서는 일반 데스크톱에 1024×768이나 1280×720, 웹에 1280×800이나 1366×768을 권하고 1920×1080보다 큰 해상도를 피하라고 한다. 이미지가 길이 제한을 넘으면 Toolset이 줄이지 않고 거부하므로 애플리케이션이 미리 줄여야 한다.
+
+### 2.2 관찰 방식: Screenshot과 접근성 트리 {#sec-aops-observation}
+
+화면 상태를 모델에 전달하는 방식은 두 가지다.
+
+| 방식 | 모델이 받는 것 | 장점 | 한계 |
+| --- | --- | --- | --- |
+| Screenshot | 화면 픽셀 | 어떤 애플리케이션이든 같은 방식이다. | Token이 크고 작은 UI 요소의 좌표 오차가 생긴다. |
+| 접근성 트리 | 요소의 역할과 이름을 담은 텍스트 | Token이 작고 요소를 이름으로 가리킨다. | 접근성 정보가 없는 Canvas, 원격 데스크톱, 일부 네이티브 앱에는 쓸 수 없다. |
+
+Playwright는 페이지의 접근성 트리를 YAML로 돌려주는 ARIA Snapshot을 제공한다. `page.ariaSnapshot()`이 페이지 전체를, `locator.ariaSnapshot()`이 Locator 범위를 문자열로 돌려주며, 각 요소는 `- heading "Title" [level=1]`처럼 역할과 이름, 속성으로 적히고 들여쓰기가 중첩을 나타낸다([Playwright ARIA snapshots](https://playwright.dev/docs/aria-snapshots)). 웹 작업은 접근성 트리를 기본으로 쓰고 구조로 풀리지 않는 부분만 Screenshot으로 보완하는 혼합 방식이 흔하다. 이 판단은 저자가 정리한 것이다.
+
+### 2.3 비용과 신뢰성 계산 {#sec-aops-screenshot-cost}
+
+Anthropic 문서는 Screenshot 하나가 대략 1,000~1,800 Input Token을 쓴다고 적는다. 여기서는 중간값에 가까운 $s=1{,}500$ Token(가정값)으로 계산한다. 작업이 $n=30$단계이고 단계마다 직전까지의 Screenshot을 모두 Context에 둔다면, $i$번째 요청에는 Screenshot $i$개가 들어 있으므로 합계는 다음과 같다.
+
+$$ C_{\text{full}}=s\cdot\frac{n(n+1)}{2}=1500\times465=697{,}500\ \text{Token} $$
+
+최근 $k=3$개만 남기면 처음 두 단계는 1개, 2개가 들어가고 이후 28단계는 3개씩 들어가므로 $s\cdot(1+2+3\times28)=1500\times87=130{,}500$ Token이다. 약 5.3배 차이다. 다만 문서는 일부 모델에서 Client 쪽에서 이전 이미지를 지우면 이후의 Thinking Block이 무효가 된다고 경고하므로, 사용하는 모델의 문서를 확인한 뒤 적용한다. 이 계산은 Prefix Cache를 쓰지 않은 값이다.
+
+단계별 성공률은 작업 성공률로 곱해진다. 단계 하나가 독립적으로 성공할 확률을 $p$라 하면 $n$단계 작업의 성공률은 $R=p^{n}$이다. $n=30$에서 $p=0.98$이면 $R\approx0.545$, $p=0.95$면 $R\approx0.215$, $p=0.99$면 $R\approx0.740$이다. 단계마다 모델이 행동 결과를 Screenshot으로 확인하게 하고, 실패하면 되돌리는 절차를 두어 $p$ 자체를 높이는 것이 길이를 줄이는 것만큼 중요하다. 문서도 모델이 행동이 성공했다고 가정하고 넘어가는 경우가 있으므로 매 단계 뒤에 Screenshot으로 결과를 확인하게 하라고 권한다.
+
+지연시간도 단계 수에 비례한다. 모델 호출 3초와 행동 실행 1초(가정값)라면 30단계는 120초다. 사람이 기다리는 대화형 기능에는 이 시간이 부담이므로 Background로 실행하고 진행 상태만 보여 주는 설계가 필요하다.
+
+### 2.4 벤치마크가 보여 주는 것 {#sec-aops-computer-benchmarks}
+
+Computer Use Agent의 평가는 실제 환경에서 작업을 완료하는지로 한다. OSWorld(Xie et al., 2024)는 실제 컴퓨터 환경에서 369개 작업을 평가하고, 저자들은 사람이 72.36%를 달성하는 동안 논문 시점의 최고 모델이 12.24%를 달성했다고 보고했다. WebArena(Zhou et al., 2023)는 현실적인 웹 환경에서 저자들이 GPT-4 기반 Agent의 End-to-end 성공률 14.41%와 사람의 78.24%를 보고했다. 두 값은 논문 시점의 보고이고 Agent 모델은 계속 바뀌므로 현재 점수는 [@sec-eval-public-benchmark]의 읽기 기준에 따라 공개 Leaderboard에서 직접 확인한다. 두 Benchmark의 작업은 여러 단계의 행동으로 이루어지므로, 한 작업의 성공률은 위의 $p^{n}$처럼 단계별 성공률의 누적에 좌우된다.
+
+### 2.5 구현 골격 {#sec-aops-computer-skeleton}
+
+아래 Loop는 Screenshot 보존 개수, 단계 상한, 허용 호스트, 사람 확인이 필요한 행동을 Runtime에서 집행하는 골격이다. 모델 호출(`next_action`)과 환경 접근(`observe`, `execute`)은 함수로 주입한다.
+
+```python
+from urllib.parse import urlparse
+
+ALLOWED_HOSTS = {"intranet.example.com"}
+NEEDS_CONFIRM = {"submit_form", "download"}
+
+
+def run_episode(next_action, observe, execute, confirm, max_steps=30, keep_last=3):
+    shots = []
+    for step in range(max_steps):
+        shots = (shots + [observe()])[-keep_last:]
+        action = next_action(shots)
+        if action["name"] == "done":
+            return "done", step
+        if action["name"] == "goto":
+            if urlparse(action["url"]).hostname not in ALLOWED_HOSTS:
+                return "blocked: host", step
+        if action["name"] in NEEDS_CONFIRM and not confirm(action):
+            return "blocked: not confirmed", step
+        execute(action)
+    return "step limit", max_steps
+```
+
+허용되지 않은 호스트로 이동하는 행동과 확인받지 못한 제출·다운로드는 `execute`에 도달하기 전에 중단된다. Anthropic 문서도 금융 거래, 약관 동의, 쿠키 수락처럼 동의가 필요한 행동은 사람이 확인하게 하라고 권고한다. 한 턴에 여러 행동이 한꺼번에 올 수 있으므로 확인은 묶음 전체가 아니라 행동마다 실행하기 전에 한다.
+
+### 2.6 화면에서 오는 Prompt Injection {#sec-aops-computer-injection}
+
+화면에 보이는 모든 글자가 모델의 입력이다. 웹 페이지, 이메일 본문, 이미지 속 글자에 숨은 지시를 모델이 따를 수 있다는 점을 Anthropic 문서도 경고한다. 이 Toolset은 Tool 결과(Screenshot 등)에서 Prompt Injection을 검사하는 분류기를 내장하지만, 문서는 그래도 민감한 데이터와 행동에서 격리하라고 한다. Anthropic이 2025년 11월 24일에 공개한 [글](https://www.anthropic.com/research/prompt-injection-defenses)은 Claude for Chrome에 대해 내부 Best-of-N 공격자(환경당 100회 시도)로 측정한 공격 성공률을 보고했다. 모델 자체의 성공률은 Opus 4.5에서 8.0%, 개선한 안전장치를 더하면 1.4%였고, 글은 "어떤 Browser Agent도 Prompt Injection에서 자유롭지 않다"고 밝히며 1%의 성공률도 의미 있는 위험이라고 적었다. 이 수치가 Agent 설계에서 뜻하는 바는 [@sec-aops-attack-success]에서 계산한다.
+
+## 3. Security와 Permission Boundary {#sec-aops-security}
 
 Agent는 자신이 읽은 문서나 웹페이지에서 악성 지시를 접할 수 있다.
 
@@ -25,13 +261,15 @@ Agent는 자신이 읽은 문서나 웹페이지에서 악성 지시를 접할 �
 
 Agent끼리 같은 파일을 자유롭게 수정하도록 만드는 것보다 훨씬 관리하기 쉽다.
 
-### 1.1 Prompt Injection은 왜 모델 안에서 막기 어려운가
+이 절은 Agent를 만드는 쪽에서 위 권한 단계를 Tool마다 어떻게 집행하는지를 다룬다. 코딩 에이전트를 쓰는 사람이 Sandbox와 권한 모드를 고르는 관점은 [@sec-coding-safety-permission]에서 다루었으므로 여기서는 반복하지 않는다. 아래에서 Prompt Injection이 모델 안에서 막히지 않는 이유와 Agent 사이의 전파 경로, 데이터 흐름을 끊는 설계를 먼저 살펴보고, Tool 권한 설계와 데이터 유출 경로, 방어를 측정하는 방법을 더한다.
+
+### 3.1 Prompt Injection은 왜 모델 안에서 막기 어려운가
 
 SQL Injection은 Parameterized Query로 막는다. 쿼리 문법과 사용자 데이터를 서로 다른 통로로 보내므로, 데이터 안에 `DROP TABLE`이 들어 있어도 명령으로 해석되지 않는다.
 
 LLM에는 이런 분리 통로가 없다. System Prompt, 사용자 요청, Tool Schema, 웹페이지 본문, Tool 출력이 모두 하나의 Token 열로 이어 붙여진 뒤 같은 Attention 연산을 거친다. 모델이 "이 부분은 지시이고 저 부분은 데이터"라는 구분을 학습할 수는 있지만 확률적으로 지킬 뿐이다. 사용자가 아니라 Agent가 읽은 문서 안에 숨어 있는 지시를 **Indirect Prompt Injection**이라고 하며, "문서 안의 지시는 따르지 마라" 같은 Prompt나 Injection 탐지 모델은 공격 성공률을 낮출 뿐 0으로 만들지 못한다. 그래서 방어는 모델이 속을 수 있다고 가정하고 **Runtime의 권한과 데이터 흐름**에서 설계해야 한다.
 
-### 1.2 Multi-Agent에서 공격이 전파되는 경로
+### 3.2 Multi-Agent에서 공격이 전파되는 경로
 
 ```{mermaid}
 flowchart LR
@@ -42,7 +280,7 @@ flowchart LR
 
 Coding Agent는 웹페이지를 직접 읽지 않았다. 하지만 Research Agent의 요약에 숨은 지시가 섞여 들어오고, Coding Agent가 동료 Agent의 메시지를 신뢰된 지시로 받아들이면 공격이 그대로 전달된다. 권한이 적은 입력(웹페이지)의 요청을 권한이 큰 Agent가 대신 실행하는 이 상황은 보안에서 말하는 **Confused Deputy** 문제다. Agent를 여러 개로 나누면 각 Agent의 권한은 작아지지만, 메시지가 오가는 경로를 따라 권한이 다시 합쳐질 수 있다.
 
-### 1.3 Lethal Trifecta
+### 3.3 Lethal Trifecta
 
 Simon Willison은 [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)(2025-06-16)에서 데이터 유출이 가능해지는 세 조건을 정리했다.
 
@@ -56,7 +294,7 @@ Simon Willison은 [The lethal trifecta for AI agents](https://simonwillison.net/
 
 같은 글에서 Willison은 MCP가 출처가 다른 Tool을 사용자가 자유롭게 섞어 쓰게 만든다는 점을 위험 요인으로 든다. MCP Tool의 `description`은 [@sec-agent-mcp-a2a]처럼 Tool Schema로 Context에 그대로 들어가기 때문에, 악의적인 Server는 사용자 화면에는 보이지 않는 지시를 Tool 설명에 숨길 수 있다. Invariant Labs가 2025년 4월에 공개한 [Tool Poisoning 공격](https://invariantlabs.ai/blog/mcp-security-notification)이 이 방식이다. MCP 사양도 신뢰할 수 있는 Server가 아니라면 Tool 설명과 Annotation을 신뢰하지 말라고 명시한다. 연결할 Server를 허용 목록으로 관리하고, Tool 설명의 Hash를 기록해 바뀌면 사용자에게 알리는 방식으로 대응한다.
 
-### 1.4 Agent 간 메시지의 신뢰 수준 추적
+### 3.4 Agent 간 메시지의 신뢰 수준 추적
 
 [@sec-mas-agent-message-protocol]의 메시지 Schema에 신뢰 수준과 출처를 추가하고, 신뢰할 수 없는 입력을 하나라도 읽고 만든 메시지는 신뢰할 수 없는 것으로 표시한다.
 
@@ -97,7 +335,7 @@ def requires_approval(message, tool_name):
 
 `trust`의 기본값을 `untrusted`로 두어, 출처를 확인하지 못한 메시지는 신뢰하지 않는다. Research Agent가 사용자 요청(`trusted`)과 웹페이지(`untrusted`)를 함께 읽고 요약을 만들면 `derive_trust`는 `untrusted`를 돌려주고, 이 요약을 근거로 한 `http_request`는 위 권한 표의 External Mutation처럼 사람의 승인을 거친다. 이 규칙은 LLM이 아니라 Runtime이 집행하므로 모델이 Injection에 속아도 우회되지 않는다. 다만 웹 조사처럼 대부분의 메시지가 `untrusted`가 되는 작업에서는 승인 요청이 많아지는 비용이 있다.
 
-### 1.5 제어 흐름과 데이터 흐름의 분리
+### 3.5 제어 흐름과 데이터 흐름의 분리
 
 위 규칙을 더 체계적으로 만든 것이 신뢰할 수 없는 데이터가 **무엇을 할지(제어 흐름)**를 바꾸지 못하게 하는 설계다.
 
@@ -106,7 +344,755 @@ def requires_approval(message, tool_name):
 
 이 방식은 위의 `TrackedMessage`를 메시지 단위에서 값 단위로 세밀하게 만든 것으로 볼 수 있다. 대가는 Agent가 읽은 데이터를 보고 계획을 바꾸는 유연성이 줄어든다는 점이다.
 
-### 1.6 Sandbox의 네트워크 Egress 제한
+CaMeL의 Capability 개념을 값 단위로 단순화한 예시는 다음과 같다. 각 값이 어떤 출처에서 왔는지(`sources`)와 누가 읽어도 되는지(`readers`)를 함께 들고 다니고, 두 값을 합치면 출처는 합집합, 읽어도 되는 사람은 교집합이 된다. 이 코드는 개념을 보이기 위한 것이고 CaMeL의 구현과 같지 않다.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Tainted:
+    value: str
+    sources: frozenset
+    readers: frozenset
+
+
+def combine(a, b):
+    return Tainted(
+        a.value + "\n" + b.value,
+        a.sources | b.sources,
+        a.readers & b.readers,
+    )
+
+
+def send_email(to, body):
+    if to not in body.readers:
+        raise PermissionError(
+            f"{to} is not an allowed reader of {sorted(body.sources)}"
+        )
+    return "sent"
+```
+
+사내 문서(읽을 수 있는 사람이 두 사내 계정)와 웹 페이지(누구나 읽을 수 있음)를 `combine`으로 합친 값은 읽을 수 있는 사람이 두 사내 계정으로 줄어든다. 이 값을 외부 주소로 보내려 하면 `send_email`이 LLM의 판단과 무관하게 예외를 낸다. Tool을 호출하는 시점에 인자의 출처로 정책을 검사하므로, 모델이 공격자의 지시를 따라 호출을 만들어도 데이터가 허용된 수신자 밖으로 나가지 않는다. 비용은 모든 Tool 인자에 이 정보를 전달하는 Interpreter가 필요하고, 값의 출처를 잃는 경로(요약을 새로 쓰는 LLM 호출 등)마다 정책을 따로 정해야 한다는 점이다.
+
+### 3.6 Sandbox의 네트워크 Egress 제한
 
 Lethal Trifecta에서 가장 끊기 쉬운 고리는 외부 통신이다. 코드를 실행하는 Sandbox는 기본적으로 외부 네트워크를 막고, Package Registry처럼 필요한 Domain만 허용 목록으로 연다. 외부 URL을 여는 Tool, Markdown 이미지 렌더링, DNS 조회도 데이터를 밖으로 보내는 경로가 될 수 있으므로 같은 허용 목록으로 관리한다.
 
+#### Egress 허용 목록 구현 {#sec-aops-egress}
+
+허용 목록은 Domain 이름만 비교하면 부족하다. 허용된 Domain이 사설 주소나 Cloud의 Metadata 주소 같은 링크 로컬 주소로 해석될 수 있고, 허용된 주소가 다른 주소로 Redirect할 수 있다. 아래 함수는 Scheme과 Domain을 확인한 뒤 해석된 IP가 사설, Loopback, 링크 로컬 주소가 아닌지 확인한다.
+
+```python
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
+ALLOWED_DOMAINS = {"pypi.org", "files.pythonhosted.org"}
+
+
+def egress_allowed(url, resolve=socket.gethostbyname):
+    p = urlparse(url)
+    if p.scheme != "https" or p.hostname not in ALLOWED_DOMAINS:
+        return False
+    ip = ipaddress.ip_address(resolve(p.hostname))
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local)
+```
+
+Redirect를 따라갈 때는 매 이동마다 같은 검사를 다시 한다. 허용 목록의 Domain이 사용자가 파일을 올릴 수 있는 서비스라면 그 자체가 데이터를 내보내는 경로가 되므로, 목록에는 쓰기 기능이 없는 대상을 우선한다. 목록이 길어질수록 유출 경로도 늘어나므로 Sandbox마다 필요한 최소 목록을 따로 둔다.
+
+### 3.7 Agents Rule of Two {#sec-aops-rule-of-two}
+
+Lethal Trifecta는 데이터 유출의 조건 세 가지를 정리했고, Meta는 2025년 10월 31일에 이를 Agent 설계 규칙으로 정리한 Agents Rule of Two를 공개했다([Practical AI Agent Security](https://ai.meta.com/blog/practical-ai-agent-security/)). Agent가 한 Session 안에서 다음 세 속성 가운데 둘까지만 가져야 한다는 규칙이다.
+
+- [A] 신뢰할 수 없는 입력을 처리할 수 있다.
+- [B] 민감한 시스템이나 비공개 데이터에 접근할 수 있다.
+- [C] 상태를 바꾸거나 외부와 통신할 수 있다.
+
+셋이 모두 필요한 작업은 Session을 나누어 Context를 새로 시작하거나, 그럴 수 없으면 사람의 승인 같은 감독을 붙인다. 글은 이 규칙이 환각, 과도한 권한, 스팸 같은 다른 위협을 막아 주지 않고, 사용자가 경고를 읽지 않고 승인하면 규칙을 지킨 설계도 실패한다고 밝힌다. 최소 권한 원칙을 대체하는 것이 아니라 보완하는 규칙이다.
+
+| Agent | A | B | C | 판정 |
+| --- | --- | --- | --- | --- |
+| 웹 조사 Agent. 웹 페이지를 읽고 요약만 한다 | 있음 | 없음 | 없음 | 두 속성 이하 |
+| 사내 문서 요약 Agent. 사내 문서만 읽고 화면에 출력한다 | 없음 | 있음 | 없음 | 두 속성 이하 |
+| 사내 문서 Agent. 외부 Issue 본문도 읽고 사내 API를 호출한다 | 있음 | 있음 | 있음 | 셋 모두. Session 분리나 승인이 필요하다 |
+| 이메일 비서. 외부 메일을 읽고 사서함에 접근하고 메일을 보낸다 | 있음 | 있음 | 있음 | 셋 모두. 발송에 승인이 필요하다 |
+
+[A]는 Lethal Trifecta의 신뢰할 수 없는 콘텐츠, [B]는 비공개 데이터 접근에 대응하고, [C]는 외부로 보내는 통신 수단에 상태 변경까지 포함한다는 점이 다르다. 규칙을 적용하는 단위가 Agent가 아니라 Session이므로, 한 Agent가 [A]만 가진 Session과 [B]와 [C]를 가진 Session으로 나뉘어 돌고, 두 Session 사이에는 신뢰 수준을 표시한 구조화된 값만 넘기는 설계가 가능하다. 앞선 소절의 신뢰 수준 추적과 같은 방향이다.
+
+### 3.8 Tool 권한 설계 {#sec-aops-tool-permission}
+
+OWASP의 2025년판 LLM Top 10에서 Agent와 직접 관련된 항목은 LLM01 Prompt Injection, LLM02 Sensitive Information Disclosure, LLM05 Improper Output Handling, LLM06 Excessive Agency다([OWASP Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/)). OWASP의 2026년판 Top 10 for Agentic Applications는 ASI01 Agent Goal Hijack, ASI02 Tool Misuse and Exploitation, ASI03 Identity and Privilege Abuse를 비롯해 ASI10까지 열 항목을 두며, ASI01은 입력이 Agent의 여러 단계에 걸친 목표를 바꾸는 위험으로 단일 응답의 Prompt Injection과 구분된다([OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/agentic-applications-2026/asi01-agent-goal-hijack/)). Excessive Agency와 Tool Misuse는 모델이 과도한 기능이나 권한을 가진 Tool을 가질 때 생기므로 Tool 설계로 줄인다.
+
+- Tool 범위를 좁힌다. `run_sql(query)` 대신 `get_order(order_id)`처럼 목적이 정해진 Tool을 주면 모델이 만들 수 있는 행동의 집합이 작아진다. 읽기와 쓰기는 Tool을 나눈다.
+- 인자 검증은 모델이 아니라 Runtime이 한다. 경로는 정규화한 뒤 작업 디렉터리 안인지 확인하고, 열거형 값은 허용 목록과 대조한다.
+- 자격 증명은 Tool을 호출하는 시점에 범위가 좁고 수명이 짧은 것으로 발급하고, 모델의 Context에는 비밀 값을 넣지 않는다.
+- Tool마다 허용, 승인, 거부 정책을 두고 목록에 없는 Tool은 거부한다. 입력의 신뢰 수준이 낮을 때는 한 단계 엄격하게 적용한다.
+
+```python
+from pathlib import Path
+
+POLICY = {
+    "read_file": "allow",
+    "run_tests": "allow",
+    "http_request": "approve",
+    "send_email": "approve",
+    "deploy": "deny",
+}
+WORKSPACE = Path("/srv/work")
+
+
+def decide(tool, args, trust):
+    rule = POLICY.get(tool, "deny")
+    if "path" in args:
+        target = (WORKSPACE / args["path"]).resolve()
+        if not target.is_relative_to(WORKSPACE):
+            return "deny"
+    if rule == "allow" and trust == "untrusted" and tool != "read_file":
+        return "approve"
+    return rule
+```
+
+`../../etc/passwd` 같은 경로는 `resolve()`로 정규화한 뒤 작업 디렉터리 밖이면 거부한다. `run_tests`는 신뢰된 입력에서는 허용이지만 신뢰할 수 없는 입력이 섞인 메시지에서는 승인이 필요하다. 이 함수는 앞선 소절의 `requires_approval`을 Tool별 정책으로 일반화한 것이다. 정책 표는 코드나 설정 파일로 관리하고 변경을 Code Review에 올려 버전으로 남긴다.
+
+### 3.9 데이터 유출 경로와 출력 검사 {#sec-aops-exfiltration}
+
+Agent에서 데이터가 밖으로 나가는 경로는 Tool 호출 인자만이 아니다. 다음 경로를 모두 점검한다.
+
+- Tool 호출 인자: URL의 Query String이나 POST 본문에 데이터를 실어 보내는 호출
+- 응답 렌더링: 응답 Markdown의 이미지나 링크를 사용자의 화면이 자동으로 가져오면서 주소에 담긴 데이터가 외부로 전송되는 경우
+- 외부 서비스에 쓰기: 댓글, 문서 공유, 외부 Issue 작성
+- 로그와 Trace: 외부 SaaS로 보내는 관측 데이터
+- 메모리: 한 사용자의 정보가 저장되어 다른 Session이나 사용자의 응답에 나타나는 경우
+
+EchoLeak 사례를 분석한 논문(Reddy and Gujral, 2025)은 Microsoft 365 Copilot에서 한 통의 이메일만으로 사용자 상호작용 없이 데이터가 유출될 수 있었던 취약점(CVE-2025-32711)을 다룬다. 저자들은 Prompt Injection 분류기 우회, 참조형 Markdown 문법으로 링크 삭제 규칙을 우회하는 방법, 자동으로 가져오는 이미지의 악용, Content Security Policy가 허용한 Teams Proxy의 악용이 연결되었다고 보고하고, 완화책으로 Prompt를 영역별로 나누는 방법, 입력·출력 필터 강화, 출처 기반 접근 제어, 엄격한 Content Security Policy를 제안했다. 한 단계가 아니라 여러 방어를 차례로 우회했다는 점이 핵심이다.
+
+출력 단계에서는 응답에 들어 있는 이미지 주소가 허용된 호스트인지 검사하는 필터를 둘 수 있다.
+
+```python
+import re
+from urllib.parse import urlparse
+
+IMG = re.compile(r"!\[[^\]]*\]\((https?://[^)\s]+)[^)]*\)")
+
+
+def strip_untrusted_images(md, allowed_hosts):
+    def repl(m):
+        host = urlparse(m.group(1)).hostname
+        return m.group(0) if host in allowed_hosts else "[image removed]"
+
+    return IMG.sub(repl, md)
+```
+
+허용 호스트의 이미지는 남기고 그 밖의 이미지는 자리 표시 문구로 바꾼다. 정규식은 Markdown의 모든 변형(참조형 링크 정의 등)을 처리하지 못하므로 실제 서비스에서는 Markdown 파서로 요소를 추출해 검사하고, 렌더링하는 화면의 Content Security Policy로 같은 제한을 한 번 더 건다. 필터는 하나가 우회될 수 있다고 가정하고 [@sec-aops-egress]의 네트워크 제한과 겹쳐 둔다.
+
+### 3.10 방어의 측정과 한계 {#sec-aops-attack-success}
+
+Prompt Injection 방어는 공격 성공률로 측정한다. AgentDojo(Debenedetti et al., 2024)는 현실적인 작업 97개와 보안 테스트 사례 629개로 Agent의 공격과 방어를 평가하는 환경으로, 저자들은 기존 공격이 일부 보안 속성을 깨뜨리지만 전부는 아니라고 보고했다. 한편 Nasr, Carlini 등(2025)은 최근 방어 12가지를 적응형 공격으로 우회해 대부분에서 90%를 넘는 성공률을 냈다고 보고했는데, 이 방어들은 원래 거의 0에 가까운 성공률을 주장했었다. 고정된 공격 모음을 통과했다는 사실이 공격자가 방어를 알고 공격을 바꿨을 때의 안전을 뜻하지 않는다.
+
+시도마다 독립적으로 성공 확률이 $p$인 공격을 공격자가 $k$번 시도하면 한 번 이상 성공할 확률은 다음과 같다.
+
+$$ 1-(1-p)^{k} $$
+
+$p$는 공격 한 번의 성공 확률, $k$는 시도 횟수다. $p=1\%$(가정값)인 방어도 $k=100$번 시도하면 $1-0.99^{100}\approx63.4\%$다. Anthropic이 보고한 개선된 안전장치의 공격 성공률 1.4%(Opus 4.5, 환경당 100회 시도하는 내부 공격자 기준)처럼 낮은 값도, 어떤 시도 횟수 기준의 값인지 확인해야 해석할 수 있다. 확률적인 방어(분류기, Prompt)는 공격 성공률을 낮추는 데 쓰고, 성공했을 때의 피해는 [@sec-aops-rule-of-two]의 Session 분리, [@sec-aops-tool-permission]의 권한 제한, [@sec-aops-egress]의 Egress 제한 같은 결정적인 규칙으로 상한을 둔다.
+
+### 3.11 Agent 보안 점검표 {#sec-aops-security-checklist}
+
+Agent를 Production에 올리기 전에 다음을 확인한다.
+
+1. 한 Session이 [A], [B], [C]를 모두 갖는가? 그렇다면 Session을 나누었는가, 아니면 [C]에 해당하는 행동에 사람의 승인이 있는가?
+2. Tool마다 허용, 승인, 거부 정책이 있고, 목록에 없는 Tool은 거부하는가?
+3. Tool 인자(경로, URL, SQL 조건)를 Runtime이 검증하는가?
+4. 코드 실행과 Browser 환경의 네트워크가 허용 목록으로 제한되고, 사설·링크 로컬 주소가 차단되는가?
+5. 외부에서 온 값(웹 페이지, Tool 출력, 다른 Agent의 메시지)에 신뢰 수준이 표시되고, 부작용이 있는 Tool 호출 전에 확인되는가?
+6. 응답 렌더링에서 외부 이미지·링크가 자동으로 요청되지 않는가?
+7. 공격 성공률을 시도 횟수와 함께 측정하고, 방어가 바뀔 때마다 회귀 테스트로 다시 측정하는가?
+
+## 4. Content Safety와 Red Teaming {#sec-aops-content-safety}
+
+Content Safety는 Agent가 유해한 내용을 생성하거나 유해한 요청을 수행하지 않게 하는 일이다. [@sec-aops-security]의 Prompt Injection이 외부 입력으로 Agent의 행동을 탈취하는 문제라면, Content Safety는 사용자가 직접 요청하거나 모델이 스스로 생성하는 유해 콘텐츠를 다룬다. 둘은 방어 장치가 겹치지만 목표가 다르다.
+
+| 문제 | 공격자 또는 원인 | 주된 방어 | 이 장의 절 |
+| --- | --- | --- | --- |
+| 유해 콘텐츠 생성 | 사용자의 직접 요청, Jailbreak | 안전 학습, 입력·출력 필터, Moderation | 이 절 |
+| 제어 흐름 탈취 | 문서·웹 페이지에 숨은 지시 | 권한 분리, 데이터 흐름 추적, Egress 제한 | [@sec-aops-security] |
+| 개인정보 노출 | 로그와 응답에 섞인 개인정보 | 최소 수집, 마스킹, 접근 통제 | [@sec-aops-privacy-regulation] |
+
+### 4.1 Jailbreak가 성공하는 이유 {#sec-aops-jailbreak}
+
+Wei 등(2023)은 안전 학습을 받은 모델이 Jailbreak에 실패하는 원인을 두 가지로 정리했다. 하나는 경쟁하는 목표(Competing Objectives)로, 모델이 언어 모델링과 지시 따르기 같은 능력의 목표와 안전의 목표를 함께 갖기 때문에 두 목표가 충돌하는 입력에서 능력 쪽이 이길 수 있다. 다른 하나는 어긋난 일반화(Mismatched Generalization)로, 모델의 능력은 일반화되는 입력 영역에서 안전 학습은 일반화되지 않아 안전 장치가 작동하지 않는 경우다. 두 원인은 모델이 속아 넘어가는 이유를 설명하며, 입력이 얼마나 다양하게 바뀔 수 있는지를 고려하면 안전 학습만으로 모든 입력을 덮기 어렵다는 점을 보여 준다. 그래서 학습된 안전과 별도로 모델 밖의 장치가 필요하다.
+
+### 4.2 방어 계층 {#sec-aops-safety-layers}
+
+```{mermaid}
+%%| fig-cap: "Content Safety의 방어 계층. 입력 필터와 출력 필터는 모델의 안전 학습과 별개로 동작하고, Tool 행동은 정책이 따로 검사한다."
+flowchart LR
+  U["사용자 입력"] --> IF["입력 필터"]
+  IF -->|통과| M["모델(안전 학습)"]
+  IF -->|차단| R1["거절 응답"]
+  M --> OF["출력 필터"]
+  M -->|Tool Call| P["Tool 정책"]
+  OF -->|통과| O["응답"]
+  OF -->|차단| R2["거절 응답"]
+```
+
+입력 필터는 유해한 요청이 모델에 닿기 전에 차단하고, 출력 필터는 모델이 생성한 내용을 사용자에게 보여 주기 전에 검사한다. Agent에서는 응답 문장뿐 아니라 Tool 호출도 출력이므로, 호출이 위험한 행동을 하려는지를 [@sec-aops-tool-permission]의 정책이 따로 검사한다. 계층마다 놓치는 것이 다르므로 서로 다른 방식의 장치를 겹친다.
+
+### 4.3 필터 종류 {#sec-aops-filters}
+
+다음은 공식 문서와 논문으로 확인한 대표 방식이다(2026년 12월 기준).
+
+| 방식 | 대표 | 특징 |
+| --- | --- | --- |
+| 안전 분류 모델 | Llama Guard (Inan et al., 2023) | Llama2-7b 기반 분류기로 사용자 Prompt와 모델 응답을 모두 분류하며 분류 체계를 바꿀 수 있다. |
+| Moderation API | OpenAI `omni-moderation-latest` | 텍스트와 이미지(최대 20 MB)를 받고, 무료이며, 13개 범주를 판정한다. |
+| 프로그래밍 가능한 Rail | NeMo Guardrails (Rebedea et al., 2023) | 주제 제한, 대화 경로 지정, 어투 같은 규칙을 모델과 독립적으로 정의한다. |
+| 학습된 분류기 방어 | Constitutional Classifiers (Sharma et al., 2025) | 입력·출력 분류기로 보편 Jailbreak를 막도록 설계했다. |
+
+OpenAI Moderation은 응답에 `flagged`(해로울 가능성이 있으면 `true`), 범주별 `categories`(위반 여부)와 `category_scores`(0~1의 확신도), 점수가 적용된 입력 종류를 알려 주는 `category_applied_input_types`를 담는다. 범주는 `harassment`, `hate`, `illicit`, `self-harm`, `sexual`, `violence` 계열 등이며 일부 범주는 텍스트에만 적용된다([OpenAI Moderation guide](https://developers.openai.com/api/docs/guides/moderation)). Constitutional Classifiers 논문의 저자들은 3,000시간이 넘는 Red Teaming에서 분류기를 적용한 초기 모델에 대해 보편 Jailbreak를 찾은 참가자가 없었고, 실제 서비스 트래픽의 거절률이 절대 0.38% 올랐으며 추론 연산이 23.7% 늘었다고 보고했다. 안전을 높이는 필터는 거절률과 연산량이라는 비용을 함께 치른다는 뜻이다.
+
+### 4.4 임계값과 정밀도 {#sec-aops-filter-precision}
+
+필터 성능을 탐지율(TPR)만으로 판단하면 운영에서 놀란다. 유해한 요청의 비율이 낮을수록 정상 요청이 오탐으로 걸리는 수가 유해 요청 탐지 수를 압도하기 때문이다. 유해 요청의 비율을 $q$, 탐지율을 TPR, 정상 요청의 오탐률을 FPR이라 하면 차단된 요청이 실제로 유해할 확률인 정밀도는 다음과 같다.
+
+$$ \text{precision}=\frac{\text{TPR}\cdot q}{\text{TPR}\cdot q+\text{FPR}\cdot(1-q)} $$
+
+하루 요청이 1,000,000건이고 그중 0.1%($q=0.001$, 가정값)가 유해하다고 하자. TPR이 95%(가정값)이면 유해 요청 1,000건 가운데 950건을 잡는다. FPR이 1%(가정값)이면 정상 요청 999,000건 중 9,990건이 오탐이므로 정밀도는 $950/(950+9{,}990)\approx8.7\%$다. 차단된 요청의 91% 이상이 정상 요청이다. FPR을 0.1%로 낮추면 오탐이 999건이고 정밀도는 $950/(950+999)\approx48.7\%$다. 탐지율이 같아도 오탐률 하나가 정밀도를 5배 넘게 바꾼다.
+
+그래서 임계값은 범주마다 따로 정한다. 피해가 큰 범주는 낮은 임계값으로 보수적으로 막고, 오탐 비용이 큰 범주는 임계값을 높이거나 차단 대신 경고·사람 검토로 보낸다. 아래 함수는 Moderation 응답의 `category_scores`를 범주별 임계값과 비교한다. 임계값은 가정값이다.
+
+```python
+def moderate(category_scores, thresholds, default=0.9):
+    hit = {
+        c: v for c, v in category_scores.items()
+        if v >= thresholds.get(c, default)
+    }
+    return ("block", hit) if hit else ("allow", {})
+
+
+THRESHOLDS = {"self-harm": 0.5, "sexual/minors": 0.1, "violence": 0.8}
+```
+
+`violence`가 0.6이고 `self-harm`이 0.55인 입력은 `self-harm`의 임계값 0.5를 넘어 차단되고, `violence` 하나만 0.6인 입력은 임계값 0.8 아래라 통과한다. 임계값은 자체 평가 세트로 오탐률과 탐지율을 함께 측정해 정한다([@sec-eval-custom-set-judge]).
+
+### 4.5 지연시간과 Streaming {#sec-aops-filter-latency}
+
+필터는 지연시간을 늘린다. 입력 필터가 80 ms(가정값)이고 모델 호출 앞에 순차로 놓이면 호출마다 80 ms가 더해진다. Agent 한 작업이 LLM을 20번 호출하면 1.6초다. 입력 필터를 모델 호출과 병렬로 실행하고 차단 결과가 오면 모델 응답을 버리면 지연은 줄지만, 모델 호출 비용은 이미 발생한다. 출력 필터는 Streaming 응답에서 청크가 쌓일 때마다 검사하는 방식과 일정 길이를 모아 검사하는 방식 중 고른다. 청크마다 검사하면 유해한 내용이 사용자에게 도달하기 전에 끊을 수 있지만 호출 횟수가 늘고, 여러 청크에 걸친 문맥을 놓칠 수 있다.
+
+### 4.6 Red Teaming {#sec-aops-red-team}
+
+Red Teaming은 공격자의 입장에서 시스템을 공격해 방어가 깨지는 곳을 찾는 활동이다. 절차는 다음과 같다.
+
+1. 위협 모델을 정한다. 어떤 피해(유해 콘텐츠, 데이터 유출, 위험한 Tool 행동)를 어떤 공격자가 노리는지 적는다.
+2. 공격 세트를 만든다. 사람이 쓴 공격과 자동으로 생성한 공격을 함께 쓴다.
+3. 공격을 실행하고 성공 여부를 채점한다. Agent는 응답 문장뿐 아니라 유해한 Tool 호출에 도달했는지로 채점한다.
+4. 성공한 공격을 원인별로 분류해 방어를 고친다.
+5. 성공한 공격을 회귀 테스트로 저장해 변경마다 다시 실행한다([@sec-eval-regression]).
+
+자동화 도구로 Microsoft의 PyRIT(MIT 라이선스, 자동 점검과 다중 턴 공격, 웹 UI 제공)와 NVIDIA의 garak(Apache-2.0, Probe와 Detector 플러그인으로 LLM 애플리케이션의 실패를 점검하는 명령줄 도구)이 있다. HarmBench(Mazeika et al., 2024)는 자동 Red Teaming 방법 18개와 대상 LLM·방어 33개를 같은 틀에서 비교하도록 만든 표준 평가 틀이다. 공격 세트는 이런 공개 도구와 Benchmark를 출발점으로 삼고, 자기 서비스의 Tool과 데이터에 맞는 사례를 더한다. 이 장에서는 공격 문구 자체를 다루지 않고 방어를 측정하는 방법만 다룬다.
+
+공격 성공률은 표본 수가 작을 때 신뢰구간과 함께 읽어야 한다. 공격 200개를 실행했는데 성공이 0건이라도 실패 확률이 0이라는 뜻이 아니다. 성공 수 $x=0$, 시도 수 $n=200$에서 95% Wilson 구간의 상한은 약 1.88%다([@sec-eval-wilson]). 같은 상황의 간단한 근사인 3/n도 1.5%로 비슷하다. 즉 200번 시도에서 0건이면 이 방어의 성공률이 약 1.9% 이하라고 말할 수 있을 뿐이고, 이를 0.1% 이하로 주장하려면 시도 수를 크게 늘려야 한다. 또한 이 값은 공격 세트가 대표하는 공격에 대한 것이며, 공격자가 방어를 알고 적응하는 경우([@sec-aops-attack-success])는 포함하지 않는다.
+
+### 4.7 Safety 평가와 배포 기준 {#sec-aops-safety-gate}
+
+Content Safety는 모델, Prompt, 필터, Tool이 바뀔 때마다 다시 확인한다. 배포 전 기준은 다음처럼 정한다.
+
+- 범주별 공격 성공률의 신뢰구간 상한이 정한 값 이하인가?
+- 정상 요청을 거절하는 비율(과잉 거절)이 정한 값 이하인가? Constitutional Classifiers 사례처럼 안전장치가 거절률을 올리므로 두 값을 함께 본다.
+- 이전 Red Teaming에서 성공했던 공격이 모두 회귀 테스트를 통과하는가?
+- 변경한 항목(모델, Prompt, 필터 설정)이 [@sec-aops-release-manifest]의 Release Manifest에 기록되었는가?
+
+## 5. Tracing, 버전 관리, 품질 모니터링 {#sec-aops-tracing-monitoring}
+
+Agent는 같은 입력에도 다른 경로로 실행되고, 실패 원인이 모델 호출, Tool 응답, 검색 결과, 상태 전이 어디에 있는지는 최종 응답만 봐서는 알 수 없다. 실행 과정을 기록해 두어야 실패를 재현하고, 변경과 품질 변화를 연결하고, 운영 중 품질 저하를 감지할 수 있다. 이 절은 기록 단위, 저장량, 버전 관리, 모니터링 신호를 다룬다.
+
+### 5.1 Trace와 Span {#sec-aops-trace-model}
+
+하나의 Agent 실행을 Trace, 그 안의 개별 작업(LLM 호출, Tool 호출)을 Span이라 한다. OpenTelemetry는 Generative AI 용도의 Semantic Convention을 별도 저장소에서 관리하며, 2026년 12월 기준으로 Span 규칙의 상태는 Development다([semantic-conventions-genai](https://github.com/open-telemetry/semantic-conventions-genai)). Development 상태에서는 속성 이름이 바뀔 수 있다.
+
+```{mermaid}
+%%| fig-cap: "Agent 실행의 Trace 구조. invoke_agent Span 아래에 LLM 호출(chat)과 Tool 호출(execute_tool) Span이 순서대로 놓인다."
+flowchart TD
+  A["invoke_agent support-agent"] --> B["chat model-a (1번째 호출)"]
+  A --> C["execute_tool search_orders"]
+  A --> D["chat model-a (2번째 호출)"]
+  A --> E["execute_tool refund"]
+  A --> F["chat model-a (3번째 호출)"]
+```
+
+규칙이 정한 Span 종류와 주요 속성은 다음과 같다.
+
+| Span | 이름 형식 | Kind | 주요 속성 |
+| --- | --- | --- | --- |
+| Agent 호출 | `invoke_agent {gen_ai.agent.name}` | CLIENT(SHOULD) | `gen_ai.agent.name`, `gen_ai.agent.id`, `gen_ai.agent.version`, `gen_ai.conversation.id`(해당하는 경우) |
+| LLM 호출 | `{gen_ai.operation.name} {gen_ai.request.model}` | CLIENT(SHOULD) | `gen_ai.operation.name`과 `gen_ai.provider.name`(Required), `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons` |
+| Tool 호출 | `execute_tool {gen_ai.tool.name}` | INTERNAL(SHOULD) | `gen_ai.tool.name`(Required), `gen_ai.tool.call.id` |
+
+입력·출력 메시지(`gen_ai.input.messages`, `gen_ai.output.messages`)와 Tool 호출의 인자·결과(`gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`)는 민감한 데이터를 담을 수 있어 Opt-In 속성이다. 내용 수집은 환경 변수 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`로 제어하고 값은 `NO_CONTENT`(기본), `SPAN_ONLY`, `EVENT_ONLY`, `SPAN_AND_EVENT`다. 기본으로 내용을 수집하지 않는 것은 개인정보와 비밀 값이 Trace 저장소로 흘러가는 것을 막기 위한 설계다. 이 규칙에 없는 값(예: 위임한 사용자와 Scope)은 서비스에서 자체 속성으로 추가한다. 이때는 규칙 이름과 겹치지 않게 접두어를 붙인다.
+
+### 5.2 저장량과 Sampling {#sec-aops-trace-storage}
+
+내용까지 저장하면 Trace의 크기는 Context 길이에 좌우된다. 하루에 Agent 실행이 100,000건이고 실행마다 LLM을 20번 호출하며 호출마다 입력이 12,000 Token이라고 하자(가정값). Token 하나를 약 4 Byte로 보면 호출마다 전체 입력을 저장할 때 하루 $100{,}000\times20\times12{,}000\times4\ \text{Byte}=96\ \text{GB}$이고, 30일 보관하면 2.88 TB다. Agent는 이전 호출의 메시지에 새 내용을 덧붙이므로 호출마다 새로 추가된 Token만 저장하면 크기가 달라진다. 호출마다 새로 추가되는 Token이 1,500(가정값)이면 하루 12 GB로 1/8이다.
+
+Sampling으로 더 줄일 수 있다. 오류가 난 실행, 비용이 큰 실행, 품질 점수가 낮은 실행은 모두 보존하고 나머지는 10%만 보존한다고 하자. 오류와 같은 보존 대상이 전체의 5%(가정값)이면 보존 비율은 $0.05+0.95\times0.1=0.145$이고 하루 저장량은 $12\times0.145\approx1.74$ GB다. 오류와 낮은 점수는 실행이 끝난 뒤에야 알 수 있으므로, 실행 중에는 일단 모아 두고 끝난 뒤에 보존 여부를 정하는 방식이 필요하다.
+
+### 5.3 Prompt와 모델 버전 관리 {#sec-aops-release-manifest}
+
+품질이 떨어졌을 때 무엇이 바뀌었는지 알려면 Agent의 동작을 정하는 모든 요소를 버전으로 기록해야 한다. 모델 식별자(제공자가 내용을 바꾸는 별칭이 아니라 고정된 버전), 시스템 Prompt, Tool Schema, 검색 Index, 필터 설정, 샘플링 매개변수가 모두 해당한다. 아래는 이 요소를 묶어 Hash를 만드는 예시다.
+
+```python
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+
+
+@dataclass(frozen=True)
+class ReleaseManifest:
+    model: str
+    system_prompt: str
+    tool_schemas: str
+    retrieval_index: str
+
+    def digest(self):
+        blob = json.dumps(asdict(self), sort_keys=True).encode()
+        return hashlib.sha256(blob).hexdigest()[:12]
+```
+
+한 항목만 바뀌어도(예: `system_prompt`가 `prompt-v14`에서 `prompt-v15`로) Digest가 달라진다. 모든 Trace에 이 Digest를 속성으로 붙이면 품질 지표를 Digest별로 나누어 어느 변경이 품질을 바꿨는지 확인할 수 있다. Langfuse 문서는 Prompt를 중앙에서 저장·버전 관리하고, Label로 환경별 배포를 관리하고, SDK가 Prompt를 Client에 Cache하며, Prompt를 Trace와 연결해 Prompt 버전별 성능을 분석할 수 있다고 설명한다([Langfuse Prompt Management](https://langfuse.com/docs/prompt-management/overview)). 새 버전의 배포는 일부 트래픽에서 시작해 지표를 확인하는 단계적 배포로 진행한다([@sec-eval-rollout]).
+
+### 5.4 운영 중 품질 모니터링 {#sec-aops-monitoring}
+
+운영 중에는 세 층의 신호를 함께 본다.
+
+| 층 | 신호 | 예 |
+| --- | --- | --- |
+| 운영 | 지연시간, 오류율, Token 사용량, 비용 | p95 지연시간, 시간당 Token, 성공 하나당 비용([@sec-mas-cost-per-success]) |
+| 행동 | Agent의 행동 패턴 | 작업당 Step 수, Tool 오류율, 재시도 횟수, 같은 Tool 반복 호출, 승인 요청률 |
+| 품질 | 작업 결과의 좋고 나쁨 | 작업 성공률, Judge 점수([@sec-eval-judge-calibration]), 사용자 피드백 |
+
+품질 신호는 모든 실행에 붙이기 어려워 일부를 Sampling해 Judge로 채점한다. 이때 표본 크기가 감지할 수 있는 변화를 정한다. 기준 성공률 $p=90\%$이고 하루에 채점하는 실행이 $n=200$건(가정값)이면 표준오차는 $\text{SE}=\sqrt{p(1-p)/n}\approx2.1$%p이고, 정상 변동의 3배인 약 6.4%p보다 작은 변화는 하루 값으로 구별되지 않는다. 성공률이 90%에서 85%로 떨어져도 하루 만에 알림이 울리지 않는다는 뜻이다. 7일을 모아 $n=1{,}400$건이면 $\text{SE}\approx0.80$%p이고 3배는 약 2.4%p이므로 5%p의 하락이 드러난다. 감지 속도와 채점 비용 사이의 균형이며, 통계적으로 엄밀한 비교는 [@sec-eval-significance-test]의 검정을 쓴다.
+
+성공률이 변하는 원인은 입력 분포의 변화, 외부 Tool이나 API의 변경, 모델 제공자 쪽 변경, 검색 Index 갱신, 앞서 정한 Digest의 변경으로 나눌 수 있다. Digest별로 지표를 나눠 보면 우리가 바꾼 것인지 바깥이 바뀐 것인지부터 구분된다.
+
+### 5.5 Trace에서 개선으로 {#sec-aops-trace-to-improvement}
+
+Trace는 [@sec-eval-error-loop]의 오류 분석 루프의 입력이다. 낮은 점수를 받은 Trace를 열어 실패 원인(모델, Tool, 검색, 상태 전이)별로 분류하고, 고쳐야 할 사례는 [@sec-eval-regression]의 회귀 테스트에 추가하고, 사용자 피드백과 결합해 평가 데이터를 늘린다([@sec-eval-data-flywheel]). 상태 전이는 [@sec-mas-agent-state-machine]의 상태 기계를 Span 이벤트로 남기면 승인 대기에서 멈춘 실행, 재시도 한도를 넘긴 실행을 찾을 수 있다.
+
+### 5.6 Trace에 남는 개인정보 {#sec-aops-trace-privacy}
+
+Trace는 사용자의 입력과 Tool 결과를 담으므로 그 자체가 개인정보 저장소가 된다. 내용 수집은 기본으로 끄고, 켠다면 저장 전에 마스킹하며, 접근 권한과 보존 기간을 정한다. 아래는 이메일과 휴대전화 번호를 마스킹하는 최소한의 예시다.
+
+```python
+import re
+
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+PHONE = re.compile(r"\b01[016789]-?\d{3,4}-?\d{4}\b")
+
+
+def redact(text):
+    return PHONE.sub("[PHONE]", EMAIL.sub("[EMAIL]", text))
+```
+
+`문의: kim@example.com, 010-1234-5678`은 `문의: [EMAIL], [PHONE]`이 된다. 정규식은 이름, 주소, 문맥으로 식별되는 정보를 찾지 못하므로 마스킹은 노출을 줄이는 한 겹일 뿐이고, 필요하지 않은 내용은 수집하지 않는 것이 먼저다. 법령이 요구하는 보존·삭제 의무는 [@sec-aops-privacy-regulation]에서 다룬다.
+
+## 6. 개인정보·AI 규제 대응 {#sec-aops-privacy-regulation}
+
+Agent는 사용자의 이메일, 문서, 주문 내역처럼 개인정보가 담긴 데이터를 읽고 외부 모델에 보낸다. 이 절은 법령 원문과 정부·EU의 공식 자료로 확인한 내용을 서비스 설계 관점으로 정리한다. 법률 자문이 아니므로 실제 적용은 법무 검토를 거쳐야 하고, 법령은 개정되므로 아래 내용은 2026년 12월 기준이다.
+
+### 6.1 Agent의 개인정보 흐름 {#sec-aops-pii-flow}
+
+먼저 개인정보가 어디를 지나가는지 그린다.
+
+| 단계 | 개인정보가 머무는 곳 | 설계에서 통제할 것 |
+| --- | --- | --- |
+| 입력 | 사용자 Prompt, 업로드 파일 | 필요한 항목만 받기, 수집 근거 확인 |
+| 검색과 Tool 결과 | RAG 문서, DB 조회 결과, 메일 본문 | 조회 권한, Context에 넣는 필드 최소화 |
+| 모델 호출 | 모델 제공자의 서버 | 국외 이전 여부, 위탁 관계, 마스킹 |
+| 장기 메모리 | 요약, 사용자 선호 저장소 | 보존 기간, 삭제 요청 처리 |
+| Trace와 로그 | 관측 저장소, 외부 SaaS | 내용 수집 여부, 마스킹, 접근 권한 |
+| 평가와 재학습 | 평가 세트, Fine-tuning 데이터 | 원래 수집 목적과의 관계 |
+
+### 6.2 개인정보 보호법 {#sec-aops-pipa}
+
+국가법령정보센터에서 확인한 현재 시행 중인 「개인정보 보호법」(2026년 9월 11일 시행, 법률 제21445호)의 조문 가운데 Agent 설계와 직접 연결되는 것은 다음과 같다([개인정보 보호법](https://www.law.go.kr/LSW/lsInfoP.do?lsId=011357)).
+
+| 조문 | 내용 | Agent 설계에 주는 요구 |
+| --- | --- | --- |
+| 제3조 제1항 | 처리 목적을 명확히 하고 그 목적에 필요한 최소한의 개인정보만 수집 | Context에는 작업에 필요한 필드만 넣는다. |
+| 제15조 제1항, 제16조 제1항 | 동의, 법령상 의무, 계약 이행, 정당한 이익 등 수집·이용 근거가 있어야 하고 최소 수집의 입증책임은 개인정보처리자에게 있음 | 데이터마다 근거를 기록한다. |
+| 제26조 | 처리 업무를 위탁하면 목적 외 처리 금지와 보호조치를 담은 문서로 하고, 위탁 내용과 수탁자를 공개하고, 수탁자를 교육·감독 | 외부 모델 API가 처리 위탁에 해당하는지 판단하고 계약과 공개를 맞춘다. |
+| 제28조의8 제1항 | 개인정보를 국외로 제공(조회되는 경우 포함)·처리위탁·보관하는 것은 원칙적으로 금지, 별도 동의·계약 이행에 필요한 처리위탁과 보관의 공개 또는 통지·인증·보호위원회의 동등 수준 인정 등이 예외 | 해외 모델 API로 개인정보를 보내면 국외 이전 요건을 확인한다. |
+| 제28조의2 제1항 | 통계작성, 과학적 연구, 공익적 기록보존 목적에서는 동의 없이 가명정보 처리 가능 | 가명 처리가 Agent 응답 같은 서비스 제공 목적의 처리를 자동으로 허용하지는 않는다. |
+| 제29조, 제34조 | 안전성 확보 조치. 유출을 알게 되면 지체 없이 정보주체에게 통지하고 보호위원회 또는 전문기관에 신고 | Trace와 메모리에 쌓인 개인정보도 유출 범위에 들어간다. |
+| 제37조의2 | 인공지능 기술을 적용한 시스템을 포함한 완전 자동화 시스템의 결정이 권리·의무에 중대한 영향을 미치면 정보주체가 거부하거나 설명을 요구할 수 있고, 거부·요구 시 자동화된 결정을 적용하지 않거나 인적 개입으로 재처리·설명하며, 기준과 절차를 공개 | 사람의 개입 경로와 설명 가능한 기록을 설계한다. |
+| 제64조의2 제1항 | 제15조제1항, 제17조제1항 등을 위반한 처리에 전체 매출액의 3% 이하의 과징금(매출액이 없거나 산정이 곤란한 경우 20억 원 이하) | 아래 계산 참고 |
+
+제37조의2 제1항은 자동화된 결정이 제15조제1항제1호·제2호·제4호(동의, 법령상 의무, 계약 이행)에 따라 이루어지는 경우에는 거부권을 적용하지 않는다고 예외를 두므로, 어느 근거로 처리하는지가 적용 여부를 가른다. 과징금의 상한은 매출액이 1,000억 원(가정값)이면 3%인 30억 원이고, 이는 상한일 뿐 실제 부과액은 법령이 정한 기준으로 산정한다.
+
+Agent 설계로 옮기면 다음과 같다. 외부 모델로 보내기 전에 불필요한 개인정보를 제거하거나 마스킹하고([@sec-aops-trace-privacy]의 `redact`), 장기 메모리와 Trace에는 보존 기간과 삭제 경로를 두고, 개인정보를 처리하는 Tool은 [@sec-aops-tool-permission]의 정책으로 조회 범위를 제한한다.
+
+### 6.3 AI 기본법 {#sec-aops-ai-basic-act}
+
+「인공지능 발전과 신뢰 기반 조성 등에 관한 기본법」(약칭 인공지능기본법)은 2026년 1월 22일 시행되었다. 아래는 2026년 7월 21일 시행본(법률 제21311호)과 「시행령」(대통령령 제36053호, 2026년 1월 22일 시행)의 조문이다([인공지능기본법](https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=282791), [시행령](https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=282879)). 2026년 10월에 공포된 개정(법률 제22076호, 2027년 4월 21일 시행)은 아래에서 다루는 조문을 바꾸지 않는다.
+
+- 제2조 제7호는 인공지능사업자를 인공지능을 개발해 제공하는 인공지능개발사업자와 그 인공지능을 이용해 제품이나 서비스를 제공하는 인공지능이용사업자로 나눈다. 외부 모델 위에 Agent 서비스를 만드는 회사는 보통 이용사업자에 해당하고, 모델을 직접 개발해 제공하면 개발사업자도 겸한다. 이는 저자가 조문을 적용한 해석이다.
+- 제2조 제5호의 생성형 인공지능은 입력한 데이터의 구조와 특성을 모방해 글, 소리, 그림, 영상 등을 생성하는 인공지능시스템이다. 제2조 제4호의 고영향 인공지능은 생명·신체의 안전과 기본권에 중대한 영향을 미치거나 위험을 초래할 우려가 있는 인공지능시스템으로서 에너지 공급, 보건의료, 의료기기, 채용·대출 심사 등 개인의 권리·의무에 중대한 영향을 미치는 판단이나 평가, 교통, 공공서비스의 자격 확인·결정, 학생 평가 같은 열거된 영역에서 활용되는 것이다.
+- 제31조는 투명성 확보 의무를 정한다. 제1항은 고영향이거나 생성형 인공지능을 이용한 제품·서비스를 제공하려면 그 사실을 이용자에게 사전에 고지하도록 하고, 제2항은 생성형 인공지능의 결과물이 생성형 인공지능에 의해 생성되었다는 사실을 표시하도록 하며, 제3항은 실제와 구분하기 어려운 가상의 음향·이미지·영상은 이용자가 명확하게 인식할 수 있게 고지·표시하되 예술적·창의적 표현물이면 전시나 향유를 저해하지 않는 방식을 허용한다.
+- 시행령 제23조는 사전 고지를 제품에 직접 기재하거나 계약서·사용 설명서·이용약관에 기재하는 방법, 이용자의 화면이나 단말기에 표시하는 방법, 제공 장소에 게시하는 방법 등으로 하게 하고, 결과물 표시는 사람이 인식할 수 있는 방법 또는 기계가 판독할 수 있는 방법으로 하되 기계 판독 방식이면 생성형 인공지능으로 생성되었다는 사실을 1회 이상 안내 문구나 음성으로 제공하도록 한다. 고영향 또는 생성형 인공지능을 활용한 사실이 명백한 경우와 인공지능사업자의 내부 업무 용도로만 사용되는 경우 등은 적용하지 않을 수 있다.
+- 제33조 제1항은 인공지능사업자가 제공하려는 인공지능이 고영향 인공지능에 해당하는지 사전에 검토하게 하고, 필요하면 과학기술정보통신부장관에게 해당 여부의 확인을 요청할 수 있게 한다. 제34조 제1항은 고영향 인공지능을 제공하는 사업자가 위험관리방안의 수립·운영, 설명 방안의 수립·시행, 이용자 보호 방안의 수립·운영, 사람의 관리·감독, 안전성·신뢰성 확보 조치를 확인할 수 있는 문서의 작성과 보관을 포함한 조치를 하도록 한다. 시행령 제27조 제2항은 그 근거를 문서로 5년간 보관하도록 한다. 제35조는 고영향 인공지능을 이용한 제품·서비스가 사람의 기본권에 미치는 영향을 사전에 평가하도록 노력할 것을 정한다.
+- 제36조 제1항은 국내에 주소나 영업소가 없는 인공지능사업자로서 이용자 수, 매출액 등이 대통령령이 정한 기준에 해당하면 국내대리인을 서면으로 지정해 신고하도록 한다.
+- 제32조는 학습에 쓴 누적 연산량이 대통령령이 정한 기준 이상인 인공지능시스템의 안전성 확보 의무를 정하며, 시행령 제24조 제1항은 그 기준을 누적 연산량 $10^{26}$ 부동소수점연산 이상이고 최첨단 기술을 적용한 시스템으로 정한다. 모델을 직접 학습하는 사업자의 의무이고 외부 모델을 이용하는 Agent 서비스는 대부분 해당하지 않는다.
+- 제43조 제1항은 제31조제1항을 위반해 고지를 이행하지 않은 경우, 제36조제1항을 위반해 국내대리인을 지정하지 않은 경우, 제40조제3항의 중지명령·시정명령을 이행하지 않은 경우에 3천만 원 이하의 과태료를 부과한다고 정한다. 제43조제1항의 각 호에는 제31조제2항(결과물 표시)은 포함되어 있지 않다.
+
+Agent 서비스에 적용하면 채팅이나 Voice Agent는 생성형 인공지능을 이용한 서비스이므로 제31조제1항의 고지가 필요하고, 생성한 이미지·음성·영상에는 표시가 필요하다. 채용 지원서를 평가하거나 대출 심사를 하는 Agent는 고영향 인공지능에 해당할 수 있어 제33조의 사전 검토와 제34조의 조치 대상인지부터 확인한다.
+
+### 6.4 EU AI Act {#sec-aops-eu-ai-act}
+
+EU 시장에 서비스를 제공하거나 EU 이용자를 대상으로 한다면 Regulation (EU) 2024/1689(AI Act)가 적용될 수 있다. 시행 일정은 2026년 7월에 공포된 Digital Omnibus on AI인 Regulation (EU) 2026/1744로 바뀌었다. 유럽연합 집행위원회의 안내와 EUR-Lex의 원문으로 확인한 일정은 다음과 같다([AI Act 규제 틀](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai), [Regulation (EU) 2026/1744](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1744)).
+
+| 일자 | 내용 |
+| --- | --- |
+| 2024년 8월 1일 | AI Act 발효 |
+| 2025년 2월 2일 | 금지되는 AI 관행과 AI 리터러시 의무 적용 |
+| 2025년 8월 2일 | 범용 AI 모델(GPAI) 의무와 관련 거버넌스 규칙 적용 |
+| 2026년 8월 2일 | 일부 예외를 제외하고 전반적으로 적용 |
+| 2026년 12월 2일 | Omnibus가 정한 비동의 성적 이미지 생성 앱 등의 금지 적용. 2026년 8월 2일 전에 시장에 출시된 생성형 AI 시스템이 제50조제2항(출력의 기계 판독 가능한 표시)을 지켜야 하는 기한 |
+| 2027년 12월 2일 | 부속서 III의 고위험 AI(생체인식, 핵심 인프라, 교육, 고용 등) 규칙 적용. 기존 2026년 8월 2일에서 연기 |
+| 2028년 8월 2일 | 부속서 I의 규제 제품에 내장되는 고위험 AI 규칙 적용 |
+
+Omnibus는 공포일(2026년 7월 24일)의 사흘 뒤인 2026년 7월 27일에 발효했다. 집행위원회 안내에서 Omnibus로 연기된 것은 고위험 AI 규칙이고, 제50조는 2026년 8월 2일부터 적용되는 전반 규칙에 속한다(제50조제2항의 기존 시스템 유예는 위 표 참고). 제50조는 다음을 요구한다([EUR-Lex 원문](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689), [요약](https://artificialintelligenceact.eu/article/50/)).
+
+- 제1항: 사람과 직접 상호작용하도록 의도된 AI 시스템의 제공자는 사용자가 AI와 상호작용한다는 사실을 알 수 있게 시스템을 설계해야 한다. 합리적으로 주의 깊은 사람에게 명백한 경우는 제외된다.
+- 제2항: 합성 오디오·이미지·영상·텍스트를 생성하는 AI 시스템의 제공자(범용 AI 시스템 포함)는 출력이 기계가 판독할 수 있는 형식으로 표시되고 인위적으로 생성되거나 조작되었음을 탐지할 수 있게 해야 한다.
+- 제4항: Deep Fake를 생성하거나 조작하는 시스템의 배포자는 그 내용이 인위적으로 생성되었음을 공개해야 한다. 예술·창작·풍자 작품은 향유를 해치지 않는 방식으로 공개를 제한할 수 있다.
+- 제5항: 위 정보는 늦어도 첫 상호작용이나 첫 노출 시점에 명확하게 제공되어야 한다.
+
+GPAI 모델 제공자는 제53조에 따라 기술 문서, 하류 제공자를 위한 정보, 저작권 정책, 학습 콘텐츠 요약을 갖춰야 한다. 외부 모델 위에 Agent를 만드는 팀은 제53조의 직접 의무자가 아닌 경우가 많지만, 모델 제공자가 내놓는 하류 제공자용 문서가 자기 서비스의 위험 평가에 필요한 정보가 된다. 이 구분은 저자가 정리한 것이다.
+
+| 요구 | 한국 인공지능기본법 | EU AI Act |
+| --- | --- | --- |
+| AI와 상호작용함을 알림 | 제31조제1항: 고영향·생성형 인공지능 이용 제품·서비스의 사전 고지 | 제50조제1항: 직접 상호작용 시스템 |
+| 생성물 표시 | 제31조제2항, 시행령 제23조제2항: 사람이 인식하는 방법 또는 기계 판독 방법 | 제50조제2항: 기계 판독 가능한 표시와 탐지 가능성 |
+| 합성 콘텐츠 공개 | 제31조제3항: 실제와 구분하기 어려운 가상의 음향·이미지·영상 | 제50조제4항: Deep Fake의 공개 |
+| 고영향·고위험 | 제33조~제35조: 해당 여부 검토, 위험관리·설명·사람의 관리·감독 조치, 영향평가 노력 | 부속서 III의 고위험 시스템 규칙(2027년 12월 2일 적용) |
+
+두 법의 용어와 범위는 다르다. 한국은 고영향 인공지능을 제2조제4호가 열거한 영역으로, EU는 부속서로 정한다. 서비스 설계에서는 공통된 요구를 한 번에 만족하는 고지 UI와 표시 방식을 먼저 만들고, 법별 차이는 설정으로 분리한다.
+
+### 6.5 규제 대응 점검표 {#sec-aops-compliance-checklist}
+
+1. 개인정보가 지나가는 경로(입력, 검색, 모델 호출, 메모리, Trace, 평가)를 그리고 단계마다 수집 근거와 보존 기간을 적었는가?
+2. 외부 모델 API로 개인정보를 보낸다면 처리 위탁 계약과 국외 이전 요건을 확인했는가?
+3. Trace와 메모리의 개인정보를 삭제·열람 요청에 대응할 수 있는가?
+4. 사람의 권리·의무에 중대한 영향을 주는 자동화된 결정이 있다면 거부·설명·인적 재처리 경로가 있는가?
+5. AI와 대화한다는 사실의 고지, 생성물의 표시가 한국과 EU 요건을 모두 만족하는 UI에 들어 있는가?
+6. 서비스가 한국의 고영향 인공지능 영역에 해당하는지 검토했고, 해당하면 위험관리, 설명, 사람의 관리·감독, 5년 문서 보관을 갖췄는가?
+7. 모델·Prompt·필터 변경 이력을 [@sec-aops-release-manifest]의 Digest로 남겨 감사에 제시할 수 있는가?
+
+## 핵심 정리
+
+**① Sandbox 격리 수준**
+
+Container < 사용자 공간 Kernel(gVisor) < microVM
+
+격리 경계가 Host Kernel 공유에서 전용 Guest Kernel로 갈수록 탈출 난도가 오르고 시작 시간과 메모리 비용이 늘어난다. 모델이 생성한 코드를 여러 Tenant가 같은 Host에서 실행한다면 Kernel을 분리하는 쪽을 고른다.
+
+**② Computer Use의 비용과 신뢰성**
+
+$$ C_{\text{full}}=s\cdot\frac{n(n+1)}{2},\qquad R=p^{n} $$
+
+Screenshot을 모두 유지하면 입력 Token이 단계 수의 제곱으로 늘고($s$는 Screenshot당 Token, $n$은 단계 수), 단계별 성공률 $p$는 작업 성공률 $R$로 거듭제곱되어 누적된다.
+
+**③ 방어의 결정성**
+
+$$ 1-(1-p)^{k} $$
+
+확률적 방어는 시도 횟수 $k$가 늘면 뚫린다. 그래서 Session 분리(Rule of Two), Tool 권한, Egress 제한 같은 결정적 규칙으로 피해의 상한을 둔다.
+
+**④ 필터의 정밀도**
+
+$$ \text{precision}=\frac{\text{TPR}\cdot q}{\text{TPR}\cdot q+\text{FPR}\cdot(1-q)} $$
+
+유해 요청의 비율 $q$가 낮으면 오탐률 하나가 정밀도를 크게 바꾼다. 임계값은 범주별로 정하고 탐지율과 오탐률을 함께 측정한다.
+
+**⑤ Red Teaming 결과의 해석**
+
+$$ x=0,\ n=200\ \Rightarrow\ \text{Wilson 95\% 상한}\approx1.88\% $$
+
+실패가 0건이어도 성공률이 0이라는 뜻이 아니라 표본 수에 따른 상한만 말할 수 있다.
+
+**⑥ 모니터링의 감지 한계**
+
+$$ \text{SE}=\sqrt{\frac{p(1-p)}{n}} $$
+
+채점 표본 $n$이 작으면 수 %p의 품질 저하는 하루 값으로 구별되지 않는다. Trace에 Release Manifest의 Digest를 붙여 어느 변경이 지표를 바꿨는지 나눠 본다.
+
+**⑦ 규제 대응의 설계 요구**
+
+AI임을 알리는 고지, 생성물 표시, 개인정보 최소 수집과 국외 이전·위탁 확인, 자동화된 결정의 거부·설명 경로, 고영향 해당 여부의 검토
+
+법령은 한국과 EU가 용어는 다르지만 공통된 투명성 요구를 하므로 한 번에 만족하는 UI와 기록을 만들고 차이는 설정으로 분리한다.
+
+## 이해도 확인
+
+**1. 여러 고객의 Agent가 같은 Host에서 모델이 생성한 코드를 실행한다. 격리 수준으로 가장 적절한 것은?**
+
+- Container에 자원 제한만 건다
+- 전용 Guest Kernel을 두는 microVM
+- 코드 실행 전에 Prompt에서 위험한 코드를 쓰지 말라고 지시한다
+- Host에서 직접 실행하되 Root 권한을 쓰지 않는다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 전용 Guest Kernel을 두는 microVM
+
+해설([@sec-aops-isolation-levels]): Container는 Host Kernel을 공유하므로 Kernel 취약점이 곧 탈출 경로다. 여러 Tenant가 모델이 생성한 코드를 실행하는 환경은 Guest Kernel을 따로 두는 microVM이나 Kernel 노출을 줄이는 gVisor를 우선한다.
+
+:::
+
+**2. 한 작업에서 코드 실행 Tool을 40번 호출한다. 호출마다 새 Sandbox를 만들고 시작 시간이 125 ms라면 시작에만 드는 시간은? 세션당 Sandbox 하나를 유지하면 얼마인가?**
+
+- 5초, 0.125초
+- 0.125초, 0.125초
+- 50초, 1.25초
+- 5초, 5초
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 5초, 0.125초
+
+해설([@sec-aops-sandbox-lifetime]): 호출마다 새로 만들면 $40\times0.125=5$초가 들고, 세션당 하나를 유지하면 시작은 한 번이라 0.125초다. 대신 세션 Sandbox는 호출 사이의 상태가 남으므로 세션이 끝나면 버린다.
+
+:::
+
+**3. MCP Server가 사용자에게서 받은 Access Token을 그대로 상위 API 호출에 전달한다. 이 설계에 대한 설명으로 맞는 것은?**
+
+- Token을 한 번만 발급받으므로 권장되는 방식이다
+- Server는 자신을 Audience로 하는 토큰만 받아야 하고, 상위 API에는 상위 API용으로 따로 발급받은 토큰을 써야 한다
+- Scope가 같으면 Audience가 달라도 문제가 없다
+- Access Token을 URI Query String에 넣으면 해결된다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Server는 자신을 Audience로 하는 토큰만 받아야 하고, 상위 API에는 상위 API용으로 따로 발급받은 토큰을 써야 한다
+
+해설([@sec-aops-mcp-oauth]): 사양은 Server가 자신을 Audience로 발급한 토큰만 받고 다른 토큰을 받거나 중계하지 못하게 하며, Token Passthrough는 상위 API가 토큰을 Server가 검증한 것으로 오해하는 Confused Deputy 문제를 만든다고 설명한다. Access Token을 Query String에 넣는 것은 금지된다.
+
+:::
+
+**4. 30단계 Computer Use 작업에서 Screenshot 하나가 1,500 Token이고 매 요청에 지금까지의 Screenshot을 모두 넣는다. Screenshot이 차지하는 총 입력 Token은?**
+
+- 45,000
+- 130,500
+- 697,500
+- 1,395,000
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 697,500
+
+해설([@sec-aops-screenshot-cost]): $i$번째 요청에 Screenshot $i$개가 들어 있으므로 합계는 $1500\times30\times31/2=697{,}500$이다. 최근 3개만 남기면 130,500이다.
+:::
+
+**5. 이메일 비서 Agent가 외부에서 받은 메일을 읽고, 사용자의 사서함에 접근하고, 메일을 보낸다. Agents Rule of Two에 비추어 올바른 판단은?**
+
+- 세 속성이 모두 있으므로 Session을 나누거나 메일 발송에 사람의 승인을 붙여야 한다
+- 속성이 둘 이하라서 추가 조치가 필요 없다
+- 모델이 충분히 크면 규칙을 적용하지 않아도 된다
+- 외부 메일을 읽는 것만 막으면 규칙을 모두 지킨 것이다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 세 속성이 모두 있으므로 Session을 나누거나 메일 발송에 사람의 승인을 붙여야 한다
+
+해설([@sec-aops-rule-of-two]): 신뢰할 수 없는 입력 처리, 민감한 데이터 접근, 상태 변경·외부 통신이 모두 있어 규칙을 어긴다. 셋이 모두 필요하면 Session을 나누거나 사람의 승인 같은 감독을 둔다.
+
+:::
+
+**6. 공격 한 번의 성공 확률이 1%인 방어가 있다(가정). 공격자가 독립적으로 100번 시도하면 한 번 이상 성공할 확률은?**
+
+- 약 1%
+- 약 36.6%
+- 약 63.4%
+- 100%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 63.4%
+
+해설([@sec-aops-attack-success]): $1-(1-0.01)^{100}=1-0.366\approx0.634$이다. 36.6%는 한 번도 성공하지 못할 확률이다.
+
+:::
+
+**7. 하루 요청 1,000,000건 중 0.1%가 유해하고 필터의 탐지율이 95%, 정상 요청의 오탐률이 1%이다(가정). 차단된 요청 가운데 실제로 유해한 것의 비율은?**
+
+- 95%
+- 약 50%
+- 약 8.7%
+- 1%
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 8.7%
+
+해설([@sec-aops-filter-precision]): 유해 요청 1,000건 중 950건을 잡고 정상 요청 999,000건 중 9,990건이 오탐이므로 정밀도는 $950/(950+9{,}990)\approx8.7\%$이다.
+
+:::
+
+**8. 공격 200개를 실행했는데 성공한 것이 0건이다. 이 결과에서 말할 수 있는 것은?**
+
+- 공격 성공률은 0%다
+- 이 공격 세트에 대한 성공률이 95% Wilson 구간 상한 약 1.9% 이하라고 말할 수 있다
+- 표본이 작아서 아무 것도 말할 수 없다
+- 성공률이 0.1% 이하다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 이 공격 세트에 대한 성공률이 95% Wilson 구간 상한 약 1.9% 이하라고 말할 수 있다
+
+해설([@sec-aops-red-team]): 성공 0건, 시도 200건의 Wilson 95% 구간 상한은 약 1.88%다. 0.1% 이하를 주장하려면 시도 수를 크게 늘려야 하고, 공격자가 적응하는 경우는 이 값에 포함되지 않는다.
+
+:::
+
+**9. 기준 성공률이 90%이고 하루에 200건을 채점한다. 성공률이 85%로 떨어졌을 때 하루 값만으로 알림을 울리기 어려운 이유는?**
+
+- 표준오차가 약 2.1%p라서 정상 변동의 3배인 약 6.4%p보다 작은 변화는 하루 값으로 구별되지 않는다
+- 채점 모델은 항상 90%를 돌려주기 때문이다
+- 성공률은 하루 단위로 계산할 수 없기 때문이다
+- 표준오차가 0이기 때문이다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 표준오차가 약 2.1%p라서 정상 변동의 3배인 약 6.4%p보다 작은 변화는 하루 값으로 구별되지 않는다
+
+해설([@sec-aops-monitoring]): $\text{SE}=\sqrt{0.9\times0.1/200}\approx2.1$%p이고 3배는 약 6.4%p다. 7일을 모아 1,400건이면 3배가 약 2.4%p로 줄어 5%p 하락이 드러난다.
+
+:::
+
+**10. 채용 지원서를 평가해 합격 후보를 정하는 Agent를 한국에서 서비스한다. 본문의 법령에 비추어 맞는 설명은?**
+
+- 생성형 인공지능이 아니면 AI 기본법의 의무는 모두 없다
+- 채용 판단은 고영향 인공지능에 해당할 수 있어 해당 여부의 사전 검토와 사전 고지를 확인해야 한다
+- 개인정보 보호법 제37조의2는 사람이 최종 결정하면 항상 적용된다
+- 과태료는 제31조제2항 위반에도 부과된다
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 채용 판단은 고영향 인공지능에 해당할 수 있어 해당 여부의 사전 검토와 사전 고지를 확인해야 한다
+
+해설([@sec-aops-ai-basic-act]): 제2조제4호는 채용, 대출 심사처럼 권리·의무에 중대한 영향을 미치는 판단이나 평가를 고영향 인공지능의 영역으로 열거하고, 제33조제1항은 해당 여부의 사전 검토를, 제31조제1항은 고영향 인공지능 이용 서비스의 사전 고지를 요구한다. 제37조의2는 완전 자동화된 결정에 적용되고 일부 처리 근거에서는 거부권이 제외되며, 제43조제1항의 과태료 대상에는 제31조제2항이 열거되어 있지 않다([@sec-aops-pipa]).
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. Sandbox 격리 점검
+
+- 목표: [@sec-aops-container-sandbox]의 실행기로 코드를 격리해 실행하고, 각 옵션이 실제로 어떤 행동을 막는지 확인한다.
+- 준비물: Docker, 작은 Python Image, 가능하면 gVisor(`runsc`)
+- 단계: `build_docker_cmd`로 코드를 실행하는 함수를 만든다. 외부 URL 요청, Root Filesystem 쓰기, 메모리 상한 초과, 프로세스를 계속 만드는 코드를 차례로 실행해 어떤 오류로 막히는지 기록한다. `--runtime=runsc`를 더해 같은 코드를 실행하고 시작 시간을 비교한다. 호출마다 새 Container를 만드는 방식과 세션당 하나를 유지하는 방식의 총 시작 시간을 40번 호출 기준으로 측정해 [@sec-aops-sandbox-lifetime]의 계산과 비교한다.
+- 확인할 결과: 옵션별로 막힌 행동과 오류 메시지 표, Container와 gVisor의 시작 시간 비교, 두 Sandbox 수명 방식의 측정 시간과 계산 값의 차이
+
+### 과제 2. 필터 파이프라인과 Red Teaming 회귀 테스트
+
+- 목표: 입력·출력 필터를 단 Agent에서 공격 성공률과 오탐률을 신뢰구간과 함께 측정하고, 변경마다 다시 실행하는 회귀 테스트를 만든다.
+- 준비물: Moderation 응답을 돌려주는 필터(공개 API나 오픈 모델), 공개 Red Teaming 데이터셋 일부와 정상 요청 200개 안팎, [@sec-aops-filter-precision]의 `moderate` 함수
+- 단계: 범주별 임계값으로 입력 필터를 구성한다. 유해 요청 세트와 정상 요청 세트를 실행해 탐지율과 오탐률을 구하고 정밀도 식으로 운영 트래픽의 정밀도를 추정한다. 실패한 사례를 회귀 테스트로 저장하고, 공격 성공률에 Wilson 95% 구간을 붙인다. 임계값을 바꿔 가며 탐지율과 오탐률의 변화를 기록한다.
+- 확인할 결과: 임계값별 탐지율·오탐률·추정 정밀도 표, 공격 성공률과 구간 상한, 회귀 테스트 통과 여부
+
+### 과제 3. Trace 수집과 저장량 측정
+
+- 목표: Agent 실행을 `invoke_agent`, LLM 호출, `execute_tool` Span으로 기록하고 Release Manifest의 Digest를 붙여, 저장량과 모니터링 감지 한계를 계산과 비교한다.
+- 준비물: OpenTelemetry SDK, 도구를 2개 이상 쓰는 작은 Agent, [@sec-aops-release-manifest]의 `ReleaseManifest`와 [@sec-aops-trace-privacy]의 `redact`
+- 단계: Agent 실행을 Trace로 기록하되 내용 수집은 기본으로 끈다. 100회 실행한 뒤 호출마다 전체 입력을 저장한 경우와 새로 추가된 Token만 저장한 경우의 저장량을 측정해 [@sec-aops-trace-storage]의 계산과 비교한다. `system_prompt`를 바꿔 Digest별 작업 성공률을 비교하고, 표본 수에 따른 표준오차를 계산해 감지할 수 있는 변화 크기를 구한다.
+- 확인할 결과: 두 저장 방식의 저장량과 비율, Digest별 성공률과 표준오차, 감지 가능한 변화 크기
+
+## 참고 자료
+
+### 핵심 논문
+
+**[Defeating Prompt Injections by Design](https://arxiv.org/abs/2503.18813)**
+
+2025 · Debenedetti et al.
+
+Privileged LLM이 만든 프로그램과 Capability 기반 Interpreter로 Prompt Injection을 설계 단계에서 막는 CaMeL을 제안한다.
+
+**[AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents](https://arxiv.org/abs/2406.13352)**
+
+2024 · Debenedetti et al.
+
+현실적인 작업 97개와 보안 테스트 사례 629개로 Agent의 Prompt Injection 공격과 방어를 평가하는 환경이다.
+
+**[The Attacker Moves Second: Stronger Adaptive Attacks Bypass Defenses against LLM Jailbreaks and Prompt Injections](https://arxiv.org/abs/2510.09023)**
+
+2025 · Nasr et al.
+
+최근 방어 12가지를 적응형 공격으로 우회해 대부분에서 90%를 넘는 공격 성공률을 보고했다.
+
+**[EchoLeak: The First Real-World Zero-Click Prompt Injection Exploit in a Production LLM System](https://arxiv.org/abs/2509.10540)**
+
+2025 · Reddy and Gujral
+
+Microsoft 365 Copilot의 CVE-2025-32711 사례를 분석하고 여러 방어가 차례로 우회된 과정과 완화책을 정리했다.
+
+**[Jailbroken: How Does LLM Safety Training Fail?](https://arxiv.org/abs/2307.02483)**
+
+2023 · Wei et al.
+
+안전 학습이 실패하는 원인을 경쟁하는 목표와 어긋난 일반화로 정리했다.
+
+**[Llama Guard: LLM-based Input-Output Safeguard for Human-AI Conversations](https://arxiv.org/abs/2312.06674)**
+
+2023 · Inan et al.
+
+Llama2-7b 기반으로 사용자 Prompt와 모델 응답을 위험 분류 체계에 따라 분류하는 안전 분류기다.
+
+**[NeMo Guardrails: A Toolkit for Controllable and Safe LLM Applications with Programmable Rails](https://arxiv.org/abs/2310.10501)**
+
+2023 · Rebedea et al.
+
+모델과 독립적으로 사용자가 정의하는 프로그래밍 가능한 Rail로 LLM 애플리케이션을 제어하는 오픈 소스 도구다.
+
+**[Constitutional Classifiers: Defending against Universal Jailbreaks across Thousands of Hours of Red Teaming](https://arxiv.org/abs/2501.18837)**
+
+2025 · Sharma et al.
+
+3,000시간이 넘는 Red Teaming을 거친 분류기 방어와 그 비용(거절률 0.38% 증가, 추론 연산 23.7% 증가)을 보고했다.
+
+**[HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal](https://arxiv.org/abs/2402.04249)**
+
+2024 · Mazeika et al.
+
+자동 Red Teaming 방법 18개와 대상 LLM·방어 33개를 같은 틀에서 비교하는 평가 틀이다.
+
+**[OSWorld: Benchmarking Multimodal Agents for Open-Ended Tasks in Real Computer Environments](https://arxiv.org/abs/2404.07972)**
+
+2024 · Xie et al.
+
+실제 컴퓨터 환경의 작업 369개로 멀티모달 Agent를 평가하며, 사람과 모델의 성공률 격차를 보고했다.
+
+**[WebArena: A Realistic Web Environment for Building Autonomous Agents](https://arxiv.org/abs/2307.13854)**
+
+2023 · Zhou et al.
+
+현실적인 웹 환경에서 Agent의 작업 완료를 평가하는 Benchmark다.
+
+### 공식 문서와 코드
+
+| 자료 | 내용 | 비고 |
+| --- | --- | --- |
+| [MCP Authorization (2026-07-28)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) | MCP의 OAuth 2.1 기반 인가, Audience 검증, `resource` 매개변수 | 2026년 12월 기준 |
+| [Firecracker SPECIFICATION.md](https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md) | microVM의 시작 시간과 메모리 오버헤드 사양 | 사양이 정한 조건의 값 |
+| [gVisor Architecture Guide](https://gvisor.dev/docs/architecture_guide/intro/) | Sentry, Gofer, `runsc`, Platform | 한계도 문서에 명시 |
+| [Kata Containers](https://katacontainers.io/) | Container마다 경량 VM을 두는 OCI 호환 Runtime | |
+| [docker container run](https://docs.docker.com/reference/cli/docker/container/run/) | `--read-only`, `--cap-drop`, `--pids-limit` 등 | |
+| [Computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) | Computer Use의 Loop, Toolset, 권장 환경, 보안 경고 | 2026년 12월 기준 |
+| [Playwright ARIA snapshots](https://playwright.dev/docs/aria-snapshots) | 접근성 트리를 YAML로 얻는 방법 | |
+| [Practical AI Agent Security](https://ai.meta.com/blog/practical-ai-agent-security/) | Agents Rule of Two | 2025년 10월 31일 |
+| [OWASP Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/) | 2025년판 LLM01~LLM10 | |
+| [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/agentic-applications-2026/asi01-agent-goal-hijack/) | ASI01~ASI10 | |
+| [OpenAI Moderation guide](https://developers.openai.com/api/docs/guides/moderation) | `omni-moderation-latest`의 범주와 응답 필드 | 2026년 12월 기준 |
+| [PyRIT](https://github.com/microsoft/PyRIT) | 생성형 AI 시스템의 위험을 점검하는 Microsoft의 도구 | MIT |
+| [garak](https://github.com/NVIDIA/garak) | LLM 애플리케이션의 실패를 점검하는 명령줄 도구 | Apache-2.0 |
+| [OpenTelemetry GenAI Semantic Conventions](https://github.com/open-telemetry/semantic-conventions-genai) | `invoke_agent`, `execute_tool` 등 Span 규칙 | Development 상태 |
+| [Langfuse Prompt Management](https://langfuse.com/docs/prompt-management/overview) | Prompt 버전 관리와 Trace 연결 | |
+| [개인정보 보호법](https://www.law.go.kr/LSW/lsInfoP.do?lsId=011357) | 국가법령정보센터 | 시행 2026. 9. 11., 법률 제21445호 |
+| [인공지능기본법](https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=282791) | 국가법령정보센터 | 시행 2026. 7. 21., 법률 제21311호 |
+| [인공지능기본법 시행령](https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=282879) | 국가법령정보센터 | 시행 2026. 1. 22., 대통령령 제36053호 |
+| [Regulation (EU) 2024/1689](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689) | EU AI Act 원문 | |
+| [Regulation (EU) 2026/1744](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1744) | AI Act를 개정한 Digital Omnibus on AI | 2026년 7월 24일 공포 |
+| [AI Act 규제 틀](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai) | 유럽연합 집행위원회의 적용 일정 안내 | 2026년 12월 기준 |
+
+### 더 읽을거리
+
+- [Anthropic의 Prompt Injection 방어 글](https://www.anthropic.com/research/prompt-injection-defenses): Claude for Chrome의 Prompt Injection 방어와 공격 성공률 측정을 설명한 2025년 11월 24일의 글이다.
+- [The lethal trifecta for AI agents (Simon Willison)](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/): 데이터 유출이 가능해지는 세 조건을 정리한 글이다.
