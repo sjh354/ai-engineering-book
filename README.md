@@ -1,35 +1,51 @@
 # AI Engineer 학습 노트
 
-LLM을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스템 지식을 정리한 [Quarto](https://quarto.org) 책입니다. GPU 하드웨어와 CUDA부터 Transformer 연산, Model Serving, 분산 학습(Data·Tensor·Pipeline·Expert Parallelism), Knowledge Distillation과 모델 특화, Multi-Agent 시스템까지 14개 장으로 구성되어 있습니다. 이 저장소는 책 원고를 보관합니다.
+LLM을 학습하고, 가볍게 만들고, 서비스하는 데 필요한 시스템 지식을 정리한 [Quarto](https://quarto.org) 책입니다. 기초편 10개 장과 심화편 16개 장, 모두 26개 장으로 구성합니다. 이 저장소는 책 원고를 보관합니다.
+
+책의 장 구성과 장마다 다루는 주제는 [docs/book-structure.md](docs/book-structure.md)에 있고, 26개 장 모두 원고가 있습니다. 원고를 쓰고 고치는 기준은 [docs/writing-guide.md](docs/writing-guide.md), 장 사이에서 같은 뜻으로 쓰는 수식 기호는 [docs/notation.md](docs/notation.md)를 따릅니다.
 
 ## 폴더 구조
 
 ```
 .
-├── _quarto.yml     책 설정 (챕터 순서, HTML 형식, 공통 CSS)
+├── _quarto.yml     책 설정 (챕터 순서, HTML 형식, 도식·시뮬레이터 CSS)
+├── styles.css      본문 간격 CSS (제목 여백, 줄 간격, 문단 여백)
 ├── index.qmd       서문 (책의 첫 페이지)
-├── chapters/       챕터 원고 00~13 (.qmd)
+├── chapters/       장 원고 01~26 (.qmd)
+├── docs/           책 구성안, 집필 지침, 기호 표
 └── images/         챕터에 넣은 사진
 ```
 
 렌더링 결과인 `_book/`과 Quarto 캐시인 `.quarto/`는 Git에 넣지 않습니다.
 
-| 챕터 | 파일 |
-| --- | --- |
-| 0. AI Engineer 학습 과정 개요 | `chapters/00-overview.qmd` |
-| 1. GPU 아키텍처와 Roofline Model | `chapters/01-gpu-roofline.qmd` |
-| 2. CUDA와 Triton의 연산 실행 원리 | `chapters/02-cuda-triton.qmd` |
-| 3. Transformer와 LLM의 내부 연산 구조 | `chapters/03-transformer.qmd` |
-| 4. Model Serving Engine 내부 구조 | `chapters/04-model-serving.qmd` |
-| 5. Distributed Computing & NCCL | `chapters/05-distributed.qmd` |
-| 6. Data Parallelism, DDP, FSDP와 ZeRO | `chapters/06-data-parallelism.qmd` |
-| 7. Tensor Parallelism | `chapters/07-tensor-parallelism.qmd` |
-| 8. Pipeline Parallelism | `chapters/08-pipeline-parallelism.qmd` |
-| 9. Mixture of Experts와 Expert Parallelism | `chapters/09-expert-parallelism.qmd` |
-| 10. 3D 및 다차원 Parallelism 설계 | `chapters/10-multidimensional-parallelism.qmd` |
-| 11. Knowledge Distillation | `chapters/11-knowledge-distillation.qmd` |
-| 12. Model Specialization과 Catastrophic Forgetting | `chapters/12-model-specialization.qmd` |
-| 13. AI Swarm & Multi-Agent Systems | `chapters/13-multi-agent-systems.qmd` |
+| 편 | 장 | 파일 |
+| --- | --- | --- |
+| 기초편 | 1. GPU 하드웨어와 Roofline Model | `chapters/01-gpu-roofline.qmd` |
+| 기초편 | 2. Transformer 구조 | `chapters/02-transformer.qmd` |
+| 기초편 | 3. LLM 추론의 원리와 비용 | `chapters/03-llm-inference.qmd` |
+| 기초편 | 4. 학습과 모델 적응의 기초 | `chapters/04-training-basics.qmd` |
+| 기초편 | 5. LLM API, Prompt, RAG | `chapters/05-llm-api-rag.qmd` |
+| 기초편 | 6. Tool과 단일 Agent | `chapters/06-tools-agents.qmd` |
+| 기초편 | 7. AI 서비스를 만드는 소프트웨어 기본기 | `chapters/07-software-basics.qmd` |
+| 기초편 | 8. 코딩 에이전트로 일하기 | `chapters/08-coding-agents.qmd` |
+| 기초편 | 9. LLM 기능 평가 | `chapters/09-evaluation.qmd` |
+| 기초편 | 10. AI 기능 제품 결정과 협업 | `chapters/10-product.qmd` |
+| 심화편 | 11. CUDA Kernel과 Triton | `chapters/11-cuda-triton.qmd` |
+| 심화편 | 12. 확장 모델 구조: Attention 변형, VLM, Diffusion | `chapters/12-extended-architectures.qmd` |
+| 심화편 | 13. Serving Engine 내부 | `chapters/13-serving-engine.qmd` |
+| 심화편 | 14. 분산 계산의 기초: Network, Collective, NCCL | `chapters/14-distributed-basics.qmd` |
+| 심화편 | 15. Data Parallelism과 FSDP | `chapters/15-data-parallelism.qmd` |
+| 심화편 | 16. Tensor Parallelism과 Sequence Parallelism | `chapters/16-tensor-parallelism.qmd` |
+| 심화편 | 17. Pipeline Parallelism | `chapters/17-pipeline-parallelism.qmd` |
+| 심화편 | 18. MoE와 Expert Parallelism | `chapters/18-expert-parallelism.qmd` |
+| 심화편 | 19. 다차원 Parallelism 설계 | `chapters/19-multidimensional-parallelism.qmd` |
+| 심화편 | 20. 분산 학습 운영과 성능 분석 | `chapters/20-distributed-operations.qmd` |
+| 심화편 | 21. 클러스터 Serving과 용량 산정 | `chapters/21-cluster-serving.qmd` |
+| 심화편 | 22. Knowledge Distillation | `chapters/22-knowledge-distillation.qmd` |
+| 심화편 | 23. 모델 특화와 Post-training | `chapters/23-model-specialization.qmd` |
+| 심화편 | 24. LLM 애플리케이션 심화: 검색, Multimodal, Voice | `chapters/24-advanced-llm-apps.qmd` |
+| 심화편 | 25. Multi-Agent 시스템 | `chapters/25-multi-agent.qmd` |
+| 심화편 | 26. Agent 실행 환경, 보안, 운영 | `chapters/26-agent-operations.qmd` |
 
 ## 준비
 
@@ -60,6 +76,6 @@ python3 -m http.server 8000 --directory _book
 
 ## 챕터 추가·수정
 
-1. `chapters/`에 `NN-이름.qmd` 파일을 만듭니다. 챕터 제목만 `#`로 쓰고, 나머지 제목은 `##`부터 씁니다.
-2. `_quarto.yml`의 `book.chapters` 목록에 `chapters/NN-이름.qmd`를 순서에 맞게 추가합니다.
+1. `chapters/`에 `NN-슬러그.qmd` 파일을 만듭니다. NN은 책 전체에서 이어지는 두 자리 장 번호입니다. 장 제목만 `#`로 쓰고, 나머지 제목은 `##`부터 씁니다. 자세한 형식은 [docs/writing-guide.md](docs/writing-guide.md)를 따릅니다.
+2. `_quarto.yml`의 `book.chapters` 아래 해당 `part`(기초편 또는 심화편)의 `chapters` 목록에 `chapters/NN-슬러그.qmd`를 순서에 맞게 추가합니다.
 3. 사진은 `images/`에 넣고, 챕터에서는 `../images/파일명`으로 참조합니다.

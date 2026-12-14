@@ -1,0 +1,1756 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 3. LLM 추론의 원리와 비용 {#sec-llm-inference}
+
+LLM은 Token을 하나씩 생성한다. 같은 모델이라도 입력을 한 번에 처리하는 Prefill과 Token을 하나씩 만드는 Decode는 병목이 다르고, 생성이 길어질수록 KV Cache가 메모리를 차지한다. 그래서 추론 비용을 줄이려면 먼저 Token 하나를 만드는 데 연산이 얼마나 들고 메모리를 얼마나 읽는지를 계산할 수 있어야 한다.
+
+이 장은 KV Cache와 Prefill·Decode의 차이에서 출발해 LLM 전체의 FLOPs와 메모리를 계산하고, Roofline Model로 Tokens/s의 상한과 사용자가 보는 지연시간(TTFT, TPOT)을 구한다. 이어서 단일 장비에서 추론 비용을 줄이는 방법으로 Quantization과 Pruning을 다루고, 노트북·스마트폰 같은 기기에서 모델을 실행하는 On-device Inference를 같은 계산으로 분석한다. 마지막으로 답하기 전에 긴 추론 Token을 생성하는 Reasoning 모델이 비용과 지연시간을 어떻게 바꾸는지 계산한다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-gpu-roofline]: Roofline Model, Arithmetic Intensity, Memory-bound와 Compute-bound의 구분
+- [@sec-transformer]: Attention과 FFN의 구조, Linear Layer의 Tensor Shape, GQA의 KV Head 공유
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- KV Cache는 Token 하나당 몇 Byte를 차지하고, Context가 길어지면 무엇이 먼저 부족해지는가?
+- Prefill은 왜 Compute-bound이고 Decode는 왜 Memory-bound인가?
+- Weight를 INT4로 양자화했는데 추론이 4배 빨라지지 않는 이유는 무엇인가?
+- 8B 모델을 노트북에서 실행하면 초당 몇 Token을 기대할 수 있는가?
+- Reasoning 모델이 같은 답을 내는 데 일반 모델보다 비용이 몇 배 드는가?
+- 추론 시간에 연산을 더 쓰는 방법(Test-time Scaling)에는 어떤 것이 있고, 각각 지연시간과 비용을 어떻게 바꾸는가?
+
+## 1. KV Cache
+
+이 장에서 Serving Engineer 관점으로 가장 중요한 부분이다.
+
+### 1.1 KV Cache가 없다면?
+
+입력 Prompt가 4개의 Token이라고 하자.
+
+```text
+A B C D
+```
+
+첫 번째 Forward Pass로 E를 생성한다.
+
+다음 Token F를 생성하려면
+
+```text
+A B C D E
+```
+
+를 다시 모델에 입력해야 한다.
+
+그다음에는
+
+```text
+A B C D E F
+```
+
+를 다시 입력해야 한다.
+
+이 경우 이미 계산했던 A, B, C, D의 Hidden State와 K/V Projection 등을 반복 계산하게 된다.
+
+하지만 Causal Attention에서는 미래 Token이 추가되어도 이전 Token의 Hidden State는 변하지 않는다.
+
+따라서 이전 Token의 K와 V를 저장해 두고 재사용할 수 있다.
+
+### 1.2 KV Cache의 동작 과정
+
+#### KV Cache 생성 과정
+
+Prompt 4 Tokens · Decode 4 Steps
+
+```{ojs}
+viewof kvs_step = Inputs.range([0, 4], {value: 2, step: 1, label: "Decode Step (0 = Prefill)"})
+```
+
+```{ojs}
+{
+  const P = 4, T = 4;
+  const names = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  const rows = d3.range(T + 1).flatMap((s) => names.map((n, i) => {
+    let state = "아직 생성되지 않음";
+    if (s === 0 && i < P) state = "새로 계산";
+    if (s > 0 && i < P + s - 1) state = "Cache 재사용";
+    if (s > 0 && i === P + s - 1) state = "새로 계산";
+    return {step: s === 0 ? "Prefill" : `Decode ${s}`, token: n, state, current: s === kvs_step};
+  }));
+  const chart = Plot.plot({
+    height: 220,
+    marginLeft: 80,
+    padding: 0.08,
+    x: {label: "Token", domain: names},
+    y: {label: null, domain: ["Prefill", "Decode 1", "Decode 2", "Decode 3", "Decode 4"]},
+    color: {domain: ["새로 계산", "Cache 재사용", "아직 생성되지 않음"], range: ["#e45756", "#4c78a8", "#f2f2f2"], legend: true},
+    marks: [
+      Plot.cell(rows, {x: "token", y: "step", fill: "state", fillOpacity: (d) => d.current ? 1 : 0.35, stroke: "#ccc"}),
+      Plot.cell(rows.filter((d) => d.current), {x: "token", y: "step", fill: "none", stroke: "#222", strokeWidth: 2}),
+      Plot.text(rows.filter((d) => d.state !== "아직 생성되지 않음"), {x: "token", y: "step", text: "token", fill: "white"})
+    ]
+  });
+  const cached = kvs_step === 0 ? P : P + kvs_step;
+  return html`${chart}${simCards([
+    ["Cache된 Token 수", `${cached}`],
+    ["현재 Forward 입력", kvs_step === 0 ? `${P} Tokens` : "1 Token"]
+  ])}`;
+}
+```
+
+### 1.3 왜 Q는 Cache하지 않을까? {#sec-infer-q-cache}
+
+Attention Output을 다시 생각해 보자.
+
+$$ o_t= \operatorname{softmax} \left( \frac{q_tK_{\leq t}^T}{\sqrt{d_h}} \right)V_{\leq t} $$
+
+현재 Token $t$의 출력을 계산할 때 필요한 것은
+
+- 현재 Token의 Query $q_t$
+- 이전 Token들과 현재 Token의 Key
+- 이전 Token들과 현재 Token의 Value
+
+이다.
+
+과거 Query $q_1,\ldots,q_{t-1}$는 이미 과거 Token의 출력을 계산할 때 사용했다.
+
+현재 Token의 출력을 계산하는 데 다시 필요하지 않다.
+
+따라서 표준 Autoregressive Attention에서는 Q를 Cache할 이유가 없다.
+
+### 1.4 KV Cache의 Tensor Shape {#sec-infer-kv-cache-tensor-shape}
+
+Layer 하나에서
+
+$$ K_{\text{cache}} \in\mathbb R^{B\times H_{kv}\times S\times d_h} $$
+
+$$ V_{\text{cache}} \in\mathbb R^{B\times H_{kv}\times S\times d_h} $$
+
+전체 L개의 Layer에 대해
+
+$$ \boxed{ M_{\text{KV}} =2LBH_{kv}Sd_hb } $$
+
+여기서 2는 Key와 Value를 의미한다.
+
+MLA는 Key와 Value를 따로 저장하지 않고 Latent와 공유 RoPE Key만 저장하므로([@sec-tf-rope], [@sec-tf-mla-kv-cache]) 식이 다음과 같다.
+
+$$ M_{\text{KV}}^{\text{MLA}}=LBS(d_c+d_R)b $$
+
+여기서 $d_c$는 Latent 차원, $d_R$은 공유 RoPE Key 차원, $b$는 원소당 Byte 수다.
+
+예를 들어 DeepSeek-V3의 $d_c=512$, $d_R=64$, $L=61$ 구성에서 Context 131,072 Token, Batch 1, BF16이면 $61\times131{,}072\times576\times2\approx9.21$ GB다. Head마다 Key와 Value를 따로 저장하는 MHA보다 Cache가 작은 이유는 [@sec-tf-mla-kv-cache]에서 비교한다.
+
+Batch의 각 Sequence 길이가 다르면 $BS$ 대신 실제 Token 길이의 합을 사용할 수 있다.
+
+### 1.5 KV Cache Memory Calculator {#sec-infer-kv-cache-memory-calculator}
+
+#### Interactive KV Cache Memory Calculator
+
+초기 설정: Llama 3 8B 계열 GQA 구성
+
+```{ojs}
+viewof kvm_layers = Inputs.range([1, 128], {value: 32, step: 1, label: "Transformer Layers"})
+viewof kvm_batch = Inputs.range([1, 64], {value: 1, step: 1, label: "Batch Size"})
+viewof kvm_ctx = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length (Tokens)"})
+viewof kvm_heads = Inputs.radio([1, 2, 4, 8, 16, 32, 64], {value: 8, label: "KV Heads"})
+viewof kvm_dh = Inputs.radio([64, 128, 256], {value: 128, label: "Head Dimension"})
+viewof kvm_prec = Inputs.radio(new Map([["FP32", 4], ["FP16/BF16", 2], ["FP8/INT8", 1], ["INT4", 0.5]]), {value: 2, label: "KV Cache Precision"})
+```
+
+```{ojs}
+{
+  const fmt = (bytes) => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(3)} GiB`
+    : bytes >= 2 ** 20 ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : `${(bytes / 2 ** 10).toFixed(1)} KiB`;
+  const perToken = 2 * kvm_layers * kvm_heads * kvm_dh * kvm_prec;
+  const perSeq = perToken * kvm_ctx;
+  const total = perSeq * kvm_batch;
+  return html`${simCards([
+    ["전체 KV Cache 크기", fmt(total)],
+    ["Token당 Cache", fmt(perToken)],
+    ["Sequence당 Cache", fmt(perSeq)]
+  ])}<p>24 GiB VRAM 대비 KV Cache만의 사용량: <b>${(100 * total / (24 * 2 ** 30)).toFixed(1)}%</b></p>`;
+}
+```
+
+Model Weight, Activation, Workspace, Quantization Metadata, Padding 및 Allocator 오버헤드는 제외한 이론적인 크기다.
+
+기본 설정에서는 Token 하나가 128 KiB의 Cache를 필요로 한다.
+
+따라서
+
+| Context Length | Batch 1 | Batch 8 |
+| -------------- | ------- | ------- |
+| 2K             | 256 MiB | 2 GiB   |
+| 8K             | 1 GiB   | 8 GiB   |
+| 32K            | 4 GiB   | 32 GiB  |
+| 128K           | 16 GiB  | 128 GiB |
+
+KV Cache는 Model Weight, Activation, Workspace와 같은 HBM을 나눠 쓴다. Model Weight는 동일한 모델을 사용하는 요청끼리 공유할 수 있지만, KV Cache는 일반적으로 각 요청의 Context에 따라 별도로 필요하다.
+
+이것이 Long Context와 높은 동시 사용자 수를 지원하는 Serving Engine에서 KV Cache 관리가 중요한 이유다.
+
+### 1.6 KV Cache 구현의 문제점 {#sec-infer-kv-cache}
+
+가장 단순한 구현은 다음과 같다.
+
+```python
+k_cache = torch.cat(
+    [k_cache, k_new], dim=2
+)
+v_cache = torch.cat(
+    [v_cache, v_new], dim=2
+)
+```
+
+하지만 매 Decode Step마다 전체 Cache를 새로운 메모리로 복사할 수 있다.
+
+이를 개선하려면 최대 Sequence Length에 맞게 미리 할당한 뒤 필요한 위치에 기록할 수 있다.
+
+```python
+k_cache[:, :, pos:pos+1, :] = k_new
+v_cache[:, :, pos:pos+1, :] = v_new
+```
+
+그런데 이 방법도 요청마다 최대 Context Length를 예약하면 메모리 낭비가 커질 수 있다.
+
+이를 해결하는 대표적인 기술이 PagedAttention이다.
+
+**Contiguous KV Cache**
+
+```{=html}
+<svg viewBox="0 0 560 130" width="100%" style="max-width:560px" font-family="sans-serif" font-size="13">
+  <g>
+    <text x="0" y="27">Request A</text>
+    <rect x="90" y="10" width="150" height="26" fill="#4c78a8"/>
+    <rect x="240" y="10" width="310" height="26" fill="#eeeeee" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="0" y="67">Request B</text>
+    <rect x="90" y="50" width="280" height="26" fill="#e45756"/>
+    <rect x="370" y="50" width="180" height="26" fill="#eeeeee" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="0" y="107">Request C</text>
+    <rect x="90" y="90" width="80" height="26" fill="#54a24b"/>
+    <rect x="170" y="90" width="380" height="26" fill="#eeeeee" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="395" y="28" fill="#777" font-size="11">예약했지만 사용하지 않는 공간</text>
+  </g>
+</svg>
+```
+
+요청마다 최대 길이를 예약하는 단순 구현에서는 사용되지 않는 공간이 많다.
+
+**Paged KV Cache**
+
+```{=html}
+<svg viewBox="0 0 560 150" width="100%" style="max-width:560px" font-family="sans-serif" font-size="12">
+  <text x="0" y="14" font-weight="600">Block Table</text>
+  <text x="0" y="38">A → 0, 5, 2</text>
+  <text x="0" y="60">B → 3, 7, 1, 9</text>
+  <text x="0" y="82">C → 6</text>
+  <text x="200" y="14" font-weight="600">물리 KV Block</text>
+  <g>
+    <rect x="200" y="24" width="56" height="40" fill="#4c78a8"/><text x="228" y="49" text-anchor="middle" fill="white">0 · A</text>
+    <rect x="260" y="24" width="56" height="40" fill="#e45756"/><text x="288" y="49" text-anchor="middle" fill="white">1 · B</text>
+    <rect x="320" y="24" width="56" height="40" fill="#4c78a8"/><text x="348" y="49" text-anchor="middle" fill="white">2 · A</text>
+    <rect x="380" y="24" width="56" height="40" fill="#e45756"/><text x="408" y="49" text-anchor="middle" fill="white">3 · B</text>
+    <rect x="440" y="24" width="56" height="40" fill="#eeeeee" stroke="#bbb"/><text x="468" y="49" text-anchor="middle" fill="#777" font-size="10">4 · 빈 Block</text>
+    <rect x="200" y="70" width="56" height="40" fill="#4c78a8"/><text x="228" y="95" text-anchor="middle" fill="white">5 · A</text>
+    <rect x="260" y="70" width="56" height="40" fill="#54a24b"/><text x="288" y="95" text-anchor="middle" fill="white">6 · C</text>
+    <rect x="320" y="70" width="56" height="40" fill="#e45756"/><text x="348" y="95" text-anchor="middle" fill="white">7 · B</text>
+    <rect x="380" y="70" width="56" height="40" fill="#eeeeee" stroke="#bbb"/><text x="408" y="95" text-anchor="middle" fill="#777" font-size="10">8 · 빈 Block</text>
+    <rect x="440" y="70" width="56" height="40" fill="#e45756"/><text x="468" y="95" text-anchor="middle" fill="white">9 · B</text>
+  </g>
+  <text x="200" y="135" fill="#777" font-size="11">빈 Block은 다른 요청이 필요할 때 바로 할당할 수 있다</text>
+</svg>
+```
+
+물리적으로 연속되지 않은 Block을 요청별 Block Table로 연결하여 필요에 따라 할당한다.
+
+PagedAttention의 구체적인 내부 구조는 [@sec-serving-engine]에서 자세히 다룰 것이다.
+
+## 2. Prefill과 Decode
+
+LLM 추론은 동일한 모델을 사용하지만 성격이 완전히 다른 두 단계로 나뉜다.
+
+### 2.1 Prefill
+
+사용자가 입력한 Prompt 전체를 처리하는 단계다.
+
+Prompt가 2,048 Tokens라면
+
+$$ X\in\mathbb R^{B\times2048\times H} $$
+
+전체 Token에 대해 Q/K/V Projection, Attention, FFN을 수행한다.
+
+동시에 모든 Layer의 KV Cache를 생성한다.
+
+일반적인 생성에서는 마지막 Prompt 위치의 Logit을 이용해 첫 번째 출력 Token을 선택한다.
+
+### 2.2 Decode
+
+Prefill 이후에는 새로 생성된 Token 하나를 입력한다.
+
+$$ X\in\mathbb R^{B\times1\times H} $$
+
+Query Shape는
+
+$$ Q:[B,H_q,1,d_h] $$
+
+Key Cache는
+
+$$ K:[B,H_{kv},S,d_h] $$
+
+Attention Score는
+
+$$ A:[B,H_q,1,S] $$
+
+이다.
+
+```{mermaid}
+flowchart LR
+  subgraph PF["<b>Prefill</b><br/>여러 Query를 병렬 처리"]
+    direction TB
+    PQ["Q: [B, H_q, S, d_h]"] --> PA["Score: [B, H_q, S, S]"]
+    PK["K: [B, H_kv, S, d_h]"] --> PA
+  end
+  subgraph DC["<b>Decode</b><br/>새 Query 하나만 계산"]
+    direction TB
+    DQ["Q: [B, H_q, 1, d_h]"] --> DA["Score: [B, H_q, 1, S]"]
+    DK["K Cache: [B, H_kv, S, d_h]"] --> DA
+  end
+```
+
+### 2.3 FLOPs 비교
+
+아래 FLOPs는 모두 Layer 하나 기준이며, 전체 모델은 Layer 수 $L$을 곱한다.
+
+Prefill Attention의 주요 FLOPs는
+
+$$ F_{\text{prefill}} \approx4BS^2H $$
+
+Causal 상삼각형을 생략하는 이상적인 구현에서는
+
+$$ F_{\text{causal prefill}} \approx2BS(S+1)H $$
+
+Decode Attention은
+
+$$ \boxed{ F_{\text{decode}}=4BSH } $$
+
+이다.
+
+Prefill은 Context Length에 대해 Quadratic, Decode 한 Step은 Linear하게 증가한다.
+
+다만 Decode Step이 반복되면서 Context가 길어지므로 전체 생성 과정의 Attention 연산량은 누적된다.
+
+### 2.4 KV Cache가 시간 복잡도를 어떻게 바꾸는가?
+
+Prompt 길이를 $N_{\text{in}}$, 생성할 Token 수를 $N_{\text{out}}$이라고 하자.
+
+KV Cache가 없다면 각 생성 Step에서 전체 Context를 다시 계산하므로 Attention의 주요 비용은
+
+$$ \sum_{i=0}^{N_{\text{out}}-1}(N_{\text{in}}+i)^2 $$
+
+에 비례한다.
+
+KV Cache를 사용하면
+
+$$ N_{\text{in}}^2+\sum_{i=1}^{N_{\text{out}}-1}(N_{\text{in}}+i) $$
+
+에 비례한다.
+
+Prompt 길이가 고정되어 있고 생성 길이 $N_{\text{out}}$이 충분히 커지면
+
+$$ \text{No Cache}:O(N_{\text{out}}^3) $$
+
+$$ \text{KV Cache}:O(N_{\text{out}}^2) $$
+
+가 된다.
+
+Projection과 FFN 연산 역시 과거 Token을 반복 계산하지 않기 때문에 크게 감소한다.
+
+하지만 KV Cache를 사용한다고 전체 Attention이 $O(N_{\text{out}})$이 되는 것은 아니다. 새 Token은 여전히 과거 Context를 참고해야 하기 때문이다.
+
+## 3. Prefill과 Decode의 GPU 병목
+
+Serving Engine의 거의 모든 최적화는 Prefill과 Decode의 서로 다른 연산 특성에서 출발한다.
+
+### 3.1 Prefill과 Decode의 Tensor Shape
+
+다음과 같은 가상의 LLM을 기준으로 이 장의 계산을 진행하자.
+
+| 파라미터               | 값     |
+| ------------------ | ----- |
+| Parameters         | 7B    |
+| Hidden dimension   | 4,096 |
+| Transformer layers | 32    |
+| Query heads        | 32    |
+| KV heads           | 8     |
+| Head dimension     | 128   |
+| Precision          | BF16  |
+| Prompt length      | 2,048 |
+
+#### Prefill
+
+입력 토큰 2,048개를 한 번에 처리한다.
+
+$$ X\in\mathbb R^{1\times2048\times4096} $$
+
+Query, Key, Value projection을 거치면 다음과 같다.
+
+$$ Q\in\mathbb R^{1\times32\times2048\times128} $$
+
+$$ K,V\in\mathbb R^{1\times8\times2048\times128} $$
+
+모든 입력 토큰에 대해 병렬로 연산할 수 있다. 따라서 큰 GEMM 연산이 발생하고 GPU Tensor Core를 효율적으로 활용하기 쉽다.
+
+#### Decode
+
+새로운 토큰 하나를 처리한다고 가정하자.
+
+$$ X\in\mathbb R^{1\times1\times4096} $$
+
+$$ Q\in\mathbb R^{1\times32\times1\times128} $$
+
+$$ K_{\text{cache}},V_{\text{cache}} \in\mathbb R^{1\times8\times2049\times128} $$
+
+연산해야 하는 Query는 하나뿐이지만, 기존 모델 가중치와 과거 KV Cache는 여전히 읽어야 한다.
+
+```{ojs}
+//| output: false
+simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) => html`<div class="sim-card"><div class="sim-label">${label}</div><div class="sim-value">${value}</div></div>`)}</div>`
+```
+
+```{ojs}
+Plot.plot({
+  height: 240,
+  marginLeft: 60,
+  fx: {label: null},
+  x: {label: null, axis: null},
+  y: {label: "GB 또는 GFLOPs (로그 축)", type: "log", domain: [1, 100000], grid: true},
+  color: {legend: true, domain: ["Prefill (2,048 tokens)", "Decode (1 token)"]},
+  marks: [
+    Plot.barY([
+      {metric: "가중치 읽기 (GB)", phase: "Prefill (2,048 tokens)", v: 14},
+      {metric: "가중치 읽기 (GB)", phase: "Decode (1 token)", v: 14},
+      {metric: "가중치 관련 연산 (GFLOPs)", phase: "Prefill (2,048 tokens)", v: 28672},
+      {metric: "가중치 관련 연산 (GFLOPs)", phase: "Decode (1 token)", v: 14}
+    ], {fx: "metric", x: "phase", y: "v", y1: 1, fill: "phase"}),
+    Plot.text([
+      {metric: "가중치 읽기 (GB)", phase: "Prefill (2,048 tokens)", v: 14, t: "14 GB"},
+      {metric: "가중치 읽기 (GB)", phase: "Decode (1 token)", v: 14, t: "14 GB"},
+      {metric: "가중치 관련 연산 (GFLOPs)", phase: "Prefill (2,048 tokens)", v: 28672, t: "28.67 TFLOPs"},
+      {metric: "가중치 관련 연산 (GFLOPs)", phase: "Decode (1 token)", v: 14, t: "14 GFLOPs"}
+    ], {fx: "metric", x: "phase", y: "v", text: "t", dy: -8})
+  ]
+})
+```
+
+Batch size 1 기준. Decode에서는 동일한 크기의 가중치를 읽으면서 훨씬 적은 연산을 수행한다.
+
+### 3.2 FLOPs와 Arithmetic Intensity {#sec-infer-flops-arithmetic-intensity}
+
+Dense LLM의 가중치 관련 forward FLOPs는 근사적으로 다음과 같다.
+
+$$ F\approx2P_mN_{\text{tok}} $$
+
+- $P_m$: 연산에 참여하는 모델 파라미터 수
+- $N_{\text{tok}}$: 이번 forward에서 처리하는 토큰 수
+
+Attention의 context-dependent 연산 등은 별도로 고려해야 한다.
+
+7B 모델의 경우:
+
+| 항목                          | Prefill       | Decode    |
+| --------------------------- | ------------- | --------- |
+| 처리 토큰 수                     | 2,048         | 1         |
+| 가중치 관련 FLOPs                | 28.67 TFLOPs  | 14 GFLOPs |
+| 가중치 크기                      | 14 GB         | 14 GB     |
+| 가중치 기준 Arithmetic Intensity | 2,048 FLOPs/B | 1 FLOP/B  |
+
+Arithmetic Intensity는 메모리에서 읽어온 데이터 대비 얼마나 많은 연산을 수행하는지를 나타낸다.
+
+$$ AI=\frac{\text{FLOPs}}{\text{Memory traffic (bytes)}} $$
+
+BF16 가중치를 한 번씩 읽는 이상적인 상황에서는:
+
+$$ AI_{\text{weights}}\approx\frac{2P_mN_{\text{tok}}}{2P_m}=N_{\text{tok}} $$
+
+즉, 한 번의 forward에서 처리하는 토큰 수가 많을수록 가중치 재사용률이 높아진다.
+
+### 3.3 GPU Roofline Model과 Serving {#sec-infer-gpu-roofline-model-serving}
+
+Roofline Model을 다시 가져오자.
+
+$$ Performance\leq \min(P_{\text{peak}},BW\times AI) $$
+
+예시로 NVIDIA A100 80GB SXM의 이론적 사양을 사용하자.
+
+- BF16 Tensor Core: 약 312 TFLOPS (dense)
+- HBM bandwidth: 약 2.039 TB/s
+
+Compute-bound와 Memory-bound가 바뀌는 지점은:
+
+$$ AI_{\text{ridge}}= \frac{312}{2.039}\approx153 $$
+
+```{ojs}
+{
+  const peak = 312, bw = 2.039;
+  const ai = d3.range(-0.3, 4.01, 0.02).map((e) => 10 ** e);
+  const line = ai.map((x) => ({ai: x, perf: Math.min(peak, bw * x)}));
+  const pts = [
+    {name: "Decode (Batch 1)", ai: 1, dx: 8, dy: 0, anchor: "start"},
+    {name: "Decode (Batch 16)", ai: 16, dx: 8, dy: 0, anchor: "start"},
+    {name: "Ridge Point (≈153)", ai: 153, dx: -8, dy: 14, anchor: "end"},
+    {name: "Prefill (2,048 tokens)", ai: 2048, dx: 0, dy: 16, anchor: "middle"}
+  ].map((d) => ({...d, perf: Math.min(peak, bw * d.ai)}));
+  return Plot.plot({
+    height: 320,
+    marginLeft: 60,
+    marginRight: 40,
+    clip: true,
+    x: {type: "log", label: "가중치 기준 Arithmetic Intensity (FLOPs/Byte)", grid: true, domain: [0.5, 10000]},
+    y: {type: "log", label: "달성 가능 성능 상한 (TFLOPS)", grid: true, domain: [1, 1000]},
+    marks: [
+      Plot.line(line, {x: "ai", y: "perf", stroke: "steelblue", strokeWidth: 2}),
+      Plot.ruleX([153], {stroke: "#999", strokeDasharray: "4,3"}),
+      Plot.dot(pts, {x: "ai", y: "perf", fill: "crimson", r: 4}),
+      ...pts.map((p) => Plot.text([p], {x: "ai", y: "perf", text: (d) => `${d.name}: ${d.perf.toFixed(1)}`, dx: p.dx, dy: p.dy, textAnchor: p.anchor, fontSize: 11})),
+      Plot.text([{ai: 8, perf: 120}], {x: "ai", y: "perf", text: () => "Memory-bound", fill: "#555", fontSize: 12}),
+      Plot.text([{ai: 1000, perf: 600}], {x: "ai", y: "perf", text: () => "Compute-bound", fill: "#555", fontSize: 12})
+    ]
+  });
+}
+```
+
+Roofline 개념도. 실제 달성 성능은 커널 효율, KV Cache 접근, 통신 및 기타 메모리 트래픽에 따라 달라진다.
+
+Decode가 느린 이유는 GPU가 계산을 못해서가 아니라, 계산에 필요한 데이터를 가져오는 데 많은 시간을 소비하기 때문이다.
+
+따라서 Serving Engine은 다음 방향으로 최적화한다.
+
+| 문제                   | 최적화                  |
+| -------------------- | -------------------- |
+| 가중치 반복 로딩            | Continuous Batching  |
+| KV Cache 메모리 낭비      | PagedAttention       |
+| 반복되는 Prompt 연산       | Prefix Caching       |
+| 긴 Prefill의 GPU 점유    | Chunked Prefill      |
+| CPU 커널 실행 오버헤드       | CUDA Graph           |
+| 토큰 생성의 순차 의존성        | Speculative Decoding |
+| Prefill과 Decode 간 간섭 | Disaggregation       |
+
+### 3.4 Batch Size와 추론 성능 시뮬레이션
+
+다음 시뮬레이터에서 Batch Size를 증가시켜 보자. 모델 가중치 로딩 비용이 여러 요청에 분산되는 것을 확인할 수 있다.
+
+#### Decode Roofline Simulator
+
+```{ojs}
+viewof roof_params = Inputs.range([1, 70], {value: 7, step: 0.5, label: "모델 파라미터 (B)"})
+viewof roof_batch = Inputs.range([1, 256], {value: 16, step: 1, label: "Batch Size"})
+viewof roof_ctx = Inputs.range([128, 32768], {value: 2048, step: 128, label: "Context Length"})
+viewof roof_gpu = Inputs.select(new Map([
+  ["A100 80GB", {peak: 312e12, bw: 2039, mem: 80}],
+  ["H100 SXM", {peak: 989e12, bw: 3350, mem: 80}],
+  ["H200", {peak: 989e12, bw: 4800, mem: 141}],
+  ["B200", {peak: 2250e12, bw: 7700, mem: 180}]
+]), {label: "GPU"})
+viewof roof_prec = Inputs.radio(new Map([["BF16", 2], ["INT8", 1], ["INT4", 0.5]]), {value: 2, label: "Weight Precision"})
+viewof roof_kvprec = Inputs.radio(new Map([["BF16", 2], ["FP8", 1]]), {value: 2, label: "KV Cache Precision"})
+```
+
+```{ojs}
+{
+  const L = 32, hKV = 8, hQ = 32, dh = 128, kvBytes = roof_kvprec;
+  const peak = roof_gpu.peak, roof_bw = roof_gpu.bw;
+  const weightBytes = roof_params * 1e9 * roof_prec;
+  const kvBytesTotal = 2 * L * hKV * dh * kvBytes * roof_ctx * roof_batch;
+  const memTime = (weightBytes + kvBytesTotal) / (roof_bw * 1e9);
+  const linearFlops = 2 * roof_params * 1e9 * roof_batch;
+  const attnFlops = 4 * L * hQ * dh * roof_ctx * roof_batch;
+  const compTime = (linearFlops + attnFlops) / peak;
+  const step = Math.max(memTime, compTime);
+  const tput = roof_batch / step;
+  const free = roof_gpu.mem * 1e9 - weightBytes;
+  const kvPerReq = 2 * L * hKV * dh * kvBytes * roof_ctx;
+  const maxBatch = Math.max(0, Math.floor(free / kvPerReq));
+  const over = weightBytes + kvBytesTotal > roof_gpu.mem * 1e9;
+  return html`${simCards([
+    ["가중치 메모리", `${(weightBytes / 1e9).toFixed(2)} GB`],
+    ["KV Cache", `${(kvBytesTotal / 1e9).toFixed(2)} GB`],
+    ["올릴 수 있는 최대 Batch", `${maxBatch.toLocaleString("en-US")} (HBM ${roof_gpu.mem} GB)`],
+    ["이론적 Decode step 시간", `${(step * 1e3).toFixed(2)} ms`],
+    ["이론적 전체 Throughput", `${Math.round(tput).toLocaleString("en-US")} tokens/s`]
+  ])}
+  <p>Memory time — ${(memTime * 1e3).toFixed(2)} ms<br>
+  Compute time — ${(compTime * 1e3).toFixed(2)} ms<br>
+  현재 병목: <b>${memTime >= compTime ? "Memory Bandwidth" : "Compute"}</b></p>
+  ${over ? html`<p style="color:crimson"><b>메모리 초과:</b> 가중치와 KV Cache가 HBM 용량(${roof_gpu.mem} GB)을 넘으므로 이 Batch는 올릴 수 없다. 위 Throughput은 올릴 수 있다고 가정한 값이다.</p>` : ""}`;
+}
+```
+
+GPU 프리셋은 dense BF16 Peak, HBM Bandwidth, HBM 용량(A100 80GB: 312 TFLOPS / 2.039 TB/s / 80 GB, H100 SXM: 989 TFLOPS / 3.35 TB/s / 80 GB, H200: 989 TFLOPS / 4.8 TB/s / 141 GB, B200: 2.25 PFLOPS / 7.7 TB/s / 약 180 GB)의 대략적인 사양이며 SKU에 따라 조금씩 다르다. 최대 Batch는 가중치를 뺀 HBM을 요청당 KV Cache로 나눈 값이고 Activation과 Workspace는 고려하지 않는다. 고정된 GQA 구조를 가정한 이상적 모델이다. Weight Precision을 낮추면 가중치 읽기량이, KV Cache Precision을 FP8로 낮추면 KV 읽기량과 KV 용량이 절반이 된다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
+
+Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요청의 KV Cache를 읽는 비용은 계속 증가한다.
+
+따라서 Batch Size를 무한히 늘린다고 Throughput이 무한히 증가하지는 않는다.
+
+## 4. LLM 전체 FLOPs와 메모리 분석
+
+지금까지 배운 모든 구성 요소를 하나로 합쳐 보자.
+
+### 4.1 Parameter 수 {#sec-infer-parameter}
+
+Bias가 없는 GQA + SwiGLU + RMSNorm 구조를 기준으로
+
+$$ P_{\text{layer}} =2H^2+2HH_{kv}d_h+3HI+2H $$
+
+전체 모델은
+
+$$ P_{\text{model}} =LP_{\text{layer}}+VH+P_{\text{head}}+H $$
+
+Embedding과 LM Head가 Weight를 공유하지 않는다면
+
+$$ P_{\text{head}}=VH $$
+
+공유한다면 별도의 LM Head Parameter는 추가되지 않는다.
+
+#### LLM Parameter Calculator
+
+Dense Transformer · Head Dimension=128 · Bias 없음
+
+```{ojs}
+viewof pc_d = Inputs.radio([1024, 2048, 4096, 8192], {value: 4096, label: "Hidden Dimension"})
+viewof pc_l = Inputs.range([1, 96], {value: 32, step: 1, label: "Layers"})
+viewof pc_i = Inputs.range([1024, 32768], {value: 14336, step: 512, label: "FFN Intermediate Dimension"})
+viewof pc_kv = Inputs.radio([1, 2, 4, 8], {value: 8, label: "KV Heads"})
+viewof pc_v = Inputs.radio(new Map([["32,000", 32000], ["65,536", 65536], ["128,256", 128256]]), {value: 128256, label: "Vocabulary Size"})
+viewof pc_tie = Inputs.toggle({label: "Embedding과 LM Head Weight 공유", value: false})
+```
+
+```{ojs}
+{
+  const dh = 128;
+  const attn = pc_l * (2 * pc_d * pc_d + 2 * pc_d * pc_kv * dh);
+  const ffn = pc_l * 3 * pc_d * pc_i;
+  const emb = pc_v * pc_d * (pc_tie ? 1 : 2);
+  const norm = pc_l * 2 * pc_d + pc_d;
+  const total = attn + ffn + emb + norm;
+  const part = (x) => `${(x / 1e6).toFixed(2)}M · ${(100 * x / total).toFixed(1)}%`;
+  const gib = (bytesPerParam) => `${(total * bytesPerParam / 2 ** 30).toFixed(2)} GiB`;
+  return html`${simCards([["전체 Parameter", `${(total / 1e9).toFixed(3)}B`]])}${simCards([
+    ["FFN", part(ffn)],
+    ["Attention", part(attn)],
+    ["Embedding / LM Head", part(emb)],
+    ["Normalization", part(norm)]
+  ])}${simCards([
+    ["FP32 Weight Memory", gib(4)],
+    ["BF16 / FP16 Weight Memory", gib(2)],
+    ["INT8 Weight Memory", gib(1)],
+    ["INT4 Weight Memory", gib(0.5)]
+  ])}`;
+}
+```
+
+Quantization Scale, Zero Point 및 기타 Runtime Memory는 제외.
+
+기본 설정의 Parameter 수는 약 8.03B이다.
+
+모델의 이름에 붙는 8B라는 숫자가 실제로 어디서 나오는지 이제 직접 계산할 수 있다.
+
+### 4.2 Forward Pass의 FLOPs
+
+Transformer Layer의 Linear Projection FLOPs는
+
+$$ F_{\text{linear}} =2BS(P_{\text{attn}}+P_{\text{ffn}}) $$
+
+Attention Core까지 포함하면
+
+$$ F_{\text{layer}} \approx2BS(P_{\text{attn}}+P_{\text{ffn}}) +4BS^2H $$
+
+전체 모델은 여기에 Layer 수를 곱하고 LM Head 연산을 추가하면 된다.
+
+일반적으로 사용하는 근사식이
+
+$$ \boxed{F_{\text{forward}}\approx2P_mN_{\text{tok}}} $$
+
+이다.
+
+여기서 $P_m$은 실제 행렬 곱셈에 참여하는 Parameter 수, $N_{\text{tok}}$은 처리하는 Token 수다.
+
+Embedding Lookup, Weight Sharing, Attention Core, 마지막 Token에만 적용하는 LM Head 등의 차이 때문에 전체 Parameter 수를 그대로 넣으면 근사치가 된다.
+
+### 4.3 학습 FLOPs의 $6P_mN_{\text{tok}}$ 법칙 {#sec-infer-flops}
+
+Linear Layer
+
+$$ Y=XW $$
+
+의 Forward 연산량은
+
+$$ 2MNK $$
+
+이다.
+
+Backward에서는
+
+$$ \frac{\partial\mathcal L}{\partial X} = \frac{\partial\mathcal L}{\partial Y}W^T $$
+
+$$ \frac{\partial\mathcal L}{\partial W} = X^T\frac{\partial\mathcal L}{\partial Y} $$
+
+두 번의 추가 GEMM이 필요하다.
+
+따라서 대략
+
+$$ F_{\text{train}} \approx3F_{\text{forward}} $$
+
+$$ \boxed{F_{\text{train}}\approx6P_mN_{\text{tok}}} $$
+
+이라는 유명한 근사식이 나온다.
+
+Activation Recomputation, Attention의 Quadratic 비용, Optimizer Update, MoE의 Active Parameter 차이 등은 별도로 고려해야 한다.
+
+$6P_mN_{\text{tok}}$은 Scaling Law 논문(Kaplan et al., 2020)이 학습 비용 산정에 쓴 근사식이다. 8B 모델을 15T Token으로 학습하는 경우를 계산하면 $6\times8\times10^9\times15\times10^{12}=7.2\times10^{23}$ FLOPs이다. H100 BF16 Dense 989 TFLOPS에서 MFU(Model FLOPs Utilization, 이론 FLOPs 대비 실제로 달성한 비율) 40%를 가정하면 $7.2\times10^{23}/(989\times10^{12}\times0.4)\approx1.8\times10^9$초이고, 이는 약 50.6만 GPU·시간이다. MFU는 [@sec-distributed-operations]에서 다룬다.
+
+Activation Recomputation을 쓰면 Backward 전에 Forward를 한 번 더 수행하므로 $F_{\text{train}}\approx8P_mN_{\text{tok}}$이 된다. 같은 가정에서 약 67.4만 GPU·시간이다. 다만 MFU는 보통 $6P_mN_{\text{tok}}$ 기준으로 계산하므로 Recomputation의 추가 연산은 MFU에 반영되지 않는다.
+
+#### 학습 시 Activation과 Logits 메모리
+
+[@sec-infer-parameter]은 Weight 메모리만 계산했지만, 학습에서는 Backward를 위해 Forward의 중간 Tensor를 저장해야 하고 이것이 메모리의 큰 부분을 차지한다. Korthikanti et al.(2022)은 Layer 하나가 저장하는 Activation을 Sequence Length $s$, Micro-batch $b$, Hidden Size $h$, Head 수 $a$에 대해 다음과 같이 추정한다(FP16, MHA, Tensor Parallelism과 Recomputation 없음).
+
+$$ A_{\text{layer}}\approx sbh\left(34+5\frac{as}{h}\right)\text{ Byte} $$
+
+$34sbh$는 Linear 입력, Norm 입력, FFN 중간값 등 Token 수에 비례하는 항이고, $5as^2b$는 Score와 Softmax 결과, Dropout Mask 등 $S\times S$ 크기 Tensor의 항이다. $s=8192$, $b=1$, $h=4096$, $a=32$이면 $5as/h=320$이므로 Layer 하나가 약 11.1 GiB를 쓰고, 32 Layer면 약 354 GiB이다. FlashAttention은 $S\times S$ 항을 저장하지 않으므로 $34sbh$만 남아 Layer당 약 1.06 GiB, 32 Layer에 약 34 GiB가 된다. 이 공식은 GQA와 SwiGLU를 쓰는 모델에는 계수가 다르므로 자릿수를 가늠하는 용도로만 쓴다. [@sec-pipeline-parallelism]의 $A_i$가 이 Activation 크기에 해당한다.
+
+LM Head의 Logits $[B,S,V]$도 크다. $B=8$, $S=8192$, $V=128{,}256$이고 FP32로 저장하면 $8\times8192\times128{,}256\times4\approx33.6$ GB이고, Softmax 결과나 Gradient까지 더하면 몇 배가 된다. 이것이 Logits를 Chunk 단위로 나눠 Loss를 계산하는 Chunked Cross-Entropy가 쓰이는 이유다. Weight, Gradient, Optimizer State의 Parameter당 Byte 수는 [@sec-training-basics]에서 다룬다.
+
+### 4.4 Context가 길어지면 Attention과 FFN 중 무엇이 더 비쌀까?
+
+GQA + SwiGLU 구성에서 Causal Attention의 유효 연산량을
+
+$$ F_{\text{attn core}}\approx2BS^2H $$
+
+FFN 연산량을
+
+$$ F_{\text{ffn}}=6BSHI $$
+
+라고 하면 두 연산량이 같아지는 지점은
+
+$$ 2BS^2H=6BSHI $$
+
+$$ \boxed{S=3I} $$
+
+이다.
+
+$I=14336$이라면 약 43,008 Tokens에서 Causal Attention Core와 FFN의 주요 FLOPs가 비슷해진다.
+
+물론 실제 Latency가 같아진다는 뜻은 아니다. 서로 다른 Kernel의 Arithmetic Intensity와 하드웨어 효율이 다르기 때문이다.
+
+#### Context Length별 LLM 연산량
+
+8B급 GQA 모델 · Batch 1 · 32 Layers · LM Head 및 Elementwise 연산 제외
+
+```{ojs}
+viewof cf_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length (Tokens)"})
+```
+
+```{ojs}
+{
+  const B = 1, L = 32, D = 4096, I = 14336, hkv = 8, dh = 128;
+  const proj = 2 * B * cf_s * (2 * D * D + 2 * D * hkv * dh) * L;
+  const ffn = 2 * B * cf_s * 3 * D * I * L;
+  const core = 2 * B * cf_s * cf_s * D * L;
+  const total = proj + ffn + core;
+  const rows = [
+    {name: "Q/K/V/O Projection", flops: proj},
+    {name: "SwiGLU FFN", flops: ffn},
+    {name: "Causal Attention Core", flops: core}
+  ];
+  const chart = Plot.plot({
+    height: 90,
+    marginLeft: 10,
+    x: {label: "전체 Prefill 연산량 대비 비율 (%)", domain: [0, 100]},
+    color: {legend: true, domain: rows.map((r) => r.name)},
+    marks: [Plot.barX(rows, Plot.stackX({x: (r) => 100 * r.flops / total, fill: "name"}))]
+  });
+  const tf = (x) => `${(x / 1e12).toFixed(2)} TFLOPs`;
+  return html`${chart}${simCards(rows.map((r) => [r.name, `${tf(r.flops)} · ${(100 * r.flops / total).toFixed(1)}%`]))}${simCards([["전체 Prefill 연산량", tf(total)]])}`;
+}
+```
+
+짧은 Context에서는 FFN이 연산량의 대부분을 차지할 수 있지만, Context가 충분히 길어지면 Attention Core의 비중이 커진다.
+
+Long Context에서는 KV Cache도 $S$에 비례해 커진다([@sec-infer-kv-cache-tensor-shape]). 2025~2026년에 공개된 모델 상당수는 이 두 비용을 줄이기 위해 모든 Layer에 Full Attention을 쓰지 않는다. 대표적인 구조는 [@sec-extended-architectures]에서 같은 계산으로 비교한다.
+
+## 5. GPU Roofline 기반 LLM 성능 분석 {#sec-infer-gpu-roofline-llm}
+
+이 장의 모든 내용을 [@sec-gpu-roofline]의 Roofline Model과 연결해 보자.
+
+$$ \boxed{ P_{\text{achievable}} \leq\min(P_{\text{peak}},BW\times AI) } $$
+
+$$ AI=\frac{\text{FLOPs}}{\text{Bytes transferred}} $$
+
+### 5.1 GEMM의 Arithmetic Intensity {#sec-infer-gemm-arithmetic-intensity}
+
+Linear Layer를
+
+$$ [M,K]\times[K,N]\rightarrow[M,N] $$
+
+이라고 하자.
+
+연산량은
+
+$$ F=2MNK $$
+
+입력과 Weight를 한 번씩 읽고 Output을 한 번 기록한다는 이상적인 메모리 모델에서는
+
+$$ Q=b(MK+KN+MN) $$
+
+따라서
+
+$$ \boxed{ AI_{\text{GEMM}} =\frac{2MNK}{b(MK+KN+MN)} } $$
+
+LLM에서는
+
+$$ M=B\times S $$
+
+가 될 수 있다.
+
+### 5.2 Decode의 Arithmetic Intensity {#sec-infer-decode-arithmetic-intensity}
+
+Batch 1, Token 1개를 처리한다면
+
+$$ M=1 $$
+
+Weight Matrix가 충분히 크면
+
+$$ KN\gg K+N $$
+
+이므로
+
+$$ AI\approx\frac{2KN}{bKN} $$
+
+$$ \boxed{AI_{\text{decode}}\approx\frac2b} $$
+
+FP16/BF16이면 $b=2$이므로
+
+$$ AI\approx1\text{ FLOP/Byte} $$
+
+이다.
+
+GPU의 연산 능력이 아무리 높더라도 Weight를 읽는 속도가 느리면 연산 유닛이 기다리게 된다.
+
+이것이 Single-request Decode가 Memory-bound인 대표적인 이유다.
+
+### 5.3 Prefill의 Arithmetic Intensity
+
+Prefill에서는 $M$이 커진다.
+
+예를 들어 Prompt가 2,048 Tokens라면
+
+$$ M=2048 $$
+
+같은 Weight Matrix를 여러 Token이 재사용할 수 있다.
+
+따라서 Arithmetic Intensity가 크게 증가하고 Tensor Core를 효율적으로 사용할 가능성이 높아진다.
+
+### 5.4 RTX 3090에서 Roofline 분석
+
+RTX 3090을 기준으로 계산해 보자.
+
+대표적인 이론적 하드웨어 수치를 사용하면
+
+| 항목                          | 값                |
+| --------------------------- | ---------------- |
+| BF16 Dense Tensor Core Peak (FP32 누산) | 71 TFLOPS · 근사 |
+| Memory Bandwidth            | 936 GB/s         |
+| VRAM                        | 24 GiB           |
+| Ridge Point                 | 75.9 FLOP/Byte   |
+
+이 장은 BF16을 가정한다. RTX 3090의 BF16 Tensor Core는 FP32로 누산하며, Dense 성능은 71 TFLOPS다. PyTorch의 FP16 GEMM도 기본적으로 FP32로 누산하므로 같은 상한이 적용된다. 흔히 RTX 3090의 Tensor Core 성능으로 알려진 142 TFLOPS는 FP16 입력·FP16 누산을 명시적으로 쓰는 Kernel에만 해당한다([GA102 백서](https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf) Appendix A).
+
+Ridge Point는
+
+$$ AI_{\text{ridge}}=\frac{71\times10^{12}}{936\times10^9} $$
+
+$$ \approx75.9\text{ FLOP/Byte} $$
+
+이다.
+
+Ridge Point는 GPU마다 크게 다르다. 아래는 공개 사양 기준 BF16 Dense 값을 근사한 것이다.
+
+| GPU | BF16 Dense Peak | Memory Bandwidth | Ridge Point |
+|---|---|---|---|
+| RTX 3090 (FP32 누산) | 71 TFLOPS | 936 GB/s | 약 76 FLOP/B |
+| A100 80GB SXM | 312 TFLOPS | 2.04 TB/s | 약 153 FLOP/B |
+| H100 SXM | 989 TFLOPS | 3.35 TB/s | 약 295 FLOP/B |
+| B200 | 약 2,250 TFLOPS | 7.7 TB/s | 약 292 FLOP/B |
+
+Weight GEMM이 Compute-bound가 되는 Token 수 $M$은 대략 Ridge Point에 비례하므로, H100에서는 RTX 3090보다 약 4배 큰 Batch가 필요하다. B200은 Bandwidth도 함께 늘어 Ridge Point가 H100과 비슷하다. B200 수치는 제품 구성에 따라 다르므로 NVIDIA 공식 사양표로 확인해야 한다. FP8(Hopper 이후)과 FP4(Blackwell)의 Tensor Core는 Compute 상한을 BF16 대비 각각 약 2배, 4배로 높인다. 따라서 [@sec-infer-quantization]의 Quantization은 Memory 읽기량뿐 아니라 Compute 상한과 Ridge Point도 바꾼다.
+
+Arithmetic Intensity가 이 값보다 작다면 해당 이상적 Roofline에서는 Memory-bound 영역에 위치한다.
+
+#### LLM GEMM Roofline Simulator
+
+BF16 Dense Tensor Core · 이론적 Roofline · GPU는 아래에서 선택(기본값 RTX 3090, FP32 누산)
+
+```{ojs}
+viewof rf_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 7700e9]]]), {label: "GPU"})
+viewof rf_m = Inputs.range([1, 4096], {value: 1, step: 1, transform: Math.log, label: "M — 동시에 처리하는 Token 수"})
+viewof rf_k = Inputs.radio([1024, 4096, 8192], {value: 4096, label: "K — Input Dimension"})
+viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Output Dimension"})
+```
+
+```{ojs}
+{
+  const [peak, bw] = rf_gpu, b = 2;
+  const F = 2 * rf_m * rf_n * rf_k;
+  const Q = b * (rf_m * rf_k + rf_k * rf_n + rf_m * rf_n);
+  const ai = F / Q;
+  const perf = Math.min(peak, bw * ai);
+  const time = Math.max(F / peak, Q / bw);
+  const ridge = peak / bw;
+  const xs = d3.range(-1, 4.01, 0.05).map((e) => 10 ** e);
+  const chart = Plot.plot({
+    height: 260,
+    marginLeft: 55,
+    x: {type: "log", label: "Arithmetic Intensity (FLOP/Byte)", domain: [0.1, 10000], grid: true},
+    y: {type: "log", label: "성능 상한 (TFLOPS)", domain: [0.05, 5000], grid: true},
+    marks: [
+      Plot.line(xs.map((x) => ({x, y: Math.min(peak, bw * x) / 1e12})), {x: "x", y: "y", stroke: "#4c78a8", strokeWidth: 2}),
+      Plot.ruleX([ridge], {stroke: "#999", strokeDasharray: "4 3"}),
+      Plot.dot([{x: ai, y: perf / 1e12}], {x: "x", y: "y", r: 6, fill: "#e45756"})
+    ]
+  });
+  return html`<p>M = <b>${rf_m}</b> Tokens${rf_m === 1 ? " (Single Decode)" : ""}</p>${chart}${simCards([
+    ["Arithmetic Intensity", `${ai.toFixed(2)} FLOP/Byte`],
+    ["Roofline 성능 상한", `${(perf / 1e12).toFixed(2)} TFLOPS`],
+    ["이론적 병목", ai < ridge ? "Memory" : "Compute"],
+    ["실행 시간 하한", `${(time * 1e6).toFixed(2)} μs`]
+  ])}`;
+}
+```
+
+Weight와 입력을 한 번씩 읽는 이상적인 모델. 실제 GEMM의 Cache, Tiling, Tensor Core 활용률, Launch Overhead는 별도 고려가 필요하다.
+
+M을 1에서 2048로 변경해 보자.
+
+동일한 Weight Matrix를 사용하는 연산인데도 Arithmetic Intensity가 크게 증가하고 병목의 성격이 달라진다.
+
+### 5.5 Batching이 Decode 성능을 높이는 이유 {#sec-infer-batching-decode}
+
+Batch Size가 1이면 각 Decode Step에서 Weight를 읽고 Token 하나를 처리한다.
+
+Batch Size가 16이면 동일한 Weight를 사용하여 16개 요청의 Token을 처리할 수 있다.
+
+이상적으로 Weight 이동량이 지배적이라면
+
+$$ AI_{\text{decode}}\approx\frac{2B}{b} $$
+
+가 된다. [@sec-infer-gemm-arithmetic-intensity]의 식에 $M=B$를 넣고 $B\ll K,N$이라 입력·출력 항 $BK$, $BN$을 무시한 근사다. $B$가 커지면 [@sec-infer-gemm-arithmetic-intensity]의 식 $2BKN/\left(b(BK+KN+BN)\right)$을 그대로 써야 한다. Weight GEMM이 Compute-bound로 바뀌는 Batch Size는 [@sec-gpu-roofline]의 "왜 Batching을 하면 빨라질까?" 절에서 유도한다.
+
+따라서 Batching은 단순히 여러 사용자를 동시에 처리하는 것이 아니라 GPU가 읽은 Weight의 재사용률을 높이는 기술이기도 하다.
+
+하지만 이 효과는 Weight GEMM에만 적용된다. Batch가 증가하면 KV Cache의 읽기 비용도 함께 증가하고, 다음 절에서 보듯 Attention 부분의 Arithmetic Intensity는 Batch로 높아지지 않는다.
+
+### 5.6 Decode Attention 자체의 Arithmetic Intensity {#sec-infer-decode-attention-arithmetic-intensity}
+
+Query Head가 $H_q$, KV Head가 $H_{kv}$라고 하자.
+
+Decode Attention의 주요 FLOPs는
+
+$$ F=4BSH_qd_h $$
+
+KV Cache 읽기 비용은 이상적으로
+
+$$ Q=2BSH_{kv}d_hb $$
+
+따라서
+
+$$ \boxed{ AI_{\text{decode attn}} \approx\frac{2H_q}{bH_{kv}} } $$
+
+분자와 분모에 모두 $B$와 $S$가 있어서 약분된다. **Batch를 키워도 Decode Attention의 Arithmetic Intensity는 그대로다.** Weight는 모든 요청이 같은 행렬을 공유하므로 한 번 읽어 $B$개 Token에 재사용할 수 있지만, KV Cache는 요청마다 따로 있어서 요청 하나의 K/V를 다른 요청의 Query가 재사용할 수 없다. Arithmetic Intensity를 바꾸는 것은 Query Head 몇 개가 K/V 한 벌을 공유하는지, 원소 하나가 몇 Byte인지뿐이다.
+
+BF16 기준으로
+
+| 구조               | Arithmetic Intensity |
+| ---------------- | -------------------- |
+| MHA, 32 KV Heads | 1 FLOP/B             |
+| GQA, 8 KV Heads  | 4 FLOP/B             |
+| GQA, 4 KV Heads  | 8 FLOP/B             |
+| MQA, 1 KV Head   | 32 FLOP/B            |
+| MLA (DeepSeek-V3, Absorption 적용) | 약 242 FLOP/B |
+
+이는 여러 Query Head가 동일한 K/V를 효율적으로 재사용할 수 있다고 가정한 값이다. MLA 행은 [@sec-tf-absorption-mla-decode]에서 계산한 값으로, Query Head 128개가 576차원 Cache 한 줄을 공유하는 MQA 형태에서 나온다.
+
+GQA가 FLOPs를 크게 줄이지 않더라도 Arithmetic Intensity를 높여 Memory-bound Attention의 성능을 개선할 수 있는 이유가 바로 이것이다. 같은 이유로 KV Cache Quantization은 $b$를 줄여 Attention의 Arithmetic Intensity를 직접 높인다.
+
+Decode Step 전체에는 Weight GEMM과 Attention이 섞여 있다. Weight와 KV Cache 트래픽을 함께 넣은 Step 전체의 Arithmetic Intensity는 [@sec-gpu-roofline]의 "KV Cache 트래픽은 Batching으로 줄지 않는다" 절에서 유도한다. 결과만 이 장의 기호로 다시 쓰면, Parameter 수가 $P_m$인 모델에서 $B\to\infty$일 때
+
+$$ AI_{\text{step}}\to\frac{2H_q}{bH_{kv}}+\frac{P_m}{bLH_{kv}Sd_h} $$
+
+로 수렴한다. 첫 항이 위에서 구한 Attention의 값이고, 둘째 항은 Weight GEMM의 FLOPs를 KV Cache 읽기로 나눈 값이라 $S$가 커질수록 작아진다. 8B급 구성($P_m=8\times10^9$, $L=32$, $H_q=32$, $H_{kv}=8$, $d_h=128$, BF16)에 $S=8192$를 넣으면 18.9 FLOP/B, $S=131{,}072$를 넣으면 4.93 FLOP/B다. Weight만 보면 $2B/b$이므로 $B=76$ 근처에서 RTX 3090의 Ridge Point 75.9에 도달할 것 같지만, Context가 길면 Batch를 아무리 키워도 GQA Attention의 4 FLOP/B 근처에 머문다. Long Context Serving에서 Weight GEMM은 Batching으로 효율이 좋아져도 Attention은 계속 Memory-bound로 남는 이유이고, GQA·MLA·KV Cache Quantization이 Throughput을 직접 좌우하는 이유다. [@sec-infer-llm-tokens-s] Estimator에서 Batch를 키우면 KV 읽기가 Step Latency를 지배하는 것도 같은 이유다.
+
+### 5.7 LLM Tokens/s의 이론적 상한 {#sec-infer-llm-tokens-s}
+
+8B급 모델의 BF16 Weight가 약 16GB라고 가정해 보자.
+
+GPU Memory Bandwidth가 936GB/s이고 매 Decode Step에서 Weight를 한 번 읽어야 한다면
+
+$$ t_{\text{step}}\geq\frac{16}{936} $$
+
+$$ \approx17.1\text{ ms} $$
+
+Batch 1의 이론적 생성 속도 상한은
+
+$$ \boxed{ \text{Tokens/s}\lesssim58.5 } $$
+
+가 된다.
+
+물론 여기에는 KV Cache 읽기 비용도 포함해야 한다.
+
+#### LLM Decode Throughput Estimator
+
+Dense 8B급 구조의 단순 Roofline 모델 · BF16 Tensor Core(FP32 누산) Compute Roof
+
+```{ojs}
+viewof tp_gpu = Inputs.select(new Map([["RTX 3090 (BF16, FP32 누산)", [71e12, 936e9]], ["A100 80GB SXM", [312e12, 2039e9]], ["H100 SXM", [989e12, 3350e9]], ["B200", [2250e12, 7700e9]]]), {label: "GPU"})
+viewof tp_p = Inputs.radio(new Map([["3B", 3e9], ["7B", 7e9], ["8B", 8e9], ["14B", 14e9], ["32B", 32e9], ["70B", 70e9]]), {value: 8e9, label: "Streaming Weight Parameter 수"})
+viewof tp_bits = Inputs.radio(new Map([["16-bit", 2], ["8-bit", 1], ["4-bit", 0.5]]), {value: 2, label: "Weight Precision"})
+viewof tp_b = Inputs.range([1, 256], {value: 1, step: 1, label: "Batch Size"})
+viewof tp_s = Inputs.range([512, 131072], {value: 8192, step: 512, label: "Context Length"})
+viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cache)"})
+```
+
+```{ojs}
+{
+  const L = 32, D = 4096, dh = 128, [peak, bw] = tp_gpu;
+  const wBytes = tp_p * tp_bits;
+  const kvBytes = 2 * L * tp_b * tp_kv * tp_s * dh * 2;
+  const memTime = (wBytes + kvBytes) / bw;
+  const flops = tp_b * (2 * tp_p + 4 * tp_s * D * L);
+  const compTime = flops / peak;
+  const step = Math.max(memTime, compTime);
+  return html`<p>Memory Bandwidth <b>${(bw / 1e9).toFixed(0)} GB/s</b> · Decode Step당 메모리 읽기: Weight <b>${(wBytes / 1e9).toFixed(2)} GB</b>, KV <b>${(kvBytes / 1e9).toFixed(2)} GB</b></p>${simCards([
+    ["Step Latency 하한", `${(step * 1e3).toFixed(2)} ms`],
+    ["요청당 생성 속도 상한", `${(1 / step).toFixed(1)} tokens/s`],
+    ["전체 Throughput 상한", `${(tp_b / step).toFixed(1)} tokens/s`],
+    ["Weight + KV Cache", `${((wBytes + kvBytes) / 2 ** 30).toFixed(2)} GiB`]
+  ])}<p>이론적 병목: <b>${memTime >= compTime ? "Memory" : "Compute"}</b></p>`;
+}
+```
+
+Layer=32, Hidden=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
+
+#### 같은 GPU에서 본 Prefill과 Decode의 시간
+
+8B 모델($P_m=8\times10^9$, BF16 Weight 16 GB)을 RTX 3090(71 TFLOPS, 936 GB/s)에서 실행한다고 하자. KV Cache와 Attention 연산, Kernel Overhead는 무시한 Roofline 하한이다.
+
+| 단계 | Compute 하한 | Weight 읽기 하한 | 병목 |
+|---|---|---|---|
+| Prefill (Prompt 2,048 Token) | $2P_mN_{\text{tok}}/71\text{T}\approx$ 462 ms | 약 17 ms | Compute |
+| Decode (Token 1개) | $2P_m/71\text{T}\approx$ 0.23 ms | 약 17 ms | Memory |
+
+Prefill은 Weight를 한 번 읽는 동안 2,048개 Token에 재사용하므로 Compute 시간이 Memory 시간의 약 27배다. Decode는 같은 Weight를 읽고 Token 하나만 계산하므로 Memory 시간이 Compute 시간의 약 76배다. 이 76배가 Ridge Point 75.9와 일치하는 것은 우연이 아니라 $M=1$일 때 $AI\approx1$이기 때문이다. 첫 Token이 나오기까지의 시간(TTFT)이 Prefill에, Token 사이의 간격(TPOT)이 Decode 한 Step에 대응한다. 두 지표는 다음 절에서 정의한다.
+
+### 5.8 사용자가 보는 지연시간: TTFT와 TPOT {#sec-infer-ttft-tpot}
+
+Prefill과 Decode는 병목이 다르므로, 사용자가 느끼는 지연시간도 두 값으로 나눠 잰다.
+
+- **TTFT**(Time To First Token): 요청이 도착한 뒤 첫 Token이 나올 때까지의 시간이다. Queue 대기, Prompt 전체의 Prefill, 첫 Token의 Sampling이 들어간다.
+- **TPOT**(Time Per Output Token): 첫 Token 이후 Token 하나가 나오는 평균 간격이다. Decode Step 하나의 시간에 해당한다.
+
+요청 하나의 출력 Token 수를 $N_{\text{out}}$, $i$번째 Token이 나온 시각을 $t_i$라 하면 다음과 같다.
+
+$$ TPOT=\frac{t_{N_{\text{out}}}-t_1}{N_{\text{out}}-1},\qquad T_{\text{E2E}}=TTFT+(N_{\text{out}}-1)\cdot TPOT $$
+
+$T_{\text{E2E}}$는 요청이 도착해서 마지막 Token이 나올 때까지의 시간이다. 앞의 RTX 3090 예에서 Queue 대기가 없다면 TTFT의 하한은 Prompt 2,048 Token의 Prefill 시간인 약 462 ms이고, TPOT의 하한은 Weight 16 GB를 한 번 읽는 시간인 약 17.1 ms다. 출력이 500 Token이면 $T_{\text{E2E}}\ge0.462+499\times0.0171\approx9.0$ s다. Prompt가 길어지면 TTFT가 늘고, 출력이 길어지면 TPOT를 곱하는 횟수가 는다. Streaming은 TTFT 뒤부터 Token을 보여 줄 뿐 $T_{\text{E2E}}$를 줄이지 않는다.
+
+Batch를 키우면 Weight 읽기를 여러 요청이 나눠 쓰므로 GPU 전체의 처리량은 늘지만([@sec-infer-batching-decode]), Decode Step 하나가 길어져 요청마다 TPOT가 늘어난다. 여러 요청이 동시에 들어올 때 Queue 대기와 SLO를 함께 고려해 GPU 수를 정하는 방법은 심화편 [@sec-cluster-serving]에서 다룬다.
+
+## 6. Quantization과 Pruning
+
+Decode는 Token 하나를 만들 때마다 모델의 Weight 전체와 KV Cache를 메모리에서 읽는다([@sec-infer-llm-tokens-s]). 읽어야 하는 Byte를 줄이면 Memory-bound 구간의 시간이 줄고, 같은 메모리에 더 큰 모델이나 더 많은 요청을 올릴 수 있다. Quantization은 Weight·Activation·KV Cache를 더 적은 Bit로 표현해서 Byte를 줄이고, Pruning은 Weight 자체를 덜어 낸다. 이 절은 두 방법의 원리와, 줄어든 Byte가 실제 속도로 이어지는 조건을 다룬다.
+
+### 6.1 Quantization의 기본: Scale과 Group {#sec-infer-quant-basics}
+
+Quantization은 실수 값 $x$를 적은 Bit의 정수 $q$로 바꾸고, 계산할 때 다시 실수로 되돌린다.
+
+$$ q=\operatorname{clip}\left(\operatorname{round}\left(\frac{x}{s}\right)+z,\ q_{\min},\ q_{\max}\right),\qquad \hat x=s\,(q-z) $$
+
+$s$는 Scale, $z$는 Zero point다. INT4라면 $q$는 $-8\sim7$(부호 있음) 또는 $0\sim15$(부호 없음) 중 하나다. $z=0$으로 두는 방식을 Symmetric, 값의 최솟값과 최댓값에 맞춰 $z$를 따로 두는 방식을 Asymmetric이라고 한다. 원래 값 $x$와 복원 값 $\hat x$의 차이가 Quantization 오차다.
+
+Scale 하나를 얼마나 많은 값이 공유하는지를 Granularity라고 한다.
+
+| 방식 | Scale을 공유하는 범위 | 특징 |
+|---|---|---|
+| Per-tensor | Tensor 전체 | Scale이 하나라 단순하지만, 큰 값 하나가 나머지 값의 정밀도를 떨어뜨린다 |
+| Per-channel | Weight 행렬의 출력 Channel 하나 | Channel마다 값의 범위가 달라도 대응할 수 있다 |
+| Per-group | 연속한 $g$개 값(예: $g=128$) | 4-bit 이하 Weight Quantization에서 가장 많이 쓴다 |
+
+Group이 작을수록 오차는 줄지만 Scale을 저장하는 비용이 커진다. Weight 하나당 Bit 수는 다음과 같다.
+
+$$ \text{bits per weight}=w+\frac{s_{\text{bits}}}{g} $$
+
+$w$는 Weight의 Bit 수, $s_{\text{bits}}$는 Scale 하나의 Bit 수, $g$는 Group 크기다. INT4 Weight에 FP16 Scale을 Group 128개마다 하나씩 두면 $4+16/128=4.125$ Bit가 된다.
+
+이 값으로 7B 모델($P_m=7\times10^9$)의 Weight 메모리를 계산하면 다음과 같다.
+
+| 형식 | Weight 하나당 Bit | Weight 메모리 |
+|---|---|---|
+| BF16 | 16 | 14.0 GB |
+| INT8 (Per-channel) | 약 8 | 약 7.0 GB |
+| INT4 ($g=128$, FP16 Scale) | 4.125 | 약 3.6 GB |
+
+Weight보다 Activation을 양자화하기가 더 어렵다. LLM의 Activation에는 일부 Channel에만 매우 큰 값(Outlier)이 나타나는데, Per-tensor Scale로는 이 큰 값에 맞추느라 나머지 값이 거의 0으로 뭉개진다. 그래서 LLM 추론의 Quantization은 Weight만 낮은 Bit로 두는 Weight-only 방식과, Outlier를 처리하는 기법을 더해 Activation까지 낮추는 방식으로 나뉜다.
+
+### 6.2 Weight-only Quantization: GPTQ와 AWQ {#sec-infer-weight-only-quant}
+
+가장 단순한 방법은 각 Weight를 가장 가까운 격자 값으로 반올림하는 Round-to-Nearest(RTN)다. 8-bit에서는 RTN으로도 정확도가 거의 떨어지지 않지만, 4-bit 이하에서는 오차가 커진다. GPTQ와 AWQ는 소량의 Calibration 데이터를 써서 이 오차를 줄이는 Post-training Quantization(PTQ) 방법이다. 둘 다 재학습 없이 Weight만 바꾸고, 결과는 Weight 4-bit·Activation 16-bit(W4A16) Checkpoint다.
+
+**GPTQ**는 Layer 하나의 출력 오차를 최소화하는 문제로 Quantization을 푼다. Calibration 입력을 $X$라고 하면 목표는 다음과 같다.
+
+$$ \hat W=\arg\min_{\hat W}\ \|WX-\hat WX\|_2^2 $$
+
+GPTQ는 Weight 행렬의 열을 하나씩 양자화하고, 그 열에서 생긴 오차를 아직 양자화하지 않은 열에 나눠 보정한다. 보정량은 이 목표 함수의 Hessian $H=2XX^\top$의 역행렬로 계산한다. 한 행의 Weight $w$에서 $q$번째 값을 양자화한 뒤 남은 값의 집합 $F$를 다음처럼 고친다.
+
+$$ w_F\leftarrow w_F-\frac{w_q-\operatorname{quant}(w_q)}{[H_F^{-1}]_{qq}}\,(H_F^{-1})_{:,q} $$
+
+입력에서 함께 크게 움직이는 Weight끼리 오차를 서로 상쇄하게 만드는 셈이다. 논문은 C4 데이터셋의 2048 Token 구간 128개를 Calibration에 썼고, 175B 모델을 3~4 Bit로 양자화하는 데 GPU 약 4시간이 걸렸다고 보고했다.
+
+**AWQ**(Activation-aware Weight Quantization)는 모든 Weight가 똑같이 중요하지 않다는 관찰에서 출발한다. 입력 Activation이 큰 Channel에 곱해지는 Weight는 작은 오차도 출력에 크게 반영된다. AWQ는 이런 Channel을 Activation의 크기로 찾고, 양자화하기 전에 그 Channel의 Weight를 $s$배 키우고 입력을 $1/s$배 줄인다.
+
+$$ WX=\big(W\operatorname{diag}(s)\big)\big(\operatorname{diag}(s)^{-1}X\big) $$
+
+수학적으로는 같은 식이지만, 키운 Weight는 격자 간격에 비해 상대 오차가 작아진다. $s$는 Activation 크기의 거듭제곱 $s=s_X^{\alpha}$로 두고, Calibration 데이터에서 출력 오차가 가장 작은 $\alpha\in[0,1]$를 격자 탐색으로 고른다. GPTQ처럼 Weight를 재구성하지 않으므로 Calibration 데이터에 과적합할 위험이 적다고 저자들은 주장한다.
+
+W4A16 Checkpoint를 실행할 때는 Weight를 읽어 BF16으로 복원한 뒤 BF16 Tensor Core로 GEMM을 한다. 복원을 별도 Kernel로 하면 복원된 BF16 Weight를 다시 메모리에 쓰고 읽게 되어 이득이 사라진다. 그래서 실제 추론 엔진은 복원을 GEMM Kernel 안에 합친다. vLLM의 Marlin Kernel이 대표적인 예이고, Ampere 이후 GPU에서 GPTQ·AWQ Checkpoint를 실행한다(vLLM 문서, 2026년 12월 기준).
+
+### 6.3 FP8과 W8A8 {#sec-infer-fp8-w8a8}
+
+Weight와 Activation을 모두 8-bit로 바꾸면(W8A8) GEMM 자체를 8-bit Tensor Core로 실행할 수 있다. Weight-only Quantization이 읽는 Byte만 줄이는 것과 달리, W8A8은 연산 처리량도 늘린다. H100 SXM의 Dense Tensor Core 처리량은 BF16 989 TFLOPS, FP8 1,979 TFLOPS로 2배다.
+
+FP8에는 두 가지 형식이 있다.
+
+| 형식 | Exponent / Mantissa Bit | 최댓값 | 주된 용도 |
+|---|---|---|---|
+| E4M3 | 4 / 3 | 448 | Weight와 Activation |
+| E5M2 | 5 / 2 | 57,344 | Gradient |
+
+E4M3는 표현 범위를 좁히는 대신 정밀도를 확보하고, E5M2는 범위를 넓히는 대신 정밀도를 줄인다. 추론에서는 주로 E4M3를 쓴다. FP8은 정수가 아니라 부동소수점이라서 값의 크기가 달라도 상대 오차가 비슷하게 유지되고, 그래서 INT8보다 Outlier에 덜 민감하다.
+
+Activation의 Scale은 두 가지로 정한다. Calibration 데이터로 미리 정해 두는 Static Scale은 추가 연산이 없지만 입력 분포가 바뀌면 오차가 커진다. 요청마다 Token별로 최댓값을 구하는 Dynamic Scale은 정확하지만 최댓값을 구하는 Reduction이 추가된다.
+
+INT8 W8A8에서는 Activation Outlier가 더 큰 문제다. SmoothQuant는 AWQ와 같은 식 $WX=(W\operatorname{diag}(s))(\operatorname{diag}(s)^{-1}X)$를 다른 목적으로 쓴다. Activation의 Outlier Channel을 $s$로 나눠 줄이고, 그만큼 Weight에 곱해 옮긴다. Weight는 값의 분포가 고르기 때문에 Outlier를 넘겨받아도 양자화하기 쉽다.
+
+W8A8은 Prefill처럼 Compute-bound인 구간에서 효과가 크다. 반면 Batch가 작은 Decode는 Memory-bound이므로 W8A8의 이득은 Weight Byte가 절반이 되는 효과에 가깝다. FP8 Tensor Core는 Ada와 Hopper 이후 GPU에만 있다. vLLM은 FP8 W8A8을 Ada·Hopper·AMD GPU에서 지원하고, FP8 Tensor Core가 없는 Ampere GPU에서는 FP8 Checkpoint를 Marlin Kernel로 실행한다(vLLM 문서, 2026년 12월 기준). 이 경우 GEMM은 BF16으로 실행되므로 Weight-only Quantization과 같은 효과만 얻는다.
+
+### 6.4 KV Cache Quantization {#sec-infer-kv-cache-quant}
+
+Context가 길어지면 Weight보다 KV Cache가 메모리와 대역폭을 더 많이 차지한다. [@sec-infer-kv-cache-memory-calculator]의 KV Cache 메모리는 원소당 Byte 수 $b$에 비례한다.
+
+$$ M_{\text{KV}}=2LBH_{kv}Sd_hb $$
+
+$L=32$, $H_{kv}=8$, $d_h=128$인 모델은 BF16($b=2$)에서 Token 하나당 KV Cache가 $2\times32\times8\times128\times2=131{,}072$ Byte, 즉 128 KiB다. Context 32,768 Token 요청 하나의 KV Cache는 4 GiB다. KV Cache를 FP8($b=1$)로 저장하면 2 GiB가 되어 같은 메모리에 요청을 2배 올릴 수 있고, Decode Attention이 읽는 Byte도 절반이 된다. Decode Attention은 Batch를 키워도 Arithmetic Intensity가 오르지 않는 Memory-bound 연산이므로([@sec-infer-decode-attention-arithmetic-intensity]), 읽는 Byte가 줄어든 만큼 시간이 줄어든다.
+
+vLLM에서는 `--kv-cache-dtype fp8` 옵션으로 FP8 KV Cache를 켠다. 저장한 FP8 값은 Attention Kernel 안에서 복원해 계산한다.
+
+4-bit 이하로 내려가면 Key와 Value의 분포 차이를 고려해야 한다. KIVI는 Key에는 특정 Channel에 큰 값이 몰리고 Value에는 그런 패턴이 없다는 관찰에서 출발해, Key는 Channel 방향으로, Value는 Token 방향으로 Group을 묶어 2-bit로 양자화한다. Key를 Channel 방향으로 묶으려면 여러 Token이 모여야 하므로, 최근 Token 일부는 원래 Precision으로 두었다가 Group이 차면 양자화한다. 저자들은 이 방식으로 Peak 메모리를 2.6배 줄이고, 늘어난 여유 메모리로 Batch를 최대 4배 키워 처리량을 2.35~3.47배 높였다고 보고했다.
+
+| 최적화 대상 | 줄어드는 것 | 효과가 큰 구간 |
+|---|---|---|
+| Weight (W4A16, W8A16) | Weight 메모리와 Weight를 읽는 Byte | Batch가 작은 Decode |
+| Weight + Activation (W8A8, FP8) | Weight Byte와 GEMM 연산 시간 | Prefill, Batch가 큰 Decode |
+| KV Cache (FP8, INT4, INT2) | KV Cache 메모리와 Attention이 읽는 Byte | 긴 Context, 많은 동시 요청 |
+
+### 6.5 양자화를 하면 왜 반드시 빨라지지는 않을까? {#sec-infer-quantization-speed}
+
+이미지 생성 모델을 양자화하면 VRAM 사용량은 줄어드는데 추론 시간은 크게 줄지 않는 경우가 있다.
+
+그 이유를 Roofline 관점에서 설명할 수 있다.
+
+양자화에는 크게 두 가지 효과가 있다.
+
+**첫 번째는 메모리 이동량 감소.**
+
+FP16 가중치를 INT8로 압축하면 이상적으로 가중치 크기가 절반이 된다.
+
+$$ Q_{\text{INT8}}\approx\frac{Q_{\text{FP16}}}{2} $$
+
+따라서 Arithmetic Intensity가 증가할 수 있다.
+
+**두 번째는 연산 성능 증가 가능성.**
+
+GPU가 해당 저정밀도 연산을 효율적으로 지원하고 실제 Kernel이 그 하드웨어를 활용한다면 연산 처리량도 증가할 수 있다.
+
+하지만 Weight-only Quantization에서는 다음과 같은 과정이 발생할 수 있다.
+
+```{mermaid}
+flowchart TB
+  subgraph N["FP16 일반 연산"]
+    direction LR
+    a1["FP16 Weight"] --> a2["Load"] --> a3["FP16 MMA"]
+  end
+  subgraph Q["Weight-only INT4"]
+    direction LR
+    b1["INT4 Weight"] --> b2["Load + Unpack"] --> b3["Dequantize"] --> b4["FP16 MMA"]
+  end
+  N ~~~ Q
+```
+
+대표적인 Weight-only Quantization 경로. 실제 고성능 Kernel에서는 Unpack과 Dequantization을 연산에 Fuse하기도 함.
+
+저장된 가중치는 INT4이지만 실제 행렬 곱셈은 FP16으로 실행될 수 있다.
+
+따라서 메모리 이동량은 줄어들지만 연산 처리량 자체는 동일하고, 추가적인 Dequantization 비용이 발생할 수 있다.
+
+| 방식     | 가중치    | Activation | 일반적인 목적           |
+| ------ | ------ | ---------- | ----------------- |
+| W16A16 | FP16   | FP16       | 기본 연산             |
+| W8A16  | 8-bit  | FP16       | 가중치 메모리 절감        |
+| W4A16  | 4-bit  | FP16       | 높은 가중치 압축률        |
+| W8A8   | 8-bit  | 8-bit      | 메모리 및 연산 최적화      |
+| FP8    | FP8 계열 | FP8 계열     | 지원 하드웨어에서 저정밀도 가속 |
+
+이 장의 7B 구성에서 Weight가 14 GB이고 Context 32,768 Token 요청의 KV Cache가 4 GiB라면, W8A16으로 Weight를 7 GB로 줄여도 Decode 한 Step에 읽는 양은 약 18 GB에서 약 11 GB로 1.6배 줄어드는 데 그친다. KV Cache가 그대로 남기 때문이다. Prefill처럼 연산이 병목인 구간에서는 이득이 제한될 수 있다. W8A8 등 하드웨어와 Kernel이 지원하는 저정밀 연산은 연산 시간도 줄일 수 있지만, 실제 효과는 측정해야 한다.
+
+특히 Diffusion Transformer는 많은 이미지 토큰을 한꺼번에 처리하기 때문에 작은 Batch의 LLM Decode와 달리 GEMM의 Arithmetic Intensity가 높을 수 있다.
+
+이미 Compute-bound에 가까운 연산이라면 Weight-only Quantization으로 가중치 메모리를 줄여도 속도 향상이 제한적일 수 있는 것이다.
+
+물론 특정 모델의 실제 병목이 무엇인지는 Profiling을 수행해야 확정할 수 있다.
+
+### 6.6 Quantization과 추론 속도 {#sec-infer-quantization}
+
+양자화와 실제 추론 속도의 관계도 여기에서 설명할 수 있다.
+
+Weight를 BF16에서 INT4로 변경하면 이론적으로 Weight Memory는 4분의 1이 된다.
+
+Memory-bound Decode에서는 Weight 읽기 비용이 줄어들기 때문에 상당한 속도 향상을 기대할 수 있다.
+
+하지만 Compute-bound Prefill에서는 Weight Memory 감소가 직접적인 성능 향상으로 연결되지 않을 수 있다.
+
+특히 Weight-only Quantization은 낮은 Bit로 저장된 Weight를 연산 전에 FP16/BF16 등으로 복원하는 Kernel을 사용할 수 있다.
+
+따라서
+
+$$ \text{저장 Bit 수 감소} \neq \text{실제 연산 Bit 수 감소} $$
+
+이다.
+
+| 최적화                   | Prefill                 | Decode                  |
+| --------------------- | ----------------------- | ----------------------- |
+| Weight Quantization   | Kernel에 따라 다름           | Weight Bandwidth 절감     |
+| KV Cache Quantization | Cache 저장 비용 절감          | KV 읽기 비용 절감             |
+| FlashAttention        | 중간 Tensor 및 IO 감소       | 전용 Decode Kernel 활용     |
+| Batching              | GEMM 크기 증가              | Weight 재사용 증가           |
+| CUDA Graph            | Launch 비용 감소            | 반복 Launch 비용 감소         |
+| GQA / MLA             | K/V Projection·저장 비용 변화 | KV Cache 및 Bandwidth 절감 |
+
+결국 최적화 효과는 현재 Workload가 어떤 병목을 가지고 있는지에 따라 달라진다.
+
+### 6.7 Pruning과 Distillation의 결합 {#sec-infer-pruning-distillation}
+
+[@sec-kd-deepseek-r1-distillation]의 DeepSeek-R1 Distilled 모델은 별도의 작은 모델에서 출발했다. 이와 달리 Teacher를 Pruning해 Student의 초기 Weight를 만들고, 잘려 나가며 떨어진 성능을 Distillation으로 회복하는 방법이 있다. Student가 무작위 초기화가 아니라 Teacher의 표현 일부를 이미 가진 상태에서 출발하므로 처음부터 학습할 때보다 훨씬 적은 Token으로 비슷한 품질에 도달할 수 있다.
+
+NVIDIA의 [Minitron](https://arxiv.org/abs/2407.14679)(2024)은 이 레시피를 체계적으로 정리했다.
+
+- 사전학습된 Nemotron-4 15B에서 Depth(Layer 수), Width(Attention head, MLP 차원 등)를 Pruning해 8B와 4B 모델을 만든다.
+- 잘라낸 모델을 원래 15B 모델의 Logit으로 Distillation하며 재학습한다. Minitron 8B의 재학습에는 94B Token을 썼고, 이는 원래 학습 데이터의 3% 미만이다.
+- 논문은 모델 하나당 처음부터 학습할 때보다 최대 40배 적은 학습 Token이 필요하고, 15B·8B·4B 모델 Family 전체의 학습 연산 비용이 1.8배 줄었다고 보고했다.
+
+후속 작업인 [Llama-3.1-Minitron 4B](https://arxiv.org/abs/2408.11796)는 같은 방식으로 Llama 3.1 8B를 4B로 줄였고, 재학습 Loss로 Teacher와 Student Logit 사이의 Forward KL만 썼다.
+
+Meta의 [Llama 3.2](https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/) 1B·3B도 같은 계열이다. Llama 3.1 8B에서 한 번에(Single-shot) Structured Pruning을 하고, Pretraining 단계에서 Llama 3.1 8B와 70B의 Logit을 Token-level target으로 넣어 성능을 회복했다.
+
+## 7. Edge·On-device Inference {#sec-infer-on-device}
+
+데이터센터 GPU 대신 노트북, 스마트폰, 임베디드 기기에서 모델을 실행하는 것을 On-device Inference라고 한다. 입력이 기기 밖으로 나가지 않고, 네트워크 없이 동작하며, 요청마다 API 비용이 들지 않는다. 대신 메모리 용량과 대역폭이 데이터센터 GPU보다 훨씬 작다. 이 절은 앞에서 쓴 Roofline 계산을 그대로 기기에 적용해, 어떤 모델을 어떤 형식으로 올려야 하는지 판단한다.
+
+### 7.1 On-device 추론의 제약 {#sec-infer-on-device-constraints}
+
+기기에서 LLM을 실행할 때는 세 가지가 성능을 정한다.
+
+- 메모리 용량: Weight, KV Cache, 운영체제와 다른 앱이 같은 메모리를 나눠 쓴다. 모델이 메모리에 들어가지 않으면 실행 자체가 안 된다.
+- 메모리 대역폭: Batch가 1인 Decode는 Token마다 Weight 전체를 읽는다. 그래서 Token 생성 속도의 상한은 대역폭을 모델 크기로 나눈 값이다.
+- 연산 성능과 전력: Prompt를 처리하는 Prefill은 Compute-bound라서 GPU·NPU의 연산 성능이 첫 Token까지의 시간을 정한다. 휴대 기기는 발열 때문에 높은 성능을 오래 유지하지 못한다.
+
+[@sec-infer-llm-tokens-s]의 상한 식을 기기에 적용하면 다음과 같다. Batch 1 Decode에서 Token 하나를 만들 때 읽는 Byte를 Weight와 KV Cache로 나누어 쓴다.
+
+$$ \text{Tokens/s}\lesssim\frac{BW}{M_{\text{weight}}+M_{\text{KV}}} $$
+
+메모리 대역폭이 120 GB/s인 노트북(가정값)에서 8B 모델을 실행한다고 하자. 다음 절의 GGUF Q4_K_M 형식은 Weight 하나당 약 4.84 Bit이므로 Weight는 $8\times10^9\times4.84/8\approx4.84$ GB다. KV Cache를 무시하면 상한은 $120/4.84\approx24.8$ Tokens/s다. 앞 절의 모델 구조($L=32$, $H_{kv}=8$, $d_h=128$, BF16 KV Cache)로 4,096 Token까지 생성했다면 KV Cache가 $4096\times131{,}072\approx0.54$ GB이므로 상한은 $120/(4.84+0.54)\approx22.3$ Tokens/s로 내려간다. 같은 모델을 BF16(16 GB)으로 올리면 상한은 7.5 Tokens/s이고, 16 GB 메모리 기기에는 아예 들어가지 않는다.
+
+MoE 모델은 메모리에 올려야 하는 크기와 Token마다 읽는 크기가 다르다. 전체 Parameter가 30B이고 Token당 활성 Parameter가 약 3B인 MoE 모델(가정값)을 4.5-bit로 저장하면 메모리에는 약 16.9 GB가 필요하지만, Token마다 읽는 Weight는 활성 Expert의 약 1.7 GB뿐이다. 메모리 용량이 충분한 기기라면 같은 크기의 Dense 모델보다 훨씬 빠르게 생성한다.
+
+#### On-device Decode Simulator
+
+```{ojs}
+viewof od_params = Inputs.range([0.5, 70], {value: 8, step: 0.5, label: "전체 Parameter (B)"})
+viewof od_active = Inputs.range([0.5, 70], {value: 8, step: 0.5, label: "Token당 활성 Parameter (B)"})
+viewof od_bpw = Inputs.radio(new Map([["BF16 (16)", 16], ["Q8_0 (8.5)", 8.5], ["Q4_K_M (약 4.84)", 4.84], ["Q4_0 (4.5)", 4.5]]), {value: 4.84, label: "Weight 형식 (Bit/Weight)"})
+viewof od_bw = Inputs.range([30, 800], {value: 120, step: 10, label: "메모리 대역폭 (GB/s)"})
+viewof od_mem = Inputs.range([4, 128], {value: 16, step: 4, label: "기기 메모리 (GB)"})
+viewof od_ctx = Inputs.range([0, 32768], {value: 4096, step: 512, label: "Context Length (Tokens)"})
+viewof od_kv = Inputs.range([16, 512], {value: 128, step: 16, label: "Token당 KV Cache (KiB)"})
+```
+
+```{ojs}
+{
+  const active = Math.min(od_active, od_params);
+  const weightGB = od_params * 1e9 * od_bpw / 8 / 1e9;
+  const readGB = active * 1e9 * od_bpw / 8 / 1e9;
+  const kvGB = od_ctx * od_kv * 1024 / 1e9;
+  const totalGB = weightGB + kvGB;
+  const tps = od_bw / (readGB + kvGB);
+  const fits = totalGB <= od_mem;
+  return html`${simCards([
+    ["Weight 메모리", `${weightGB.toFixed(2)} GB`],
+    ["KV Cache", `${kvGB.toFixed(2)} GB`],
+    ["필요한 메모리 합", `${totalGB.toFixed(2)} GB / ${od_mem} GB`],
+    ["Token당 읽는 Byte", `${(readGB + kvGB).toFixed(2)} GB`],
+    ["Decode 상한", `${tps.toFixed(1)} tokens/s`]
+  ])}
+  ${fits ? "" : html`<p style="color:crimson"><b>메모리 초과:</b> Weight와 KV Cache가 기기 메모리를 넘는다. 운영체제가 쓰는 메모리까지 생각하면 여유는 더 작다.</p>`}`;
+}
+```
+
+기본값은 본문 예시(8B Dense, Q4_K_M, 120 GB/s, Context 4,096 Token)다. Token당 KV Cache 128 KiB는 $L=32$, $H_{kv}=8$, $d_h=128$, BF16 기준이다. MoE 모델은 활성 Parameter를 전체 Parameter보다 작게 둔다. 대역폭을 끝까지 쓴다고 가정한 상한이며, 실제 속도는 Kernel 효율, Prefill 시간, 발열에 따라 더 낮다.
+
+### 7.2 llama.cpp와 GGUF {#sec-infer-gguf}
+
+llama.cpp는 C/C++로 작성된 LLM 추론 엔진이다. 같은 코드로 CPU, Apple GPU(Metal), NVIDIA GPU(CUDA), Vulkan을 지원하는 GPU에서 실행되고, 노트북에서 로컬 모델을 실행하는 도구 상당수가 내부에서 llama.cpp를 쓴다. 모델 파일 형식은 GGUF다. GGUF 파일 하나에 Tensor와 함께 Architecture 설정, Tokenizer 같은 Metadata가 들어 있어서, 파일 하나만 있으면 모델을 실행할 수 있다.
+
+GGUF의 Quantization 형식 이름은 Bit 수와 Block 구조를 나타낸다.
+
+| 형식 | 구조 | Weight 하나당 Bit |
+|---|---|---|
+| Q8_0 | 32개 Weight마다 FP16 Scale 1개 | $8+16/32=8.5$ |
+| Q4_0 | 32개 Weight마다 FP16 Scale 1개 | $4+16/32=4.5$ |
+| Q4_K_M | 256개 Weight의 Super-block 안에 Sub-block별 Scale. 일부 Tensor는 Q6_K로 저장 | 약 4.84 (Llama 2 7B 기준) |
+
+`_K`가 붙은 k-quant 형식은 Scale도 다시 양자화해서 Scale 저장 비용을 줄인다. `_M`, `_S`는 같은 k-quant 안에서 중요한 Tensor를 얼마나 높은 Bit로 남기는지를 나타낸다. Q4_K_M은 Attention과 FFN의 일부 Weight를 Q6_K로 남겨서 Q4_K_S보다 조금 크고 정확하다. 형식별 크기와 Perplexity 변화는 llama.cpp의 `tools/quantize` 문서에 모델별 표로 나와 있다.
+
+Hugging Face Checkpoint를 GGUF로 바꾸고 양자화하는 흐름은 다음과 같다.
+
+```bash
+# convert a Hugging Face checkpoint to a BF16 GGUF file
+python convert_hf_to_gguf.py ./Llama-3.1-8B-Instruct --outtype bf16 --outfile llama-8b-bf16.gguf
+
+# quantize to Q4_K_M
+./llama-quantize llama-8b-bf16.gguf llama-8b-q4_k_m.gguf Q4_K_M
+
+# run an OpenAI-compatible server, offloading all layers to the GPU
+./llama-server -m llama-8b-q4_k_m.gguf -ngl 99 -c 4096
+```
+
+`--imatrix` 옵션으로 Calibration 텍스트에서 구한 Importance Matrix를 넘기면, 출력에 영향을 크게 주는 Weight의 오차를 줄이는 방향으로 양자화한다. AWQ가 Activation 크기로 중요한 Channel을 찾는 것과 같은 발상이다.
+
+`-ngl`(`--n-gpu-layers`)은 GPU 메모리에 올릴 Layer 수다. 모델이 GPU 메모리보다 크면 일부 Layer만 GPU에 올리고 나머지는 CPU 메모리에서 CPU로 계산한다. 이때 Token마다 CPU Layer의 Weight를 CPU 메모리 대역폭으로 읽게 되므로, 생성 속도는 CPU 쪽 Layer가 정한다.
+
+### 7.3 MLX와 Unified Memory {#sec-infer-mlx}
+
+Apple Silicon은 CPU, GPU, Neural Engine이 같은 물리 메모리를 공유하는 Unified Memory 구조다. 별도 GPU처럼 PCIe로 Weight를 복사할 필요가 없고, GPU가 쓸 수 있는 메모리가 시스템 메모리 크기만큼 크다. 대신 대역폭은 데이터센터 GPU의 HBM보다 작다. 그래서 Apple Silicon은 큰 모델을 올릴 수는 있지만 Token 생성 속도는 메모리 대역폭에 묶이는, 전형적인 Memory-bound 환경이다.
+
+MLX는 Apple이 만든 Apple Silicon용 배열 Framework다. API는 NumPy와 비슷하고, 연산을 바로 실행하지 않고 결과가 필요할 때 계산하는 Lazy Evaluation을 쓴다. Unified Memory 덕분에 같은 배열을 CPU와 GPU가 복사 없이 함께 쓴다. MLX 위에서 LLM을 실행하는 패키지가 mlx-lm이다.
+
+```bash
+pip install mlx-lm
+
+# quantize a Hugging Face model to 4-bit MLX format
+mlx_lm.convert --hf-path meta-llama/Llama-3.1-8B-Instruct -q
+
+# generate text
+mlx_lm.generate --model ./mlx_model --prompt "Explain KV Cache in one paragraph."
+```
+
+Apple은 M5 MacBook Pro(24 GB)에 8B 모델을 BF16으로, 또는 30B MoE 모델을 4-bit로 올릴 수 있다고 소개하면서, 첫 Token 생성은 Compute-bound이고 이후 Token 생성은 메모리 대역폭에 묶인다고 설명했다. 7.1절의 계산과 같은 결론이다.
+
+### 7.4 소형 모델 배포 {#sec-infer-small-model-deploy}
+
+스마트폰과 임베디드 기기는 메모리가 더 작고, 앱 안에 추론 엔진을 넣어야 한다. PyTorch 진영의 ExecuTorch는 모델을 `.pte` 파일로 내보낸 뒤 C++ API나 Swift·Kotlin(Java) Binding으로 앱에서 실행한다. ExecuTorch 저장소는 Llama 3.2, Qwen 3, Phi-4-mini 같은 소형 모델의 내보내기 예제를 제공한다(2026년 12월 기준). llama.cpp도 Android와 iOS에서 빌드해 쓸 수 있다.
+
+기기에 올릴 모델은 수가 많고 자주 바뀌므로, 목록보다 아래 기준으로 고른다.
+
+| 기준 | 확인할 것 |
+|---|---|
+| 메모리 예산 | Weight + 최대 Context의 KV Cache + 앱과 운영체제가 쓰는 메모리 |
+| 생성 속도 | 대역폭 ÷ Token당 읽는 Byte. MoE는 활성 Parameter로 계산한다 |
+| 첫 Token 지연 | Prompt 길이 × Token당 FLOPs ÷ 기기 연산 성능 |
+| 품질 | 같은 메모리라면 큰 모델의 4-bit와 작은 모델의 8-bit 중 무엇이 나은지 실제 작업으로 평가한다 |
+| Runtime 지원 | 모델 Architecture와 Quantization 형식을 대상 기기의 Runtime과 Backend(GPU, NPU)가 지원하는가 |
+| License | 상업적 사용과 기기 탑재 조건 |
+
+[@sec-infer-pruning-distillation]의 Llama 3.2 1B·3B처럼 소형 모델 상당수는 큰 모델을 Pruning하거나 Distillation해서 만든다. 소형 모델의 품질은 학습 방법에 크게 좌우되므로, 같은 크기라도 모델마다 품질 차이가 크다.
+
+## 8. Reasoning 모델과 Test-time Compute {#sec-infer-reasoning}
+
+지금까지는 모델이 받은 입력에 바로 답한다고 가정했다. Reasoning 모델은 답을 내기 전에 긴 추론 과정을 Token으로 생성한다. 모델의 크기는 그대로인데 생성하는 Token 수가 늘어나므로, 앞에서 계산한 Decode 비용·KV Cache·지연시간이 모두 커진다. 이 절은 Reasoning 모델이 무엇을 학습했는지 간단히 보고, 추론 Token이 비용을 얼마나 바꾸는지, 추론 시간에 연산을 더 쓰는 방법(Test-time Scaling)에는 무엇이 있는지 계산한다.
+
+### 8.1 Reasoning 모델이란 {#sec-infer-reasoning-model}
+
+Chain-of-Thought(CoT)는 답만 쓰는 대신 중간 풀이 과정을 함께 쓰게 하는 방법이다. 처음에는 Prompt에 "단계별로 생각하라"는 지시나 풀이 예시를 넣는 방식으로 쓰였다. 중간 과정을 Token으로 쓰면 모델은 다음 Token을 예측할 때 앞서 쓴 계산 결과를 다시 읽을 수 있다. 어려운 문제에서 생성 Token 하나당 연산을 더 쓰는 대신 생성 Token 수를 늘려 연산을 더 쓰는 셈이다.
+
+Reasoning 모델은 이 과정을 학습으로 강화한 모델이다. OpenAI o1(2024년 9월)과 DeepSeek-R1(2025년 1월) 이후, 주요 모델 대부분이 답 앞에 추론 구간을 생성하는 방식을 지원한다. 추론 구간은 API에서 따로 표시하거나 숨기지만, 모델 입장에서는 모두 Decode로 생성한 출력 Token이다. 그래서 추론 Token도 KV Cache에 쌓이고, 출력 Token 가격으로 과금된다.
+
+### 8.2 Chain-of-Thought를 학습하는 방법 {#sec-infer-cot-training}
+
+Reasoning 능력을 학습하는 방법은 크게 두 가지다.
+
+- 추론 과정이 담긴 데이터로 SFT: 문제와 풀이 과정, 답을 함께 학습한다. 좋은 풀이 데이터를 만드는 비용이 크다. 큰 Reasoning 모델이 생성한 풀이로 작은 모델을 학습하는 방법은 [@sec-kd-deepseek-r1-distillation]에서 다룬다.
+- 검증 가능한 보상으로 강화학습(RL): 수학 문제의 최종 답이나 코드의 Test 통과처럼 자동으로 채점할 수 있는 문제를 모델에게 풀게 하고, 맞으면 보상을 준다. 풀이 과정의 정답은 주지 않는다.
+
+DeepSeek-R1-Zero는 SFT 없이 Base 모델에 바로 RL을 적용해 Reasoning 능력이 나타남을 보였다. 학습이 진행될수록 응답 길이가 길어졌고, 모델이 스스로 처음 접근을 다시 검토하는 문장을 생성하기 시작했다. 다만 R1-Zero의 출력은 읽기 어렵고 여러 언어가 섞이는 문제가 있어서, DeepSeek-R1은 소량의 풀이 데이터로 먼저 SFT를 하고, 이어서 RL과 SFT를 번갈아 여러 단계로 진행했다. RL 알고리즘 자체는 [@sec-model-specialization]에서 다룬다.
+
+추론 비용 관점에서 중요한 점은, RL로 학습한 모델은 어려운 문제일수록 더 긴 추론을 생성하도록 학습된다는 것이다. 문제마다 생성 Token 수가 크게 달라지므로, 요청당 비용과 지연시간의 분산도 커진다.
+
+### 8.3 Reasoning 길이와 비용 {#sec-infer-reasoning-cost}
+
+요청 하나의 입력 Token 수를 $N_{\text{in}}$, 추론 Token 수를 $N_{\text{think}}$, 답 Token 수를 $N_{\text{ans}}$라고 하자. API 비용은 입력과 출력의 Token당 가격 $c_{\text{in}}$, $c_{\text{out}}$으로 다음과 같다.
+
+$$ C=c_{\text{in}}N_{\text{in}}+c_{\text{out}}\left(N_{\text{think}}+N_{\text{ans}}\right) $$
+
+답이 300 Token이고 추론이 3,000 Token이면 출력 Token은 3,300개로, 추론하지 않을 때의 11배다. 출력 가격이 100만 Token당 \$10(가정값)이면 출력 비용은 \$0.003에서 \$0.033이 된다.
+
+지연시간도 같은 비율로 늘어난다. Decode 속도가 초당 50 Token(가정값)이면 답만 생성할 때는 6초, 추론까지 생성하면 66초가 걸린다. 사용자에게 보이는 첫 답 Token은 추론이 끝난 뒤에 나오므로, 체감 지연시간은 Time to First Token에 추론 시간이 더해진 값이다.
+
+자체 서버에서 실행하면 KV Cache가 문제가 된다. 추론 Token도 생성되는 동안 KV Cache에 남으므로 요청 하나의 KV Cache는 다음과 같다.
+
+$$ M_{\text{KV}}=2LH_{kv}d_hb\left(N_{\text{in}}+N_{\text{think}}+N_{\text{ans}}\right) $$
+
+Token당 128 KiB인 모델이 입력 1,000 Token, 추론 16,000 Token, 답 1,000 Token을 생성하면 요청 하나가 18,000 Token × 128 KiB ≈ 2.2 GiB를 차지한다. 추론 없이 2,000 Token이면 약 0.24 GiB다. 같은 메모리에 올릴 수 있는 동시 요청 수가 9분의 1로 줄고, [@sec-infer-batching-decode]에서 본 것처럼 Batch가 작아지면 GPU당 처리량도 떨어진다. Context가 길어질수록 Decode Attention이 읽는 KV Cache도 커지므로, 추론 후반부의 Token은 초반부보다 생성 시간이 더 걸린다.
+
+### 8.4 Test-time Scaling {#sec-infer-test-time-scaling}
+
+Test-time Scaling은 모델 크기를 키우는 대신 추론 시간에 연산을 더 써서 정확도를 높이는 방법이다. 연산을 쓰는 방향은 두 가지다.
+
+**병렬(Parallel) 방식**은 같은 문제에 답을 $k$개 생성한 뒤 하나를 고른다. 답을 다수결로 고르는 Self-Consistency와, 답을 채점하는 Verifier(Reward Model)로 가장 높은 점수의 답을 고르는 Best-of-N이 있다. 답 하나가 맞을 확률이 $p$이고 답들이 서로 독립이라고 가정하면, $k$개 중 하나라도 맞을 확률은 다음과 같다.
+
+$$ \text{pass@}k=1-(1-p)^k $$
+
+$p=0.3$, $k=8$이면 $1-0.7^8\approx0.94$다. 이 값은 정답을 항상 골라내는 완벽한 Verifier가 있을 때의 상한이고, 실제 Verifier나 다수결은 이보다 낮다. 비용은 $k$배가 되지만, $k$개 요청은 같은 Prompt를 공유하므로 Batch로 함께 처리할 수 있고 Prompt의 KV Cache를 공유할 수 있다([@sec-serve-radix-attention]). 지연시간은 답 하나를 생성하는 시간과 비슷하다.
+
+**순차(Sequential) 방식**은 추론을 더 길게 생성하거나, 생성한 답을 모델이 다시 검토하고 고치게 한다. s1 논문은 Budget Forcing으로 추론 길이를 직접 조절했다. 추론 Token이 정한 예산을 넘으면 추론 종료 표시를 강제로 넣고, 모델이 너무 일찍 추론을 끝내려 하면 종료 표시 대신 "Wait"를 덧붙여 추론을 이어 가게 한다. 저자들은 문제 1,000개로 Qwen2.5-32B-Instruct를 SFT한 모델에 이 방법을 적용해 AIME24 정답률을 50%에서 57%로 높였다. 순차 방식은 앞선 추론을 이어서 쓰므로 Batch로 나눌 수 없고, 지연시간이 추론 길이에 비례해 늘어난다.
+
+| 방식 | 비용 | 지연시간 | 필요한 것 |
+|---|---|---|---|
+| 병렬 (Self-Consistency, Best-of-N) | 약 $k$배 | 답 하나와 비슷 | 답을 고르는 방법(다수결, Verifier) |
+| 순차 (긴 추론, 자기 검토) | 추론 길이에 비례 | 추론 길이에 비례 | 긴 추론을 학습한 모델 |
+
+Snell et al.(2024)은 문제의 난이도에 따라 최적의 방식이 다르다는 것을 보였다. 쉬운 문제는 순차적으로 답을 고치는 편이, 어려운 문제는 여러 답을 탐색하는 편이 나았다. 문제마다 방식을 고르는 Compute-optimal 전략은 Best-of-N보다 4배 이상 적은 연산으로 같은 성능을 냈다. 또 작은 모델이 어느 정도 풀 수 있는 문제에서는, 같은 FLOPs를 쓸 때 추론 시간 연산을 늘린 작은 모델이 14배 큰 모델보다 나았다. 반대로 작은 모델이 거의 풀지 못하는 어려운 문제에서는 모델을 키우는 편이 나았다.
+
+### 8.5 API에서 추론 길이 조절하기 {#sec-infer-reasoning-api}
+
+상용 API는 추론 길이를 직접 정하는 대신 노력 수준을 고르게 한다. 아래는 2026년 12월 기준이며, 지원하는 값은 모델마다 다르다.
+
+| API | 설정 | 값 | 과금과 사용량 |
+|---|---|---|---|
+| OpenAI | `reasoning.effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` 중 모델이 지원하는 값 | 추론 Token은 응답에 보이지 않지만 출력 Token으로 과금되고 Context Window를 차지한다. 사용량은 `usage.output_tokens_details.reasoning_tokens`에 나온다 |
+| Anthropic | `thinking: {type: "adaptive"}`와 `output_config.effort` | `low`, `medium`, `high`, `xhigh`, `max` 중 모델이 지원하는 값 | 모델이 문제에 따라 추론 여부와 길이를 정한다. 고정 Token 예산(`budget_tokens`)을 주는 방식은 최신 모델에서 지원하지 않는다 |
+
+두 API 모두 출력 Token 상한(`max_output_tokens`, `max_tokens`)에 추론 Token이 포함된다. 상한을 너무 낮게 잡으면 추론 중에 생성이 끝나서 답이 비어 있을 수 있다.
+
+노력 수준은 기능마다 따로 정한다. 같은 평가 세트에서 노력 수준별로 정확도, 평균 출력 Token, 지연시간을 측정하고, 정확도가 더 오르지 않는 가장 낮은 수준을 고른다. 분류나 짧은 답변처럼 추론이 필요 없는 기능에 높은 노력 수준을 쓰면 정확도는 그대로인데 비용과 지연시간만 몇 배로 늘어난다. 평가 방법은 [@sec-evaluation]에서 다룬다.
+
+## 핵심 정리
+
+**① KV Cache 메모리**
+
+$$ M_{\text{KV}}=2LBH_{kv}Sd_hb $$
+
+Token마다 Layer별 Key와 Value가 쌓이므로 Context Length와 Batch에 비례해 커진다.
+
+**② Dense LLM의 FLOPs**
+
+$$ F_{\text{forward}}\approx2P_mN_{\text{tok}},\qquad F_{\text{training}}\approx6P_mN_{\text{tok}} $$
+
+Backward에서 입력 Gradient와 Weight Gradient를 구하는 GEMM이 하나씩 더 필요해서 학습은 Forward의 3배다.
+
+**③ GEMM과 Decode의 Arithmetic Intensity**
+
+$$ AI=\frac{2MNK}{b(MK+KN+MN)},\qquad AI_{\text{decode}}\approx\frac{2B}{b} $$
+
+Decode는 한 번 읽은 Weight를 Batch $B$개 Token에만 쓰므로 Memory-bound이고, Batch를 키우면 Arithmetic Intensity가 오른다.
+
+**④ Decode Tokens/s의 상한**
+
+$$ \text{Tokens/s}\lesssim\frac{BW}{M_{\text{weight}}+M_{\text{KV}}} $$
+
+Batch 1 Decode는 Token마다 Weight와 KV Cache를 모두 읽으므로 메모리 대역폭이 생성 속도를 정한다. 데이터센터 GPU와 노트북에 똑같이 적용된다.
+
+**⑤ Quantization의 저장 크기**
+
+$$ \text{bits per weight}=w+\frac{s_{\text{bits}}}{g} $$
+
+Weight-only Quantization은 읽는 Byte를 줄여 Decode를 빠르게 하고, W8A8은 GEMM을 8-bit Tensor Core로 실행해 Prefill도 빠르게 한다.
+
+**⑥ Reasoning 요청의 비용**
+
+$$ C=c_{\text{in}}N_{\text{in}}+c_{\text{out}}\left(N_{\text{think}}+N_{\text{ans}}\right) $$
+
+추론 Token은 출력 Token으로 과금되고 KV Cache와 지연시간도 같은 비율로 늘린다.
+
+**⑦ 병렬 Test-time Scaling의 상한**
+
+$$ \text{pass@}k=1-(1-p)^k $$
+
+답을 $k$개 생성하면 비용은 약 $k$배가 되지만 지연시간은 거의 그대로다. 실제 정확도는 답을 고르는 방법에 따라 이 상한보다 낮다.
+
+## 이해도 확인
+
+**1. 과거 Query를 KV Cache에 저장하지 않는 이유는?**
+
+- Query는 Parameter가 아니기 때문에
+- 현재 Token의 Attention에는 현재 Q와 과거 K/V만 필요하기 때문에
+- Query는 항상 0이기 때문에
+- RoPE가 Query를 삭제하기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 현재 Token의 Attention에는 현재 Q와 과거 K/V만 필요하기 때문에
+
+해설([@sec-infer-q-cache]): 과거 Query는 과거 Token의 출력을 계산할 때 이미 사용했고, 현재 Token의 출력에는 현재 Query $q_t$와 지금까지의 Key·Value만 필요하다.
+
+:::
+
+**2. 32 Layers, KV Heads 8개, Head Dimension 128, BF16인 모델의 Token당 KV Cache는?**
+
+- 32 KiB
+- 64 KiB
+- 128 KiB
+- 512 KiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 128 KiB
+
+해설([@sec-infer-kv-cache-memory-calculator]): $2\times32\times8\times128\times2=131{,}072$ Bytes $=128$ KiB이다. 앞의 2는 Key와 Value, 마지막 2는 BF16의 원소당 Byte 수다.
+
+:::
+
+**3. 일반적인 Dense LLM의 Forward FLOPs를 $2P_mN_{\text{tok}}$, Training FLOPs를 $6P_mN_{\text{tok}}$으로 근사하는 이유는?**
+
+- Backward에서 두 개의 추가 GEMM이 필요하기 때문에
+- Backward에서 Parameter가 3배 증가하기 때문에
+- Training은 항상 Batch Size가 3이기 때문에
+- Softmax가 항상 $4P_mN_{\text{tok}}$을 사용하기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Backward에서 두 개의 추가 GEMM이 필요하기 때문에
+
+해설([@sec-infer-flops]): Backward에서는 입력 Gradient($\partial\mathcal L/\partial X$)와 Weight Gradient($\partial\mathcal L/\partial W$)를 구하는 GEMM이 하나씩 더 필요해서 $F_{\text{train}}\approx3F_{\text{forward}}=6P_mN_{\text{tok}}$이 된다.
+
+:::
+
+**4. Single-token Decode에서 FP16 Weight GEMM의 Arithmetic Intensity가 약 1 FLOP/B인 이유는?**
+
+- Weight 하나당 약 2 FLOPs를 수행하고 2 Bytes를 읽기 때문에
+- FP16은 연산을 수행하지 않기 때문에
+- Tensor Core가 비활성화되기 때문에
+- Context Length가 항상 1이기 때문에
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Weight 하나당 약 2 FLOPs를 수행하고 2 Bytes를 읽기 때문에
+
+해설([@sec-infer-decode-arithmetic-intensity]): $M=1$이면 $AI\approx2KN/(bKN)=2/b$이고, FP16은 $b=2$이므로 약 1 FLOP/Byte가 된다.
+
+:::
+
+**5. Batch Size를 늘리면 Decode Throughput이 증가할 수 있는 핵심 이유는?**
+
+- 모델 Parameter가 감소한다.
+- 동일한 Weight를 여러 Token이 재사용한다.
+- Attention이 제거된다.
+- GPU VRAM이 물리적으로 증가한다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 동일한 Weight를 여러 Token이 재사용한다.
+
+해설([@sec-infer-batching-decode]): Batch가 $B$이면 한 번 읽은 Weight로 $B$개 요청의 Token을 처리하므로 $AI_{\text{decode}}\approx2B/b$로 커진다.
+
+:::
+
+**6. Weight-only INT4 양자화가 추론 시간을 반드시 4분의 1로 줄이지 못하는 이유는?**
+
+- INT4는 GPU에서 저장할 수 없기 때문
+- 실제 연산은 FP16일 수 있고 다른 병목도 존재하기 때문
+- INT4는 항상 FP16보다 메모리를 많이 사용하기 때문
+- 양자화하면 연산량이 항상 4배 증가하기 때문
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 실제 연산은 FP16일 수 있고 다른 병목도 존재하기 때문
+
+해설([@sec-infer-quantization-speed]): Weight-only 양자화는 가중치 메모리 이동량을 줄이지만 행렬 곱셈은 FP16으로 실행될 수 있고, Dequantization 비용과 Attention·KV Cache 같은 다른 비용도 남는다.
+
+:::
+
+**7. Token당 KV Cache가 BF16에서 128 KiB인 모델로 32,768 Token 요청 하나를 처리한다. KV Cache를 FP8로 저장하면 이 요청의 KV Cache는?**
+
+- 1 GiB
+- 2 GiB
+- 4 GiB
+- 8 GiB
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 2 GiB
+
+해설([@sec-infer-kv-cache-quant]): BF16에서는 $32{,}768\times128\text{ KiB}=4\text{ GiB}$다. FP8은 원소당 1 Byte로 BF16의 절반이므로 2 GiB가 된다.
+
+:::
+
+**8. H100에서 Prompt가 긴 요청의 Prefill 시간을 줄이는 데 가장 효과가 큰 방법은?**
+
+- GPTQ로 만든 W4A16 Checkpoint
+- FP8 W8A8 Checkpoint
+- FP8 KV Cache
+- Batch Size를 1로 줄이기
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: FP8 W8A8 Checkpoint
+
+해설([@sec-infer-fp8-w8a8]): Prefill은 Compute-bound이므로 읽는 Byte를 줄이는 Weight-only Quantization의 효과가 작다. W8A8은 GEMM을 FP8 Tensor Core로 실행하고, H100 SXM의 Dense FP8 처리량(1,979 TFLOPS)은 BF16(989 TFLOPS)의 2배다.
+
+:::
+
+**9. 메모리 대역폭이 120 GB/s인 노트북에서 Weight가 4.84 GB인 모델을 Batch 1로 생성한다. KV Cache를 무시할 때 Decode 속도의 이론적 상한은?**
+
+- 약 5 Tokens/s
+- 약 12 Tokens/s
+- 약 25 Tokens/s
+- 약 100 Tokens/s
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 약 25 Tokens/s
+
+해설([@sec-infer-on-device-constraints]): Batch 1 Decode는 Token마다 Weight 전체를 읽으므로 상한은 $120/4.84\approx24.8$ Tokens/s다.
+
+:::
+
+**10. 답이 300 Token이고 추론이 3,000 Token인 요청의 출력 비용은? 출력 가격은 100만 Token당 \$10으로 가정한다.**
+
+- \$0.003
+- \$0.030
+- \$0.033
+- \$0.330
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: \$0.033
+
+해설([@sec-infer-reasoning-cost]): 추론 Token도 출력 Token으로 과금되므로 출력은 3,300 Token이고, $3{,}300\times10/10^6=0.033$달러다. 추론하지 않을 때(\$0.003)의 11배다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. Quantization 형식별 Decode 속도 측정
+
+- 목표: 같은 모델을 BF16, Q8_0, Q4_K_M GGUF로 바꿔 Prompt 처리 속도와 생성 속도를 측정하고, [@sec-infer-on-device-constraints]의 상한 식과 비교한다.
+- 준비물: llama.cpp, Hugging Face에서 받은 8B 이하 공개 모델, 실행 기기의 메모리 대역폭 사양
+- 단계: `convert_hf_to_gguf.py`와 `llama-quantize`로 세 형식의 GGUF를 만든다. `llama-bench`로 형식마다 Prompt 처리(`pp512`)와 생성(`tg128`) 속도를 측정한다. 형식별 Weight 크기로 상한 식을 계산해 측정값과 나란히 적는다. Context Length를 바꿔 생성 속도가 어떻게 줄어드는지 반복 측정한다.
+- 확인할 결과: 형식별 생성 속도와 상한 대비 비율, 형식을 바꿔도 Prompt 처리 속도는 생성 속도만큼 변하지 않는지, Context Length에 따른 생성 속도 감소
+
+### 과제 2. 추론 길이와 정확도 측정
+
+- 목표: Reasoning 모델의 노력 수준을 바꾸며 정확도, 추론 Token 수, 지연시간, 비용을 측정하고, 같은 비용에서 순차 방식과 병렬 방식을 비교한다.
+- 준비물: 노력 수준을 지원하는 LLM API 또는 로컬 Reasoning 모델, 정답이 있는 수학 문제 30개 안팎
+- 단계: 노력 수준마다 모든 문제를 풀게 하고 응답의 사용량에서 추론 Token과 답 Token을 기록한다. 가장 낮은 노력 수준으로 문제마다 답 5개를 생성해 다수결로 고른다. [@sec-infer-reasoning-cost]의 비용 식으로 문제당 비용을 계산한다.
+- 확인할 결과: 노력 수준별 정확도·평균 추론 Token·문제당 비용·평균 지연시간 표, 비슷한 비용에서 긴 추론과 다수결 중 어느 쪽 정확도가 높은지
+
+## 참고 자료
+
+### 핵심 논문
+
+**[Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361)**
+
+2020 · Kaplan et al.
+
+학습 연산량을 Parameter 수와 Token 수의 곱으로 근사하는 기준을 제시했다. 이 장의 $6P_mN_{\text{tok}}$ 계산에 쓴 식이다.
+
+**[GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](https://arxiv.org/abs/2210.17323)**
+
+2022 · Frantar et al.
+
+Hessian 역행렬로 Quantization 오차를 보정하는 Weight-only PTQ 방법이다.
+
+**[AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration](https://arxiv.org/abs/2306.00978)**
+
+2023 · Lin et al.
+
+Activation 크기로 중요한 Weight Channel을 찾아 Scale로 보호하는 방법이다.
+
+**[SmoothQuant: Accurate and Efficient Post-Training Quantization for Large Language Models](https://arxiv.org/abs/2211.10438)**
+
+2022 · Xiao et al.
+
+Activation Outlier를 Weight로 옮겨 INT8 W8A8을 가능하게 한 방법이다.
+
+**[FP8 Formats for Deep Learning](https://arxiv.org/abs/2209.05433)**
+
+2022 · Micikevicius et al.
+
+E4M3와 E5M2 형식을 정의하고 학습·추론에서의 쓰임을 제안한 논문이다.
+
+**[KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache](https://arxiv.org/abs/2402.02750)**
+
+2024 · Liu et al.
+
+Key는 Channel 방향, Value는 Token 방향으로 묶어 KV Cache를 2-bit로 양자화한다.
+
+**[Compact Language Models via Pruning and Knowledge Distillation](https://arxiv.org/abs/2407.14679)**
+
+2024 · Muralidharan et al.
+
+Minitron 논문이다. Pruning한 모델을 원래 모델의 Logit으로 Distillation해서 적은 Token으로 성능을 회복한다.
+
+**[DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)**
+
+2024 · DeepSeek-AI
+
+MLA와 FP8 학습, MoE 구성을 설명한다. 이 장의 MLA KV Cache 예시에 쓴 차원의 근거다.
+
+**[Chain-of-Thought Prompting Elicits Reasoning in Large Language Models](https://arxiv.org/abs/2201.11903)**
+
+2022 · Wei et al.
+
+풀이 과정을 함께 생성하게 하면 추론 문제의 정확도가 오른다는 것을 보였다.
+
+**[Self-Consistency Improves Chain of Thought Reasoning in Language Models](https://arxiv.org/abs/2203.11171)**
+
+2022 · Wang et al.
+
+여러 풀이를 생성해 다수결로 답을 고르는 병렬 Test-time Scaling 방법이다.
+
+**[Scaling LLM Test-Time Compute Optimally can be More Effective than Scaling Model Parameters](https://arxiv.org/abs/2408.03314)**
+
+2024 · Snell et al.
+
+문제 난이도에 따라 순차·병렬 방식을 고르는 Compute-optimal Test-time Scaling을 제안했다.
+
+**[DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning](https://arxiv.org/abs/2501.12948)**
+
+2025 · DeepSeek-AI
+
+검증 가능한 보상의 강화학습만으로 Reasoning 능력이 나타남을 보였다.
+
+**[s1: Simple test-time scaling](https://arxiv.org/abs/2501.19393)**
+
+2025 · Muennighoff et al.
+
+문제 1,000개 SFT와 Budget Forcing만으로 추론 길이를 조절해 정확도를 높였다.
+
+### 공식 문서와 코드
+
+| 자료 | 내용 |
+|---|---|
+| [vLLM Quantization](https://docs.vllm.ai/en/latest/features/quantization/) | vLLM이 지원하는 Quantization 형식과 GPU별 지원표 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | GGUF 변환, 양자화(`tools/quantize`), `llama-server`, `llama-bench` |
+| [GGUF](https://huggingface.co/docs/hub/gguf) | Hugging Face Hub의 GGUF 형식 설명 |
+| [MLX](https://github.com/ml-explore/mlx) · [mlx-lm](https://github.com/ml-explore/mlx-lm) | Apple Silicon용 배열 Framework와 LLM 실행 패키지 |
+| [ExecuTorch](https://github.com/pytorch/executorch) | PyTorch 모델을 모바일·임베디드 기기에서 실행하는 Runtime |
+| [OpenAI Reasoning models](https://developers.openai.com/api/docs/guides/reasoning) | `reasoning.effort`와 추론 Token 사용량 |
+| [Claude Adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking) | Adaptive thinking과 `effort` 설정 |
+
+### 더 읽을거리
+
+**[Exploring LLMs with MLX and the Neural Accelerators in the M5 GPU](https://machinelearning.apple.com/research/exploring-llms-mlx-m5)**
+
+2025 · Apple Machine Learning Research
+
+Apple Silicon에서 Prefill은 Compute-bound, 생성은 메모리 대역폭에 묶인다는 것을 측정으로 보여 준다.

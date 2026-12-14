@@ -1,0 +1,1325 @@
+---
+execute:
+  echo: false
+---
+
+# Chapter 6. Tool과 단일 Agent {#sec-tools-agents}
+
+**Tool Calling은 Transformer가 생성한 Token을 함수 호출로 해석하는 방식이고, Agent는 이 호출을 반복하면서 외부 환경과 상호작용하는 시스템이다.**
+
+이 장은 Tool Calling이 내부에서 어떻게 동작하는지, 출력 형식을 강제하는 Structured Output의 계산 비용과 한계, LLM을 의사결정 엔진으로 쓰는 Agent를 어떻게 수학적으로 모델링하고 Loop로 구현하는지 다룬다. 이어서 Tool을 표준 방식으로 연결하는 MCP와 Agent끼리 연결하는 A2A, Tool 정의와 오류 메시지를 설계하는 기준과 MCP Server 작성, 작업 상태를 저장하고 공유하는 Memory와 Blackboard, 실행이 길어질 때 Context를 관리하는 Context Engineering까지 단일 Agent를 만드는 데 필요한 구성 요소를 정리한다. Agent Framework 비교와 여러 Agent를 조율하는 설계는 [@sec-multi-agent]에서 다룬다.
+
+이 장은 다음 장의 개념을 쓴다.
+
+- [@sec-transformer]: Logits, Softmax, Sampling과 BPE Token. Tool Calling이 Token 생성이고 Constrained Decoding이 Logits를 제한한 뒤 확률을 다시 정규화하는 방식이라는 설명에 쓴다.
+- [@sec-llm-inference]: Prefill과 KV Cache. Tool Schema가 Prefill Token을 늘리는 비용과 Prefix Cache 재사용을 설명하는 데 쓴다.
+
+이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
+
+- 모델은 Tool 호출을 어떻게 생성하고, 실제 함수는 누가 실행하는가?
+- Constrained Decoding은 Logits를 어떻게 바꾸고, 계산 비용과 출력 분포의 변화는 어떠하며, JSON Schema를 만족하는 출력이 왜 올바른 Tool 선택을 보장하지 못하는가?
+- Agent를 MDP와 POMDP로 모델링하면 Context Engineering이 왜 필요해지는가?
+- Agent Loop는 어떤 단계로 구성되고, 종료 조건에는 무엇이 필요한가?
+- MCP와 A2A는 각각 무엇과 무엇을 연결하며, Tool 설명과 오류 메시지는 어떻게 설계하고 Tool이 많아지면 Context에는 어떤 비용이 생기는가?
+- Context를 관리하지 않으면 누적 입력 Token이 왜 $O(T^2)$로 늘고, 이를 줄이는 방법에는 무엇이 있는가?
+
+## 1. Tool Calling의 내부 원리 {#sec-agent-tool-calling}
+
+Tool Calling은 특별한 하드웨어 기능이 아니다.
+
+결국 Transformer가 생성하는 Token을 구조화된 함수 호출 형태로 해석하는 것이다.
+
+```json
+{
+  "name": "get_container_status",
+  "arguments": {
+    "container": "api-server"
+  }
+}
+```
+
+모델은 호출할 도구와 인자를 생성한다.
+
+실제 함수 실행은 Agent Runtime의 책임이다.
+
+$$ p_\theta(a|h) = p_\theta(\text{tool name},\text{arguments}|h) $$
+
+모델이 Tool의 존재를 아는 방식은 단순하다. Chat Template이 Tool Schema를 System 영역에 텍스트로 이어 붙이고, 모델은 Fine-tuning 단계에서 이 형식과 호출 특수 Token을 학습해 둔 상태다. 아래는 모델마다 다른 Template을 단순화한 예시다.
+
+```text
+<|system|>
+사용할 수 있는 Tool 목록이다. 호출할 때는 JSON으로 답한다.
+[{"name": "get_container_status", "description": "컨테이너 상태 조회",
+  "parameters": {"type": "object",
+                 "properties": {"container": {"type": "string"}},
+                 "required": ["container"]}}]
+<|user|>
+api-server 상태를 알려줘.
+<|assistant|>
+```
+
+따라서 Tool Schema도 Context의 일부이고, Tool이 많을수록 매 호출의 Prefill Token이 늘어난다. [@sec-agent-prompt-engineering] 그래프의 "Tool Schemas" 비중과 [@sec-agent-mcp-a2a]에서 MCP Tool이 많을 때의 Context 비용이 여기서 나온다.
+
+Tool Schema를 제공하고 Constrained Decoding을 사용하면 출력 형식을 제한할 수 있다.
+
+[@sec-llm-inference]에서 공부한 Vocabulary Logits가 다음과 같다면,
+
+$$ z_t\in\mathbb R^V $$
+
+현재 JSON Grammar 상태에서 허용되는 Token 집합을 $A_t$라고 할 때,
+
+$$ z'_{t,i}= \begin{cases} z_{t,i}&i\in A_t\\ -\infty&i\notin A_t \end{cases} $$
+
+이후 Softmax와 Sampling을 수행한다.
+
+$A_t$를 매 Step 계산하는 일은 생각보다 어렵다. 첫째, Grammar는 문자 단위로 정의되지만 BPE Token 하나가 `{"` 처럼 여러 문자와 여러 Grammar 기호에 걸치므로, Token을 문자열로 풀어서 현재 Grammar 상태에서 끝까지 유효한지 검사해야 한다. 둘째, Vocabulary가 10만 개 이상이므로 매 Step 모든 Token을 검사하면 Decode가 느려진다. 이를 줄이는 방법이 Outlines의 FSM 기반 Index(Grammar 상태별로 허용 Token 집합을 미리 만들어 둔다)와 XGrammar의 사전 계산 Mask(문맥과 무관하게 판정되는 Token은 Mask를 미리 계산하고 일부 Token만 실행 중에 검사한다)이며, 둘 다 vLLM과 SGLang 같은 Serving Engine에 통합되어 있다. [@sec-agent-agent-runtime] 코드의 `"strict": True`가 이 기능을 요청하는 설정이다.
+
+이때 Mask는 모델이 원래 선호하던 Token 분포를 바꾼다. 문법이 지나치게 복잡하면 형식은 맞아도 내용 품질이 떨어질 수 있으므로, 꼭 필요한 제약만 두는 편이 낫다.
+
+다만 JSON Schema를 만족한다는 것과 올바른 도구를 선택했다는 것은 별개의 문제다.
+
+형식 검증, 의미 검증, 권한 검증이 모두 필요하다.
+
+## 2. Structured Output과 Tool Calling 제어 {#sec-agent-structured-output}
+
+[@sec-agent-tool-calling]에서 Constrained Decoding이 Logits를 제한하는 원리를 보았다. 이 절은 그 기능을 API로 요청하는 방법, 계산 비용, 출력 분포에 미치는 영향, 그리고 Tool Calling 요청에서 호출 방식을 제어하는 옵션을 다룬다.
+
+### 2.1 JSON Schema 출력의 보장 수준
+
+LLM에게 JSON을 요구하는 방식은 보장 수준이 세 단계로 나뉜다.
+
+| 방식 | 보장하는 것 | 실패했을 때 |
+| --- | --- | --- |
+| Prompt로 형식 요청 | 없음 | 파싱 오류, 재시도 |
+| JSON mode | 문법적으로 유효한 JSON | Schema에 없는 Field나 틀린 Type이 들어올 수 있음 |
+| Structured Outputs | Schema 준수 | 거절(refusal)이나 길이 초과로 끝난 응답만 Schema를 어길 수 있음 |
+
+OpenAI 문서는 JSON mode와 Structured Outputs가 모두 유효한 JSON을 만들지만 Schema 준수를 보장하는 것은 Structured Outputs뿐이라고 설명한다. 같은 문서는 모델이 거절한 응답이 Schema를 따르지 않을 수 있으므로 파싱 전에 `refusal` Field를 확인하라고 안내한다. 아래는 2026년 12월 기준 공식 문서에서 확인한 요청 방식이다.
+
+| 제공자 | 응답 형식을 제어하는 설정 | Tool 인자를 제어하는 설정 |
+| --- | --- | --- |
+| OpenAI Responses API | `text.format`에 `json_schema` 지정 | Tool 정의에 `"strict": true` |
+| Anthropic Messages API | `output_config.format`에 `json_schema` 지정 | Tool 정의에 `strict: true` |
+
+Self-hosting에서 쓰는 vLLM은 요청의 `structured_outputs` 파라미터로 `json`, `regex`, `choice`, `grammar`, `structural_tag` 제약을 지정하고, `response_format`의 `json_schema`도 받는다(2026년 12월 기준).
+
+두 설정은 용도가 다르다. 사용자에게 보여 줄 답변의 구조를 정할 때는 응답 형식 설정을 쓰고, 모델이 Tool을 호출할 때 인자의 구조를 정할 때는 `strict` 설정을 쓴다. Anthropic 문서는 두 기능을 한 요청에서 함께 쓸 수 있고, 이때 모델이 Tool을 먼저 호출할 수도 있고 JSON 텍스트로 바로 답할 수도 있으므로 `stop_reason`과 Content Block의 종류를 확인해야 한다고 안내한다.
+
+제공자는 JSON Schema의 일부만 지원한다. 아래는 2026년 12월 기준 문서에 적힌 제한이다.
+
+| 제공자 | 필수 규칙 | 지원하지 않는 항목 |
+| --- | --- | --- |
+| OpenAI | Root는 Object이고 `anyOf`가 아니어야 한다. 모든 Object에 `additionalProperties: false`를 두고 모든 Field를 `required`에 넣는다. 중첩은 10단계, Object의 Property 총합은 5,000개까지다 | `allOf`, `not`, `dependentRequired`, `dependentSchemas`, `if`, `then`, `else` |
+| Anthropic | Object마다 `additionalProperties`는 `false`여야 한다 | 재귀 Schema, `oneOf`(대신 `anyOf`), `not`. `minimum`·`maximum`·`minLength`·`maxLength`도 지원하지 않아 SDK 헬퍼가 제거하고 Field 설명에 옮긴다 |
+
+값의 범위를 지정하는 제약이 빠져 있으므로 Schema를 만족해도 값이 유효하다는 보장은 없다. 아래 코드는 Pydantic 모델에서 Schema를 만들고 OpenAI의 Strict 규칙에 맞게 고친다. 선택 Field는 `required`에 남기고 `null`을 허용하는 방식으로 표현한다. 응답을 받은 뒤에는 같은 Pydantic 모델로 다시 검증해서 범위 같은 제약을 확인한다.
+
+```python
+import json
+from typing import Literal
+
+from pydantic import BaseModel
+
+
+class Diagnosis(BaseModel):
+    status: Literal["up", "down"]
+    reason: str
+    exit_code: int | None = None
+
+
+def to_strict(node):
+    if isinstance(node, dict):
+        if node.get("type") == "object":
+            node["additionalProperties"] = False
+            node["required"] = list(node.get("properties", {}))
+        for value in node.values():
+            to_strict(value)
+    elif isinstance(node, list):
+        for item in node:
+            to_strict(item)
+    return node
+
+
+print(json.dumps(to_strict(Diagnosis.model_json_schema()), indent=2))
+```
+
+출력된 Schema에서 `exit_code`는 `anyOf: [integer, null]`이고 `required`에 `status`, `reason`, `exit_code`가 모두 들어간다. Pydantic 2.x에서 실행해 확인한 결과다.
+
+### 2.2 Constrained Decoding의 계산 비용
+
+Mask를 쓰는 방식은 Decode Step마다 허용 Token 집합 $A_t$를 구하는 일이 병목이다. Vocabulary 크기 $V=128{,}000$(가정값), Token 하나의 문법 검사에 1 $\mu$s(가정값)가 든다고 하면, 모든 Token을 검사하는 Step 하나가 $128{,}000\times1\ \mu\text{s}=128$ ms다. Decode Step 하나가 20 ms(가정값)라면 Mask 계산만으로 Step 시간이 6.4배가 되므로, 실제 Engine은 이 계산을 미리 해 둔다.
+
+사전 계산한 Mask는 Token마다 1 bit인 Bitmask로 저장한다. $V=128{,}000$이면 Grammar 상태 하나당 $128{,}000/8=16{,}000$ Byte(16 KB)이고, 상태가 1,000개면 16 MB다. 실행 중에는 이 Bitmask로 Logits의 해당 위치를 $-\infty$로 바꾸는 원소별 연산만 하므로 LM Head의 연산량에 비하면 작다. 이 Bitmask를 만드는 방식으로 아래 두 가지가 알려져 있다.
+
+- Outlines: Schema를 정규 표현식과 유한 상태 기계(FSM)로 바꾸고, Vocabulary 위에 상태별 허용 Token의 Index를 만든다. 저자들(Willard and Louf, 2023)은 Token 생성에 더해지는 부담이 작다고 보고했다.
+- XGrammar: Vocabulary를 문맥과 무관하게 판정되는 Token과 현재 Stack 상태를 봐야 하는 Token으로 나눈다. 앞의 Token은 미리 Mask를 만들고 뒤의 Token만 실행 중에 검사하며, Grammar 계산을 GPU 실행과 겹친다. 저자들(Dong et al., 2024)은 기존 방식보다 최대 100배 빠르고 End-to-end Serving에서 부담이 거의 없다고 보고했다.
+
+Self-hosting에서는 vLLM이 `xgrammar`, `guidance`, `outlines` Backend를 지원하고 기본값은 요청에 맞춰 고르는 `auto`다(2026년 12월 기준). 호스팅 API에서는 Schema를 처음 쓰는 요청에 Schema를 처리하는 지연이 더해진다. OpenAI 문서는 같은 Schema의 이후 요청에는 이 지연이 없다고 안내하고, Anthropic 문서는 컴파일된 Grammar를 마지막 사용 후 24시간 동안 Cache하며 Schema 구조가 바뀌면 Cache가 무효화된다고 안내한다. `name`이나 `description`만 바꾸면 무효화되지 않는다. 같은 문서는 응답 형식 설정을 바꾸면 그 대화의 Prompt Cache도 무효화되고, 형식을 설명하는 System Prompt가 더해져 입력 Token이 조금 늘어난다고 적고 있다. 요청마다 Schema를 새로 만드는 설계가 비용과 지연에 불리한 이유다.
+
+Logits Mask를 직접 계산해 보면 아래와 같다. 어휘가 5개이고 현재 Grammar 상태에서 `up`과 `down`만 허용된다고 하자(Token 확률은 가정값).
+
+```python
+import numpy as np
+
+vocab = ["up", "down", "upgrade", "Sure", '"}']
+logits = np.log(np.array([0.40, 0.10, 0.35, 0.10, 0.05]))
+allowed = {"up", "down"}
+
+
+def softmax(z):
+    e = np.exp(z - z.max())
+    return e / e.sum()
+
+
+mask = np.array([tok in allowed for tok in vocab])
+masked = np.where(mask, logits, -np.inf)
+
+for name, z in [("before", logits), ("after", masked)]:
+    print(name, {t: round(float(p), 3) for t, p in zip(vocab, softmax(z))})
+print("p_valid", round(float(softmax(logits)[mask].sum()), 3))
+```
+
+실행하면 Mask 전에는 `up` 0.4, `down` 0.1, `upgrade` 0.35이고 Mask 후에는 `up` 0.8, `down` 0.2, 나머지 0이며 `p_valid`는 0.5다.
+
+### 2.3 형식 제약이 출력 분포에 주는 영향
+
+Mask 뒤에 Softmax를 다시 계산하면 허용된 Token의 확률은 원래 확률의 비율을 유지한 채 재정규화된다.
+
+$$ p'_{t,i}=\frac{p_{t,i}}{Z_t},\qquad Z_t=\sum_{j\in A_t}p_{t,j}\quad(i\in A_t) $$
+
+여기서 $p_{t,i}$는 Step $t$에서 Token $i$의 원래 확률이다. 위 계산에서 $Z_t=0.4+0.1=0.5$이므로 `up`은 $0.4/0.5=0.8$이 된다. $Z_t$가 작다는 것은 모델이 Schema 밖의 Token을 강하게 원한다는 뜻이다. Prompt가 요구하는 내용과 Schema가 어긋난다는 신호이고, 이때 강제로 얻은 값은 품질이 낮을 가능성이 크다.
+
+Token마다 Mask를 적용하는 방식은 유효한 시퀀스에 한정한 조건부 확률과 다르다. 두 Token으로 된 출력을 가정하자. 첫 Token은 `A`(0.6)와 `B`(0.4) 중 하나이고, `A` 뒤에 유효한 Token은 `a`(모델 확률 0.1) 하나뿐이며 `B` 뒤에 유효한 Token은 `b`(모델 확률 0.9) 하나뿐이다.
+
+| 시퀀스 | 모델의 시퀀스 확률 | 유효한 시퀀스로 한정한 조건부 확률 | Token마다 Mask를 적용한 확률 |
+| --- | --- | --- | --- |
+| `Aa` | $0.6\times0.1=0.06$ | $0.06/0.42\approx0.143$ | 0.6 |
+| `Bb` | $0.4\times0.9=0.36$ | $0.36/0.42\approx0.857$ | 0.4 |
+
+둘째 Token에서 허용된 Token이 하나뿐이면 재정규화 결과가 1이 되므로, 첫 Token의 확률이 그대로 남아 `Aa`가 더 자주 나온다. 모델이 시퀀스 전체로는 `Bb`를 훨씬 선호하는데도 순서가 뒤집힌다. 이런 왜곡이 생길 수 있으므로 [@sec-agent-tool-calling]에서 꼭 필요한 제약만 두라고 한 것이다.
+
+형식 제약은 추론 품질에도 영향을 줄 수 있다. Tam et al.(2024)은 JSON과 XML 같은 형식을 강제했을 때 추론 능력이 떨어지는 현상을 보고했고, 형식이 엄격할수록 하락이 컸다고 밝혔다. 이 결과를 설계에 쓰는 방법은 두 가지다.
+
+- Schema 안에서 생각할 공간을 준다. JSON은 앞에서 뒤로 생성되므로 `reason` Field를 `answer` Field보다 앞에 두면 답이 이유에 조건부로 생성된다. Property의 생성 순서가 Schema의 선언 순서를 따르는지는 제공자 구현에 달려 있으므로 직접 출력으로 확인한다.
+- 추론과 형식 변환을 두 호출로 나눈다. 첫 호출은 자유 형식으로 답하게 하고, 둘째 호출에서 그 답을 Schema에 맞게 옮긴다. 호출이 늘어나는 만큼 지연시간과 입력 Token이 늘어난다.
+
+### 2.4 Tool Calling 요청 옵션
+
+Tool Calling 요청에서는 모델이 Tool을 호출할지, 몇 개를 호출할지를 요청 옵션으로 제어한다. 아래는 2026년 12월 기준 공식 문서의 옵션이다.
+
+| 제어 대상 | OpenAI Responses API | Anthropic Messages API |
+| --- | --- | --- |
+| 호출 여부 | `tool_choice`: `auto`(기본, 0개 이상 호출), `required`(1개 이상), 특정 함수 지정, `none` | `tool_choice`: `auto`(기본), `any`(제공한 Tool 중 하나를 호출), `tool`(특정 Tool 지정), `none` |
+| 병렬 호출 | `parallel_tool_calls: false`이면 0개 또는 1개만 호출 | `tool_choice`에 `disable_parallel_tool_use: true`를 두면 한 Turn에 최대 1개 |
+| 결과 전달 | `function_call_output` Item에 `call_id`를 넣는다 | `tool_result` Block에 `tool_use_id`를 넣는다 |
+
+OpenAI는 Allowed tools 옵션으로 `tools` 목록은 그대로 두고 호출할 수 있는 Tool을 일부로 제한할 수도 있다. 호출 여부를 `auto`에 맡기면 모델이 Prompt와 Tool 설명을 보고 정한다. Anthropic 문서는 필요한 Parameter가 빠진 요청에서 모델이 값을 추측할 수 있다고 경고하고, 이 동작이 보장되지 않는다고 적는다. 호출을 꼭 한 번 거쳐야 하는 단계(예: 분류 결과를 Tool 인자로 받는 Pipeline)에서는 `required`나 특정 Tool 지정을 쓰고, 일반 대화에서는 `auto`를 쓴다.
+
+병렬 호출에서는 응답 하나에 Tool 호출이 여러 개 들어 있다. OpenAI 문서는 Conversation을 이어 가려면 호출마다 결과를 하나씩 돌려줘야 한다고 안내하며, [@sec-agent-agent-runtime]의 `run_agent`가 `tool_calls` 목록을 돌며 `call_id`별로 출력을 붙이는 구조가 이 규칙을 따른다. 호출끼리 순서나 의존성이 있어서 병렬 실행이 위험한 Tool(같은 파일을 수정하는 Tool 둘 등)을 쓰면 병렬 호출을 끄는 편이 안전하다.
+
+Anthropic은 Tool을 쓰는 요청에 Tool 사용을 위한 System Prompt를 자동으로 더하고, 그 Token 수를 모델별로 공개한다. Claude Sonnet 5.5는 `tool_choice`가 `auto`나 `none`일 때 286 Token이다(2026년 12월 기준). 이 Token은 `tools` 파라미터의 이름, 설명, Schema Token과 별개로 매 요청의 Prefill에 더해진다.
+
+## 3. AI Agent의 본질
+
+### 3.1 LLM과 Agent는 무엇이 다른가? {#sec-agent-llm-agent}
+
+LLM 자체는 기본적으로 조건부 확률 분포를 계산하는 함수다.
+
+$$ p_\theta(y_t|x,y_{<t}) $$
+
+입력 Token을 받아 다음 Token의 확률을 계산한다.
+
+반면 Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
+
+**일반 LLM**
+
+```{mermaid}
+flowchart LR
+  I[Input] --> L[LLM] --> O[Output]
+```
+
+**AI Agent**
+
+```{mermaid}
+flowchart LR
+  G[Goal / Input] --> L[LLM<br/>의사결정]
+  L -->|Action| T[Tool 실행]
+  T --> E[External Environment]
+  E -->|Observation| L
+  L -->|완료| O[Output]
+```
+
+Agent는 한 번의 추론으로 끝나는 것이 아니라 행동의 결과를 관찰하고 다음 행동을 결정할 수 있다.
+
+예를 들어 Codex 같은 코딩 Agent가 작업을 수행한다고 생각해 보자.
+
+단순한 LLM이라면 코드를 생성하고 끝난다. 코딩 Agent는 파일을 읽고, 코드를 수정하고, 터미널 명령을 실행하고, 테스트 결과를 확인하고, 오류를 수정하는 과정을 반복할 수 있다.
+
+LLM은 Agent의 구성 요소이지 Agent 전체가 아니다.
+
+### 3.2 Agent의 수학적 모델링 {#sec-agent-agent}
+
+Agent는 강화학습에서 사용하는 MDP 또는 POMDP의 관점으로 해석할 수 있다.
+
+MDP는 다음과 같이 정의한다.
+
+$$ \mathcal M=(\mathcal S,\mathcal A,P,R,\gamma) $$
+
+| 기호           | 의미                | 코딩 Agent 예시           |
+| ------------ | ----------------- | --------------------- |
+| $s_t$    | Environment State | Repository, 파일, 실행 환경 |
+| $a_t$    | Action            | 파일 수정, 명령 실행          |
+| $P$      | State Transition  | 명령 실행 후 상태 변화         |
+| $R$      | Reward            | 테스트 통과, 작업 완료         |
+| $\gamma$ | Discount Factor   | 미래 보상의 할인율            |
+| $\pi$    | Policy            | 다음 행동을 결정하는 LLM       |
+
+Agent는 Policy에 따라 행동한다.
+
+$$ a_t\sim\pi_\theta(a|s_t) $$
+
+환경은 행동에 따라 변화한다.
+
+$$ s_{t+1}\sim P(s'|s_t,a_t) $$
+
+최적화 목표는 다음과 같이 표현할 수 있다.
+
+$$ \boxed{ J(\pi)= \mathbb E_\pi \left[ \sum_{t=0}^{T}\gamma^t r_t \right] } $$
+
+하지만 실제 Agent는 환경의 전체 상태를 알 수 없다. Repository 전체를 항상 Context에 넣을 수 없고 외부 시스템의 내부 상태도 알 수 없기 때문이다.
+
+따라서 POMDP(Partially Observable Markov Decision Process)가 더 적합한 모델인 경우가 많다.
+
+$$ o_t\sim O(o|s_t) $$
+
+Agent는 실제 상태 $s_t$ 대신 관측값 $o_t$와 이전 행동 기록을 바탕으로 다음 행동을 선택한다.
+
+$$ a_t\sim\pi_\theta(a|h_t) $$
+
+$$ h_t=(o_0,a_0,o_1,\ldots,o_t) $$
+
+여기서 History를 어떻게 압축하고 관리할 것인지가 뒤에서 공부할 Context Engineering 문제로 이어진다.
+
+### 3.3 Agent의 내부 구성 요소
+
+```{mermaid}
+flowchart TB
+  U["User Goal"] --> RT
+  subgraph RT["Agent Runtime"]
+    direction TB
+    LLM["<b>LLM / Decision Policy</b><br/>Planning · Reasoning · Action Selection"]
+    CM["<b>Context Manager</b><br/>입력 정보 구성"]
+    MEM["<b>Memory</b><br/>작업 및 장기 기억"]
+    TR["<b>Tool Registry</b><br/>사용 가능한 도구"]
+    EX["<b>Executor</b><br/>실제 행동 수행"]
+    EV["<b>Evaluator</b><br/>결과 검증"]
+    GR["<b>Guardrails</b><br/>권한 및 안전 제어"]
+    CM --> LLM
+    MEM --> CM
+    TR --> LLM
+    LLM --> GR --> EX
+    EX --> EV
+    EV --> MEM
+  end
+  EX <--> ENV["<b>External Environment</b><br/>Filesystem · Browser · API · Database · Terminal"]
+```
+
+Planning, Memory, Tool Execution, 권한 관리가 모두 LLM 내부에서 이루어지지는 않는다. 상당 부분은 일반적인 Python, Rust, TypeScript 프로그램과 데이터베이스, Queue, State Machine으로 구현한다.
+
+## 4. Agent의 내부 실행 알고리즘
+
+### 4.1 Agent Loop
+
+대부분의 LLM Agent는 다음과 같은 반복 실행 구조로 설명할 수 있다.
+
+$$ \text{Observe} \rightarrow \text{Decide} \rightarrow \text{Act} \rightarrow \text{Observe} $$
+
+```{mermaid}
+flowchart LR
+  S([Task 시작]) --> O["Observe<br/>Context 구성"]
+  O --> D["Decide<br/>LLM이 다음 행동 선택"]
+  D --> A["Act<br/>Tool 실행"]
+  A -->|Observation| O
+  D -->|작업 완료| F([최종 결과])
+  A -->|최대 실행 횟수 · Timeout 초과| X([중단])
+```
+
+일반적인 프로그램에서는 개발자가 다음에 실행할 함수를 결정한다. Agent에서는 LLM이 실행할 함수를 동적으로 선택할 수 있다.
+
+실제 Runtime에는 최대 실행 횟수, Timeout, 권한 검증, 오류 복구 등의 종료 조건도 필요하다.
+
+### 4.2 ReAct
+
+2022년에 공개된 ReAct 논문은 Reasoning과 Acting을 결합하는 Agent 패턴을 제안했다.
+
+- Reasoning: 현재 상황을 분석하고 다음 행동을 결정한다.
+- Action: 외부 도구를 실행한다.
+- Observation: 실행 결과를 받아 다음 의사결정에 반영한다.
+
+예를 들어 서버 장애를 해결하는 Agent라면 다음과 같이 행동할 수 있다.
+
+| Step | Thought (Reasoning) | Action         | Observation      |
+| ---- | ------------------- | -------------- | ---------------- |
+| 1    | 502는 애플리케이션이 아니라 앞단 문제일 수 있다. 먼저 상태를 확인하자. | 서버 상태 조회       | HTTP 502         |
+| 2    | 서버는 살아 있으니 컨테이너 중 하나가 내려갔는지 보자. | 컨테이너 상태 조회     | API Container 종료 |
+| 3    | API가 죽은 원인을 로그에서 찾는다. | 로그 조회          | Database 연결 실패   |
+| 4    | DB 프로세스 자체가 죽었는지 확인한다. | DB 상태 조회       | PostgreSQL 정상    |
+| 5    | DB는 정상이므로 연결 설정이 틀렸을 가능성이 크다. | 환경변수 설정 확인     | 잘못된 DB Host 발견   |
+| 6    | 설정을 바꾸려면 운영 환경 변경이므로 승인을 받아야 한다. | 수정안 생성 및 승인 요청 | 사용자 승인 대기        |
+| 7    | 승인된 설정으로 재배포하고 응답을 확인한다. | 수정 및 검증        | HTTP 200         |
+
+Thought 열이 ReAct를 일반 Tool Loop와 구분한다. 모델은 행동 전에 현재 관측을 해석하고 다음 행동의 이유를 생성하며, 그 추론이 Action 선택으로 이어진다. 위 Thought는 설명을 위해 사람이 읽기 쉽게 쓴 것이고, 실제 모델의 내부 추론을 그대로 노출한 것이 아니다.
+
+이 과정은 하나의 긴 답변을 생성하는 것과 다르다. 실제 환경에서 얻은 새로운 정보가 다음 추론의 입력으로 들어간다.
+
+ReAct를 구현하기 위해 모델의 비공개 내부 Chain of Thought를 추출할 필요는 없다. 구조화된 행동 결정, 도구 호출 및 관측 기록만으로도 Agent Loop를 구현할 수 있다.
+
+### 4.3 Agent Runtime 직접 구현 {#sec-agent-agent-runtime}
+
+프레임워크 없이 OpenAI Python SDK를 사용해 최소한의 Tool Calling Loop를 구현해 보자.
+
+```bash
+uv venv
+source .venv/bin/activate
+uv pip install openai pydantic
+```
+
+```python
+import os
+import json
+from openai import OpenAI
+from pydantic import BaseModel, ValidationError
+
+client = OpenAI()
+MODEL = os.environ["AGENT_MODEL"]
+
+
+class CalculatorArgs(BaseModel):
+    a: float
+    b: float
+
+
+def add(a: float, b: float):
+    return a + b
+
+
+TOOLS = {"add": (CalculatorArgs, add)}
+
+
+tools = [
+    {
+        "type": "function",
+        "name": "add",
+        "description": "Add two numbers.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "a": {"type": "number"},
+                "b": {"type": "number"},
+            },
+            "required": ["a", "b"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    }
+]
+
+
+def run_agent(user_input: str, max_steps: int = 5):
+    messages = [{"role": "user", "content": user_input}]
+
+    for _ in range(max_steps):
+        response = client.responses.create(
+            model=MODEL,
+            input=messages,
+            tools=tools,
+        )
+        messages += response.output
+
+        tool_calls = [
+            item
+            for item in response.output
+            if item.type == "function_call"
+        ]
+        if not tool_calls:
+            return response.output_text
+
+        for call in tool_calls:
+            spec = TOOLS.get(call.name)
+            if spec is None:
+                output = {"error": f"unknown tool: {call.name}"}
+            else:
+                args_cls, fn = spec
+                try:
+                    args = args_cls.model_validate_json(
+                        call.arguments
+                    )
+                    output = {"result": fn(**args.model_dump())}
+                except ValidationError as e:
+                    output = {"error": e.errors(include_context=False)}
+
+            messages.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": call.call_id,
+                    "output": json.dumps(output),
+                }
+            )
+
+    raise RuntimeError("Max steps exceeded")
+
+
+print(run_agent("What is 12.5 + 30?"))
+```
+
+검증에 실패하거나 등록되지 않은 Tool 이름이 오면 예외로 Loop를 끝내지 않고 오류 내용을 `function_call_output`으로 모델에 돌려준다. 모델은 오류 메시지를 Observation으로 받아 인자를 고쳐 다시 호출할 수 있다. [@sec-agent-tool-calling]의 형식 검증을 Runtime 코드로 옮긴 것이며, 의미 검증(인자 값이 실제 대상과 맞는가)과 권한 검증(이 Agent가 이 Tool을 호출해도 되는가)은 `fn`을 실행하기 전에 별도로 넣어야 한다.
+
+이것이 Agent Framework의 가장 기본적인 핵심 구조다.
+
+실제 프레임워크는 여기에 비동기 실행, Streaming, Checkpoint, Handoff, Guardrails, Tracing 등을 추가한다.
+
+## 5. MCP와 A2A {#sec-agent-mcp-a2a}
+
+| 프로토콜          | 주된 목적                      |
+| ------------- | -------------------------- |
+| MCP           | Agent와 외부 Tool·Resource 연결 |
+| A2A           | 독립적인 Agent 사이의 작업 및 메시지 교환 |
+| HTTP/gRPC     | 일반적인 서비스 간 통신              |
+| Message Queue | 비동기 작업 전달 및 재시도            |
+
+MCP와 A2A는 경쟁 관계라기보다 서로 다른 계층을 담당하는 프로토콜로 볼 수 있다.
+
+```{mermaid}
+flowchart LR
+  A["Agent A"] <-->|A2A| B["Agent B"]
+  A -->|MCP| G["GitHub / Files"]
+  B -->|MCP| D["Database / Search"]
+```
+
+### 5.1 MCP: Agent와 Tool의 연결
+
+MCP(Model Context Protocol)는 Anthropic이 2024년 11월에 공개했고, 2025년 12월 Linux Foundation 산하의 [Agentic AI Foundation(AAIF)](https://www.anthropic.com/news/donating-the-model-context-protocol-and-establishing-of-the-agentic-ai-foundation)에 기증되었다. 2026년 12월 기준 현재 사양은 [2026-07-28 버전](https://modelcontextprotocol.io/specification/2026-07-28)이다.
+
+| 구성 요소 | 역할 | 예시 |
+| --- | --- | --- |
+| Host | 사용자와 LLM을 담은 Application | 코딩 Agent, IDE, Chat 앱 |
+| Client | Host 안에서 Server 하나와 연결을 담당하는 Connector | Server마다 하나씩 생성 |
+| Server | Tool·데이터를 제공하는 별도 프로세스나 서비스 | GitHub, Filesystem, Database Server |
+
+메시지는 JSON-RPC 2.0 형식이다. Server는 세 가지 기능을 제공한다.
+
+- **Tools**: 모델이 실행을 결정하는 함수
+- **Resources**: 사용자나 모델이 읽을 데이터 (파일, 문서, DB 조회 결과)
+- **Prompts**: 사용자가 고르는 Prompt Template
+
+Client 쪽에서는 Server가 사용자에게 추가 입력을 요청하는 **Elicitation**을 제공한다. 이전 사양에 있던 Roots와 Sampling은 2026-07-28 사양에서 Deprecated로 분류되었다.
+
+Transport는 두 가지다. **stdio**는 Client가 Server를 하위 프로세스로 띄우고 표준 입출력으로 메시지를 주고받는 방식이고, **Streamable HTTP**는 Server가 하나의 HTTP Endpoint로 여러 Client를 받는 방식이다. Streamable HTTP는 2024-11-05 사양의 HTTP+SSE Transport를 대체했고, 원격 Server의 인가에는 OAuth를 쓴다. 2026-07-28 사양은 `initialize` Handshake와 Protocol 수준의 Session을 없애서, 요청 하나하나가 Protocol 버전과 Client Capability를 스스로 담는 Stateless 구조로 바뀌었다.
+
+Tool을 찾고 실행하는 흐름은 `tools/list`와 `tools/call` 두 요청으로 이루어진다. 아래는 사양에 있는 예시에서 일부 Field를 생략한 것이다(2026-07-28 사양에서는 모든 요청의 `params._meta`에 Protocol 버전과 Client 정보가 들어간다).
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get current weather information for a location",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "location": {"type": "string", "description": "City name or zip code"}
+          },
+          "required": ["location"]
+        }
+      }
+    ]
+  }
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {"name": "get_weather", "arguments": {"location": "New York"}}
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "Current weather in New York:\nTemperature: 72°F\nConditions: Partly cloudy"
+      }
+    ],
+    "isError": false
+  }
+}
+```
+
+MCP는 [@sec-agent-tool-calling]의 Tool Calling을 대체하지 않는다. Host는 `tools/list`로 받은 `name`, `description`, `inputSchema`를 [@sec-agent-agent-runtime]의 `tools` 목록과 같은 형식으로 바꿔 모델의 Context에 넣는다. 모델이 Tool 호출을 생성하면 Host가 그것을 `tools/call` 요청으로 바꿔 Server에 보내고, 결과를 다시 Tool 출력으로 Context에 넣는다. MCP가 표준화하는 것은 **Tool 목록을 얻고 실행을 요청하는 Runtime 쪽 연결**이다.
+
+그래서 MCP Server를 많이 연결할수록 Tool Schema가 Context에서 차지하는 비율이 커진다([@sec-agent-prompt-engineering] 그래프의 Tool Schemas 항목). Server 수십 개의 Tool을 모두 넣으면 실제 작업 정보가 들어갈 자리가 줄어들고, 모델이 비슷한 Tool 중에서 잘못 고를 가능성도 커진다. [@sec-agent-context-engineering]의 Progressive Disclosure처럼 현재 작업에 필요한 Tool만 로드하는 방식이 필요한 이유다. 또 사양은 Server가 `tools/list` 결과를 같은 순서로 돌려주도록 권하는데, Tool 목록이 바뀌지 않아야 Context 앞부분이 같아져 [@sec-agent-context-explosion]의 Prefix Cache가 적중하기 때문이다.
+
+### 5.2 A2A: Agent와 Agent의 연결
+
+A2A(Agent2Agent)는 Google이 2025년 4월에 공개했고, 2025년 6월 Linux Foundation 프로젝트가 되었으며, 2026년 8월 [AAIF에 합류](https://aaif.io/blog/a2a-joins-aaif)했다. 첫 안정 버전인 [v1.0 사양](https://a2a-protocol.org/latest/specification/)은 2026년 3월에 나왔다.
+
+MCP Server는 함수 단위의 Tool을 노출하고, 그 Tool을 언제 어떤 인자로 부를지는 호출하는 Agent가 결정한다. A2A의 원격 Agent는 자신의 모델, Tool, Memory를 숨긴 채 **작업 단위**로 요청을 받아 스스로 처리한다.
+
+| 개념 | 의미 |
+| --- | --- |
+| Agent Card | Agent의 이름, 능력(Skill), Endpoint, 인증 방식을 담은 JSON 문서. `https://{domain}/.well-known/agent-card.json`에 공개 |
+| Task | 작업의 기본 단위. 상태(사양의 `TASK_STATE_*` 값)가 SUBMITTED → WORKING → COMPLETED·FAILED·CANCELED·REJECTED 중 하나로 전이하고, 중간에 INPUT_REQUIRED·AUTH_REQUIRED로 멈춰 Client의 응답을 기다릴 수 있음 |
+| Message / Part | 대화의 한 Turn이 Message이고, 그 안의 텍스트·파일·데이터 조각이 Part |
+| Artifact | Task가 만든 결과물 (문서, 이미지, 구조화된 데이터) |
+
+Protocol Binding은 JSON-RPC, gRPC, HTTP+JSON(REST) 세 가지이고, 오래 걸리는 Task의 진행 상황은 Server-Sent Events로 Streaming하거나 Client의 Webhook으로 Push Notification을 보낸다.
+
+| 항목 | MCP | A2A |
+| --- | --- | --- |
+| 연결 대상 | Agent ↔ Tool·데이터 | Agent ↔ 독립적인 원격 Agent |
+| 노출 단위 | Tool 이름과 Input Schema | Agent Card의 Skill 설명 |
+| 상대의 내부 | 함수 하나 단위로 드러남 | 드러나지 않음 (Opaque) |
+| 상태 | 요청 단위 Stateless | Task 상태 기계 |
+| 결과 | Tool 출력 (`content`) | Message와 Artifact |
+
+A2A Task의 상태 전이는 [@sec-mas-agent-state-machine]의 Agent State Machine과 같은 생각이다. 조직 경계를 넘는 Agent끼리도 Runtime이 허용된 상태 전이만 따르도록 Protocol 수준에서 정해 둔 것이다.
+
+공식 자료는 [Model Context Protocol](https://modelcontextprotocol.io/)과 [A2A Protocol](https://a2a-protocol.org/)에서 확인할 수 있다.
+
+## 6. Tool 설계와 MCP Server 작성 {#sec-agent-tool-design-mcp}
+
+[@sec-agent-tool-calling]에서 Tool Schema가 Context의 일부라고 설명했다. 모델은 Tool을 코드가 아니라 텍스트로 읽으므로, Tool의 이름, 설명, Parameter, 결과, 오류 메시지가 모두 모델에게 주는 Prompt다. 이 절은 그 텍스트를 설계하는 기준과 Tool 개수가 Context에 미치는 비용을 정리하고, [@sec-agent-mcp-a2a]의 MCP 사양에 맞는 Server를 직접 작성한다.
+
+### 6.1 Tool 정의는 모델이 읽는 인터페이스다 {#sec-agent-tool-definition}
+
+Anthropic의 Tool 설계 글은 Tool 설명을 새로 온 팀원에게 설명하듯 쓰고 암묵적인 맥락을 명시하라고 권한다. OpenAI 문서는 같은 취지로 "인턴 테스트"를 제안한다. 모델에게 준 정보만으로 사람이 그 함수를 올바르게 쓸 수 있는지 확인하는 방법이다. 두 문서의 공통 기준은 아래와 같다.
+
+- 이름은 동작을 드러낸다. 서버 로그를 조회하는 Tool은 `query`보다 `search_container_logs`가 낫다.
+- 설명은 무엇을 하는지와 함께 언제 쓰고 언제 쓰지 않는지를 쓴다.
+- Parameter 이름은 모호하지 않게 짓는다. Anthropic은 `user`보다 `user_id`를 예로 든다.
+- Parameter마다 형식, 단위, 예시 값을 설명에 넣는다.
+
+아래는 같은 기능을 모호하게 정의한 경우와 위 기준으로 고친 경우다.
+
+```json
+{
+  "name": "query",
+  "description": "Query the system.",
+  "parameters": {
+    "type": "object",
+    "properties": {"q": {"type": "string"}, "t": {"type": "string"}}
+  }
+}
+```
+
+```json
+{
+  "name": "search_container_logs",
+  "description": "Search recent log lines of one container for a keyword. Use this after get_container_status shows a failure. Do not use it to read the full log; it returns at most max_lines matching lines.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "container": {"type": "string", "description": "Exact container name, e.g. api-server"},
+      "keyword": {"type": "string", "description": "Case-insensitive text to match, e.g. connection refused"},
+      "since_minutes": {"type": "integer", "description": "Search window in minutes. Default 60"},
+      "max_lines": {"type": "integer", "description": "Maximum lines to return. Default 50"}
+    },
+    "required": ["container", "keyword"]
+  }
+}
+```
+
+첫 정의에서는 `q`와 `t`가 무엇인지 모델이 추측해야 하므로 인자 오류가 늘고, 오류가 나면 [@sec-agent-agent-runtime]의 Loop가 호출을 반복하면서 Token을 쓴다. 고친 정의는 입력 Token이 늘어나지만, 잘못된 호출이 줄어서 전체 호출 횟수가 줄 수 있다. 설명을 한 번 고치고 같은 작업 묶음으로 성공률을 다시 재는 평가 Loop가 필요한 이유다. Anthropic도 설명을 조금 다듬는 것만으로 큰 성능 차이가 났다고 보고한다.
+
+### 6.2 Tool 선택과 이름
+
+Tool을 API Endpoint와 일대일로 만들면 Tool 수가 불어나고 모델이 고를 선택지도 늘어난다. Anthropic은 영향이 큰 작업 흐름에 맞춰 적은 수의 Tool을 만들라고 권하며, `list_contacts`로 전체를 받아 모델이 뒤지게 하는 대신 `search_contacts`처럼 목적에 맞는 Tool을 예로 든다. OpenAI 문서는 항상 연달아 호출하는 함수는 하나로 합치라고 안내한다.
+
+서비스와 자원별로 이름에 접두어를 붙이면(예: `containers_status`, `containers_logs`) 모델이 비슷한 Tool 중에서 고르기 쉬워진다. 접두어와 접미어 중 어느 쪽이 나은지는 모델마다 달라서 직접 평가해 정하라는 것이 Anthropic의 권고다. MCP 사양은 Tool 이름을 1~128자로 쓰고 영문자, 숫자, `_`, `-`, `.`만 쓰도록 권하며, 여러 Server의 Tool을 모으는 Client는 이름이 겹치면 Server 식별자를 접두어로 붙이는 방식을 쓰라고 안내한다.
+
+### 6.3 Parameter 설계 {#sec-agent-tool-parameters}
+
+- 선택지가 정해져 있으면 `enum`(Pydantic의 `Literal`)으로 제한한다. 모델이 존재하지 않는 값을 만들 여지가 줄어들고 [@sec-agent-structured-output]의 Strict 모드에서는 Constrained Decoding이 그 범위를 강제한다.
+- Runtime이 이미 아는 값은 모델에게 채우게 하지 않는다. OpenAI 문서는 이 원칙을 명시한다. 로그인한 사용자의 ID나 현재 Tenant 같은 값은 코드가 Tool 호출 시점에 넣어야 하고, 모델이 만든 인자로 받으면 권한 검증을 우회하는 통로가 된다.
+- 선택 Parameter에는 기본값을 설명에 적는다. Strict 모드에서는 선택 Field도 `required`에 남기고 `null`을 허용하는 방식으로 표현한다([@sec-agent-structured-output]).
+- 상태가 필요한 Tool은 명시적인 Handle로 연결한다. MCP 사양은 Protocol 수준의 Session이 없으므로 Server가 연결 상태에 기대지 말고, 생성 Tool이 `basket_id` 같은 Handle을 돌려주고 이후 Tool이 이를 인자로 받는 방식을 비규범 지침으로 제시한다. Handle의 유효 기간은 생성 Tool의 설명에 적고, 만료된 Handle로 호출하면 그 사실을 알리는 Tool 실행 오류를 돌려줘서 모델이 새로 만들 수 있게 한다.
+
+### 6.4 결과와 오류 메시지 {#sec-agent-tool-errors}
+
+Tool의 결과는 다음 호출의 입력 Token이 되므로 길이와 내용을 설계해야 한다. Anthropic의 글은 UUID나 MIME Type 같은 저수준 식별자보다 이름과 파일 종류처럼 모델이 바로 쓸 수 있는 Field를 돌려주라고 권한다. 같은 글은 `response_format` 인자(`detailed` 또는 `concise`)로 모델이 상세도를 고르게 하는 방법을 소개하고, Slack Tool 예시에서 `concise`가 `detailed`의 약 3분의 1의 Token을 썼다고 보고한다. 결과가 길어질 수 있는 Tool은 Pagination, 범위 지정, 필터, 잘라내기에 합리적인 기본값을 둔다. 같은 글에 따르면 Claude Code는 Tool 응답을 기본 25,000 Token으로 제한한다(2026년 12월 기준).
+
+오류 메시지는 모델이 다음 호출에서 읽는 유일한 단서다. 아래는 같은 오류를 두 방식으로 알리는 예시다.
+
+```text
+Error: invalid request (code 4021)
+```
+
+```text
+No container named 'api'. Known names: ['api-server', 'postgres']. Call list_containers to see all names.
+```
+
+Anthropic은 오류가 구체적으로 무엇을 고칠지 알려 주고 올바른 입력 형식의 예를 포함해야 한다고 권한다. MCP 사양은 오류를 두 가지로 나눈다.
+
+| 종류 | 대상 | 전달 방식 | 모델에게 주는 것 |
+| --- | --- | --- | --- |
+| Protocol Error | 알 수 없는 Tool, 요청 구조 위반, Server 오류 | JSON-RPC `error` | 모델이 고치기 어려우므로 Client가 선택적으로 전달 |
+| Tool Execution Error | API 실패, 입력 검증 오류(날짜 형식 등), 업무 규칙 오류 | 결과의 `isError: true`와 설명 텍스트 | 모델이 보고 인자를 고쳐 다시 호출하도록 Client가 전달해야 함(SHOULD) |
+
+[@sec-agent-agent-runtime]의 `run_agent`가 검증 실패를 예외로 끝내지 않고 `function_call_output`으로 돌려주는 이유가 이 구분과 같다. 모델이 고칠 수 있는 오류는 Observation으로 돌려주고, 요청 구조 자체가 틀린 경우는 Runtime이 처리한다.
+
+### 6.5 Tool 개수와 Context 비용
+
+Tool 정의는 매 호출의 입력 앞부분에 들어간다. Tool 수를 $n_{\text{tool}}$, Tool 정의 하나의 평균 Token 수를 $c_{\text{tool}}$이라고 하면 매 호출에 더해지는 입력 Token은 다음과 같다.
+
+$$ N_{\text{schema}} = n_{\text{tool}}\,c_{\text{tool}} $$
+
+$c_{\text{tool}}=250$ Token(가정값, 이름·설명·Parameter 4개 수준)이고 $n_{\text{tool}}=50$이면 $N_{\text{schema}}=12{,}500$ Token이다. Context Window가 128,000 Token(가정값)이면 12,500/128,000으로 약 9.8%가 매 호출에서 Tool 정의에 쓰인다. $n_{\text{tool}}=20$이면 5,000 Token(약 3.9%)이다.
+
+이 값은 [@sec-agent-context-explosion]의 누적 식에서 초기 Context $C_0$에 들어간다. 같은 식의 예시에서 $C_0=2{,}000$, $m=500$, $T=10$이면 $N_{\text{input}}=42{,}500$ Token이다. Tool 정의 12,500 Token을 $C_0$에 더하면 $C_0=14{,}500$이므로 다음과 같다.
+
+$$ N_{\text{input}}=10\times14{,}500+\frac{500\times10\times9}{2}=145{,}000+22{,}500=167{,}500 $$
+
+Tool 정의만으로 입력이 약 3.9배($167{,}500/42{,}500$)가 된다. 이 입력은 Prefix가 같으면 [@sec-agent-context-engineering]의 Prefix Cache로 계산을 줄일 수 있지만, Context Window를 차지하는 양과 모델이 비슷한 Tool 중에서 잘못 고를 가능성은 줄지 않는다.
+
+Tool이 많을 때 쓰는 방법은 아래와 같다.
+
+- Tool 수를 제한한다. OpenAI 문서는 한 Turn을 시작할 때 사용 가능한 함수를 20개 미만으로 하라고 권하며 이를 엄격한 한도가 아닌 권고로 설명한다(2026년 12월 기준).
+- Tool Search로 나눠 로드한다. OpenAI 문서는 자주 쓰지 않는 Tool을 미루는 Tool Search를, Anthropic은 수천 개 Tool을 필요할 때 찾아 로드하는 Tool Search Tool을 제공한다.
+- 평가로 정한다. OpenAI 문서는 Tool 수를 바꿔 가며 정확도를 시험하라고 안내한다.
+
+MCP Server를 연결하면 Tool 수가 Server 수에 비례해 늘어나므로 같은 계산이 적용된다. 2026-07-28 사양은 `tools/list` 응답이 같은 Tool 집합에서는 항상 같은 순서가 되도록 권하며(SHOULD), 응답에 `ttlMs`와 `cacheScope` Field를 두어 Client가 Cache할 수 있게 한다. 순서가 바뀌면 Prefix가 달라져서 LLM의 Prompt Cache 적중률이 떨어진다. Server가 `notifications/tools/list_changed`로 Tool 목록이 바뀌었다고 알리면 Client는 `tools/list`를 다시 받는데, 이때 Context 앞부분이 바뀌므로 작업 도중의 목록 변경은 Cache 비용을 만든다. Prefix Caching이 Serving Engine에서 동작하는 방식은 심화편의 [@sec-serving-engine]에서 더 알아볼 수 있다.
+
+### 6.6 MCP Server 작성
+
+[@sec-agent-mcp-a2a]의 `tools/list`와 `tools/call`을 Python으로 구현한 Server는 다음과 같다. MCP 공식 Quickstart는 Python 3.10 이상과 Python MCP SDK 2.0.0 이상을 요구하고, `uv add "mcp[cli]"`로 설치한다(2026년 12월 기준). 아래 Server는 [@sec-agent-tool-definition]의 기준을 따르는 Tool 두 개를 제공한다.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+mcp = MCPServer("containers")
+
+CONTAINERS = {
+    "api-server": {"state": "exited", "exit_code": 1},
+    "postgres": {"state": "running", "exit_code": None},
+}
+
+
+class ContainerStatus(BaseModel):
+    name: str
+    state: Literal["running", "exited"]
+    exit_code: int | None
+
+
+@mcp.tool()
+def list_containers() -> list[str]:
+    """List the names of all containers on this host."""
+    return sorted(CONTAINERS)
+
+
+@mcp.tool()
+def get_container_status(name: str) -> ContainerStatus:
+    """Get the current state of one container by its exact name.
+
+    Args:
+        name: Container name such as "api-server". Call list_containers
+            first if the exact name is unknown.
+    """
+    info = CONTAINERS.get(name)
+    if info is None:
+        raise ToolError(
+            f"No container named '{name}'. Known names: {sorted(CONTAINERS)}"
+        )
+    return ContainerStatus(name=name, **info)
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
+```
+
+공식 Quickstart는 `MCPServer` 클래스가 Python 타입 힌트와 Docstring으로 Tool 정의를 자동 생성한다고 설명한다. 이 코드에서 타입 힌트(`name: str`)가 `inputSchema`가 되고, 반환 타입인 Pydantic 모델이 `outputSchema`와 `structuredContent`의 근거가 되며, Docstring이 `description`이 된다. `ToolError`는 [@sec-agent-tool-errors]의 Tool Execution Error에 해당한다. `stdio` Transport에서는 표준 출력이 JSON-RPC 메시지 통로이므로 Server 코드가 `print()`로 표준 출력에 쓰면 메시지가 깨진다. 로그는 표준 오류나 로깅 라이브러리로 보낸다. 공식 Quickstart는 `uv run weather.py`처럼 스크립트를 실행해 Server를 시작한다.
+
+Host 없이 Server를 시험하려면 SDK의 `Client`를 Server 객체에 직접 연결한다. 아래 코드는 Tool 목록과 정상 호출, 오류 호출을 확인한다.
+
+```python
+import asyncio
+
+from mcp import Client
+
+from server import mcp
+
+
+async def main():
+    async with Client(mcp) as client:
+        tools = await client.list_tools()
+        for tool in tools.tools:
+            print(tool.name, "|", tool.description.splitlines()[0])
+        for name in ["api-server", "nope"]:
+            result = await client.call_tool(
+                "get_container_status", {"name": name}
+            )
+            print(result.is_error, result.structured_content or result.content[0].text)
+
+
+asyncio.run(main())
+```
+
+Python MCP SDK 2.3.0에서 실행한 결과는 다음과 같다. 첫 두 줄은 `tools/list` 결과이고, 마지막 두 줄이 정상 호출과 오류 호출이다. 이 SDK 버전에서는 Docstring 전체(Args 절 포함)가 `description`으로 전달되고, 첫 줄만 출력했다.
+
+```text
+list_containers | List the names of all containers on this host.
+get_container_status | Get the current state of one container by its exact name.
+False {'name': 'api-server', 'state': 'exited', 'exit_code': 1}
+True Error executing tool get_container_status: No container named 'nope'. Known names: ['api-server', 'postgres']
+```
+
+오류 호출은 `is_error`가 `True`이고 메시지에 올바른 이름 목록이 들어 있으므로, 모델은 이 Observation을 보고 이름을 고쳐 다시 호출할 수 있다.
+
+### 6.7 Tool 실행의 안전
+
+Tool은 외부 시스템을 바꾸므로 설계 단계에서 안전 규칙을 정한다. MCP 사양은 Server가 모든 Tool 입력을 검증하고, 접근 통제를 구현하고, 호출에 Rate Limit을 걸고, Tool 출력을 정제해야 한다고 규정한다(MUST). Client에는 민감한 작업의 사용자 확인, 호출 전에 Tool 입력을 사용자에게 보여 주기, 결과 검증, Timeout, 감사용 로그를 권한다(SHOULD). 사양은 Tool 호출을 거부할 수 있는 사람이 항상 Loop 안에 있어야 한다고도 권하고, Tool 주석(annotations)은 신뢰할 수 있는 Server가 준 것이 아니면 신뢰하지 말라고 명시한다. [@sec-agent-agent-runtime]의 설명대로 의미 검증과 권한 검증은 Tool 실행 전에 Runtime이 맡는 몫이며, [@sec-agent-tool-parameters]에서 본 것처럼 권한과 관련된 값은 모델이 아니라 Runtime이 정한다.
+
+## 7. Shared Memory와 Blackboard 구현
+
+### 7.1 Memory는 실제로 무엇인가?
+
+Agent의 Memory는 하나의 단일한 기술이 아니다.
+
+| 종류                | 내용           | 구현 방식                           |
+| ----------------- | ------------ | ------------------------------- |
+| Working Memory    | 현재 작업 상태     | Python State, Redis             |
+| Episodic Memory   | 이전 실행 및 경험   | Event Log, PostgreSQL           |
+| Semantic Memory   | 지식과 개념       | Vector DB, 검색 인덱스               |
+| Procedural Memory | 작업 수행 방법     | Skills, Instructions            |
+| Artifact Memory   | 생성한 코드·문서·파일 | Filesystem, Git, Object Storage |
+
+Memory와 KV Cache도 구분해야 한다.
+
+KV Cache는 Transformer의 추론 연산을 재사용하기 위한 Tensor다. Agent Memory는 이후 작업에 필요한 정보를 보존하는 Application State다.
+
+KV Cache가 사라져도 Agent Memory가 데이터베이스에 남아 있다면 Agent는 다시 작업을 시작할 수 있다.
+
+### 7.2 Shared State의 Race Condition {#sec-agent-shared-state-race-condition}
+
+두 Agent가 동일한 State를 읽었다고 하자.
+
+```{mermaid}
+sequenceDiagram
+  participant A as Agent A
+  participant S as Shared State
+  participant B as Agent B
+  A->>S: 읽기 (version 7)
+  B->>S: 읽기 (version 7)
+  A->>S: 수정 결과 쓰기
+  B->>S: 다른 수정 결과 쓰기
+  Note over S: Agent A의 변경이 덮어써짐 (Lost Update)
+```
+
+이것은 AI 모델의 문제가 아니라 분산 시스템의 동시성 문제다.
+
+Optimistic Concurrency Control을 사용하면 해결할 수 있다.
+
+```sql
+UPDATE agent_tasks
+SET
+    status = 'completed',
+    version = version + 1
+WHERE
+    id = $1
+    AND version = $2;
+```
+
+영향을 받은 Row가 0개라면 다른 Agent가 이미 State를 변경했다는 뜻이다.
+
+최신 상태를 읽고 다시 판단해야 한다.
+
+### 7.3 Blackboard 데이터베이스 설계
+
+```sql
+CREATE TABLE agent_tasks (
+    id UUID PRIMARY KEY,
+    run_id UUID NOT NULL,
+    parent_id UUID,
+    assigned_agent TEXT,
+    status TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    result JSONB,
+    version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE agent_events (
+    id BIGSERIAL PRIMARY KEY,
+    run_id UUID NOT NULL,
+    task_id UUID,
+    agent_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE agent_artifacts (
+    id UUID PRIMARY KEY,
+    task_id UUID NOT NULL,
+    uri TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    metadata JSONB
+);
+```
+
+Agent는 작업을 수행하면서 Event를 기록하고 Artifact를 생성한다.
+
+Supervisor는 모든 자연어 대화를 다시 읽지 않고 구조화된 State를 조회할 수 있다.
+
+여러 Worker가 `pending` 작업을 동시에 가져가는 경쟁은 [@sec-agent-shared-state-race-condition]의 Version 검사 대신 행 잠금으로 해결하는 편이 낫다. `FOR UPDATE SKIP LOCKED`는 다른 Worker가 잠근 행을 건너뛰고 다음 `pending` 행을 가져온다. Worker가 작업을 잡은 채 죽으면 그 작업이 `running`에 영원히 남으므로, 선점할 때 `lease_until` 칼럼(`TIMESTAMPTZ`, 위 테이블에 추가한다)에 만료 시각을 기록하고 Worker는 작업 중 주기적으로 갱신(Heartbeat)한다.
+
+```sql
+UPDATE agent_tasks
+SET status = 'running', assigned_agent = $1,
+    lease_until = now() + interval '60 seconds', version = version + 1
+WHERE id = (
+    SELECT id FROM agent_tasks
+    WHERE status = 'pending'
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+RETURNING *;
+
+UPDATE agent_tasks
+SET status = 'pending', assigned_agent = NULL, version = version + 1
+WHERE status = 'running' AND lease_until < now();
+```
+
+첫 번째 쿼리가 작업 선점이고, 두 번째 쿼리가 만료된 Lease를 `pending`으로 되돌려 다른 Worker가 재할당받게 한다. 재할당된 작업은 이전 Worker가 일부를 실행했을 수 있으므로 [@sec-sw-idempotency]의 Idempotency가 함께 필요하다.
+
+PostgreSQL을 이미 운영 중인 환경이라면, 처음부터 별도의 복잡한 Vector DB와 Message Broker를 도입하지 않고 PostgreSQL 기반 Blackboard부터 구현하는 것도 적절하다.
+
+### 7.4 Event Sourcing {#sec-agent-event-sourcing}
+
+현재 State만 저장하는 대신 모든 상태 변경 Event를 기록한다.
+
+$$ s_t= \operatorname{Reduce}(s_0,e_1,\ldots,e_t) $$
+
+이 방식은 작업 실패 원인 분석, 감사 기록, Checkpoint 복구, 실행 과정 재현에 유용하다.
+
+다만 LLM의 출력과 외부 환경은 비결정적일 수 있으므로 Event를 기록한다고 해서 동일한 추론 결과를 항상 재생성할 수 있는 것은 아니다.
+
+## 8. Context Engineering
+
+### 8.1 Prompt Engineering과의 차이 {#sec-agent-prompt-engineering}
+
+Prompt Engineering은 모델에게 무엇을 어떻게 지시할 것인지에 집중한다.
+
+Context Engineering은 모델의 의사결정에 필요한 정보를 어떤 형태로, 언제, 얼마나 제공할 것인지에 집중한다.
+
+**하나의 Agent Inference에 전달되는 Context**
+
+```{ojs}
+Plot.plot({
+  marginLeft: 150,
+  height: 220,
+  x: {label: "비율 (%)", domain: [0, 35]},
+  y: {label: null, domain: ["System Instructions", "Tool Schemas", "Task State", "Retrieved Documents", "Conversation History", "Output Token Reserve"]},
+  marks: [
+    Plot.barX([
+      {part: "System Instructions", pct: 10},
+      {part: "Tool Schemas", pct: 15},
+      {part: "Task State", pct: 15},
+      {part: "Retrieved Documents", pct: 30},
+      {part: "Conversation History", pct: 20},
+      {part: "Output Token Reserve", pct: 10}
+    ], {y: "part", x: "pct", fill: "steelblue"}),
+    Plot.text([
+      {part: "System Instructions", pct: 10},
+      {part: "Tool Schemas", pct: 15},
+      {part: "Task State", pct: 15},
+      {part: "Retrieved Documents", pct: 30},
+      {part: "Conversation History", pct: 20},
+      {part: "Output Token Reserve", pct: 10}
+    ], {y: "part", x: "pct", text: (d) => `${d.pct}%`, dx: 16}),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+비율은 설명을 위한 예시이며 실제 최적 Context 구성은 작업마다 다르다.
+
+### 8.2 Context Selection의 수학적 모델링
+
+사용 가능한 정보가 $N$개 있다고 하자.
+
+각 정보 $i$는 다음과 같은 속성을 가진다.
+
+- $l_i$: Token Length
+- $u_i$: 예상 정보 가치
+- $x_i$: Context 포함 여부
+
+Context Budget이 $B$라면,
+
+$$ \max_x\sum_i u_ix_i $$
+
+subject to
+
+$$ \sum_i l_ix_i\le B $$
+
+$$ x_i\in\{0,1\} $$
+
+이것은 0-1 Knapsack Problem의 형태다.
+
+실제 정보 가치에는 중복성과 정보 사이의 의존 관계가 존재하므로 단순한 합산 모델보다 복잡하다. 중복을 고려한 가치 함수 $f(S)$는 보통 Submodular이다. 이미 선택한 집합이 클수록 새 정보 하나가 더하는 이득이 줄어든다는 뜻이고,
+
+$$ f(S\cup\{i\})-f(S)\ \ge\ f(T\cup\{i\})-f(T)\quad (S\subseteq T) $$
+
+로 쓴다. $f$가 단조 증가하는 Submodular 함수이고 선택 개수에 제한이 있을 때, 현재 집합에 대한 추가 이득이 가장 큰 항목을 하나씩 고르는 Greedy 선택은 최적해의 $(1-1/e)\approx63\%$ 이상을 보장한다. Token 길이가 제각각인 Budget 제약에서는 이득을 길이로 나눈 값으로 고르는 변형을 쓰며 보장 비율은 달라진다.
+
+MMR(Maximal Marginal Relevance) 같은 방법은 관련성과 다양성을 함께 고려한다.
+
+$$ \operatorname{MMR}(d_i)= \lambda\operatorname{sim}(d_i,q) -(1-\lambda) \max_{d_j\in S}\operatorname{sim}(d_i,d_j) $$
+
+이미 선택된 문서와 지나치게 유사한 문서는 우선순위를 낮춘다. MMR은 이 Greedy 선택에서 매번 남은 후보 중 점수가 가장 높은 문서를 고르는 방식이므로 Submodular 이득을 근사하는 한 형태로 볼 수 있다.
+
+### 8.3 Context Explosion {#sec-agent-context-explosion}
+
+매번 이전 대화 전체를 다시 전달한다고 가정하자.
+
+초기 Context 길이가 $C_0$, Step마다 추가되는 Token이 $m$이라면,
+
+$$ C_t=C_0+tm $$
+
+총 $T$번의 모델 호출에 전달되는 Input Token은,
+
+$$ \boxed{ N_{\text{input}} = TC_0+\frac{mT(T-1)}2 } $$
+
+즉, Context를 관리하지 않으면 누적 입력량이 $O(T^2)$로 증가한다.
+
+#### 긴 Context의 품질 저하
+
+Context를 관리하는 이유는 비용만이 아니다. Context가 길어지면 모델이 앞부분이나 뒷부분보다 중간에 놓인 정보를 덜 활용하는 현상이 보고되었고(Lost in the Middle, Liu et al., 2023), 정답과 관련 없는 내용이 늘어날수록 같은 정보를 두고도 성능이 떨어진다는 관찰도 있다. 이를 흔히 Context Rot이라고 부르지만 정립된 학술 용어는 아니다. 정답 위치에 따른 정확도가 앞쪽과 뒤쪽은 높고 중간에서 낮은 U자 모양이 되는 것이 전형적인 결과이며, 모델과 Context 길이에 따라 정도가 다르다.
+
+이 현상은 Context Isolation([@sec-agent-context-engineering])과 하위 Agent 분리([@sec-mas-multi-agent-orchestration-architecture])에 품질 측면의 근거를 준다. Token 비용이 문제가 되지 않아도, 하위 Agent가 필요한 정보만 가진 짧은 Context에서 일하도록 나누면 중요한 정보가 긴 기록 중간에 묻히는 위험이 줄어든다.
+
+### 8.4 Context Engineering의 대표적인 방법 {#sec-agent-context-engineering}
+
+| 방법                     | 핵심 원리                   |
+| ---------------------- | ----------------------- |
+| Context Pruning        | 불필요한 메시지 제거             |
+| Compaction             | 이전 작업 기록 요약             |
+| Retrieval              | 현재 작업과 관련된 정보만 검색       |
+| Context Isolation      | Agent마다 독립적인 Context 유지 |
+| Structured State       | 자연어 대신 상태를 구조화          |
+| Artifact Reference     | 파일 내용 대신 참조 전달          |
+| Progressive Disclosure | 필요한 Tool이나 Skill만 로드    |
+| Prefix Optimization    | 공통 Prefix의 Cache 재사용    |
+
+코딩 Agent의 Context를 관리한다면 전체 Repository를 매번 입력하는 대신 파일 검색, AST, Symbol Index, Git Diff 등을 활용할 수 있다.
+
+[@sec-serving-engine]의 Prefix Caching과도 직접 연결된다.
+
+공통 System Prompt와 Tool Schema를 안정적인 Prefix로 유지하고 변경되는 Task State를 뒤쪽에 배치하면 Serving Engine이 기존 KV Cache를 재사용하기 쉬워진다.
+
+## 핵심 정리
+
+이 장의 핵심 수식은 다음과 같다.
+
+**① Constrained Decoding**
+
+$$ z'_{t,i}= \begin{cases} z_{t,i}&i\in A_t\\ -\infty&i\notin A_t \end{cases} $$
+
+현재 Grammar 상태에서 허용되는 Token 집합 $A_t$ 밖의 Logit을 $-\infty$로 바꾼 뒤 Softmax와 Sampling을 수행하므로, 출력은 항상 Schema 형식을 지킨다. 허용된 Token의 확률은 $p'_{t,i}=p_{t,i}/Z_t$($Z_t$는 허용 Token의 원래 확률 합)로 재정규화되고, Token마다 적용하는 Mask는 유효한 시퀀스로 한정한 조건부 확률과 다를 수 있다.
+
+**② Agent Loop**
+
+$$ \text{Observe} \rightarrow \text{Decide} \rightarrow \text{Act} \rightarrow \text{Observe} $$
+
+LLM이 다음에 실행할 Tool을 동적으로 선택하고, 실제 실행은 Agent Runtime이 맡는다. 최대 실행 횟수와 Timeout 같은 종료 조건이 필요하다.
+
+**③ Agent Policy와 History**
+
+$$ a_t\sim\pi_\theta(a|h_t),\ \ h_t=(o_0,a_0,o_1,\ldots,o_t) $$
+
+Agent는 환경의 전체 상태 대신 관측 기록 $h_t$를 보고 행동을 고르는 POMDP로 모델링할 수 있고, $h_t$를 압축하고 관리하는 문제가 Context Engineering이다.
+
+**④ MCP의 Tool 호출 흐름**
+
+$$ \text{tools/list} \rightarrow \text{Context} \rightarrow \text{Tool 호출 생성} \rightarrow \text{tools/call} \rightarrow \text{Tool 출력} $$
+
+MCP는 Tool Calling을 대체하지 않고 Tool 목록을 얻고 실행을 요청하는 Runtime 쪽 연결을 표준화하며, 연결한 Server가 많을수록 Tool Schema가 Context에서 차지하는 비중이 커진다($n_{\text{tool}}c_{\text{tool}}$ Token). 모델이 고칠 수 있는 오류는 `isError: true` 결과로 구체적인 수정 방법과 함께 돌려준다.
+
+**⑤ Event Sourcing**
+
+$$ s_t= \operatorname{Reduce}(s_0,e_1,\ldots,e_t) $$
+
+현재 State 대신 모든 변경 Event를 저장하면 실패 원인 분석, 감사, Checkpoint 복구에 유용하지만 LLM 출력의 재생성까지 보장하지는 않는다.
+
+**⑥ Context 누적량**
+
+$$ N_{\text{input}} = TC_0+\frac{mT(T-1)}2 $$
+
+매 호출에 이전 대화 전체를 다시 전달하면 누적 입력 Token이 $O(T^2)$로 증가한다. Tool 정의 $n_{\text{tool}}c_{\text{tool}}$ Token은 $C_0$에 들어가 이 값을 키운다.
+
+**⑦ Context Selection**
+
+$$ \max_x\sum_i u_ix_i\quad\text{s.t.}\quad\sum_i l_ix_i\le B,\ x_i\in\{0,1\} $$
+
+Context Budget 안에서 정보 가치의 합을 최대로 만드는 0-1 Knapsack 문제이고, 중복을 고려하면 Greedy 선택이나 MMR로 근사한다.
+
+## 이해도 확인
+
+**1. LLM과 Agent의 가장 중요한 차이는?**
+
+- Agent는 반드시 더 큰 모델을 사용한다.
+- Agent는 외부 환경과 반복적으로 상호작용할 수 있다.
+- Agent는 Transformer를 사용하지 않는다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Agent는 외부 환경과 반복적으로 상호작용할 수 있다.
+
+해설([@sec-agent-llm-agent]): Agent는 LLM을 의사결정 엔진으로 사용하면서 외부 환경과 반복적으로 상호작용하는 시스템이다.
+
+:::
+
+**2. 허용 Token이 `up`(원래 확률 0.40)과 `down`(0.10)뿐이고 나머지 Token(`upgrade` 0.35 등)의 확률 합이 0.50이다. 허용되지 않는 Token의 Logit을 $-\infty$로 바꾼 뒤 Softmax를 다시 계산하면 `up`의 확률은?**
+
+- 0.40
+- 0.80
+- 0.50
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 0.80
+
+해설([@sec-agent-structured-output]): 허용 Token의 원래 확률 합이 $Z_t=0.40+0.10=0.50$이고, 재정규화된 확률은 $p'_{t,i}=p_{t,i}/Z_t$이므로 `up`은 $0.40/0.50=0.80$, `down`은 0.20이 된다. Mask를 적용해도 허용 Token 사이의 비율은 유지된다.
+
+:::
+
+**3. `"strict": True`로 Tool Schema를 강제해 모든 호출이 JSON Schema를 만족하게 만들었다. 그래도 별도로 필요한 것은?**
+
+- 형식 검증만 있으면 충분하므로 추가 검증은 필요 없다.
+- 올바른 도구를 골랐는지 확인하는 의미 검증과 실행 권한을 확인하는 권한 검증
+- Vocabulary 크기를 줄이는 Tokenizer 교체
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 올바른 도구를 골랐는지 확인하는 의미 검증과 실행 권한을 확인하는 권한 검증
+
+해설([@sec-agent-tool-calling]): JSON Schema를 만족한다는 것과 올바른 도구를 선택했다는 것은 별개의 문제이므로 형식 검증, 의미 검증, 권한 검증이 모두 필요하다.
+
+:::
+
+**4. 실제 Agent를 MDP보다 POMDP로 모델링하는 경우가 많은 이유는?**
+
+- Agent는 환경의 전체 상태를 알 수 없고 관측값과 이전 행동 기록만 볼 수 있기 때문이다.
+- Reward가 항상 0이기 때문이다.
+- Policy를 사용하지 않기 때문이다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Agent는 환경의 전체 상태를 알 수 없고 관측값과 이전 행동 기록만 볼 수 있기 때문이다.
+
+해설([@sec-agent-agent]): Repository 전체를 항상 Context에 넣을 수 없고 외부 시스템의 내부 상태도 알 수 없으므로, Agent는 상태 $s_t$ 대신 관측값 $o_t$와 History $h_t$를 보고 행동을 선택한다.
+
+:::
+
+**5. 최소 Agent Runtime 구현에서 `run_agent` 루프가 정상적으로 값을 반환하는 조건은?**
+
+- 모델 응답에 `function_call`이 하나도 없을 때
+- `max_steps` 번째 반복에 도달했을 때
+- Tool 실행 결과가 0일 때
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 모델 응답에 `function_call`이 하나도 없을 때
+
+해설([@sec-agent-agent-runtime]): 응답에 Tool 호출이 없으면 최종 답변으로 보고 `output_text`를 반환하고, `max_steps` 안에 끝나지 않으면 `RuntimeError`를 일으켜 무한 Loop를 막는다.
+
+:::
+
+**6. MCP Server가 제공하는 Tool을 Agent가 사용할 때 모델에게는 무엇이 전달되는가?**
+
+- Host가 `tools/list`로 받은 `name`, `description`, `inputSchema`를 `tools` 목록과 같은 형식으로 바꿔 Context에 넣는다.
+- Server의 소스 코드 전체가 Context에 들어간다.
+- 모델이 Server에 직접 JSON-RPC 요청을 보낸다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: Host가 `tools/list`로 받은 `name`, `description`, `inputSchema`를 `tools` 목록과 같은 형식으로 바꿔 Context에 넣는다.
+
+해설([@sec-agent-mcp-a2a]): 모델이 Tool 호출을 생성하면 Host가 그것을 `tools/call` 요청으로 바꿔 Server에 보내고 결과를 Tool 출력으로 Context에 돌려준다. 그래서 연결한 Tool이 많을수록 Tool Schema가 Context에서 차지하는 비율이 커진다.
+
+:::
+
+**7. Tool 정의 하나가 250 Token(가정값)이고 Tool 40개를 매 호출의 Context에 넣는다. 호출을 10번 하는 동안 Tool 정의만으로 입력되는 Token의 총합은?**
+
+- 10,000 Token
+- 25,000 Token
+- 100,000 Token
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 100,000 Token
+
+해설([@sec-agent-tool-design-mcp]): 매 호출에 더해지는 Tool 정의 Token은 $n_{\text{tool}}c_{\text{tool}}=40\times250=10{,}000$이고, 호출마다 Context에 다시 들어가므로 10번이면 100,000 Token이다. 이 값은 [@sec-agent-context-explosion]의 초기 Context $C_0$에 포함된다.
+
+:::
+
+**8. 초기 Context가 2,000 Token이고 호출마다 500 Token이 추가된다. 매번 이전 대화 전체를 다시 전달하면서 10번 호출할 때 입력 Token의 총합은?**
+
+- 20,000 Token
+- 42,500 Token
+- 45,000 Token
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 42,500 Token
+
+해설([@sec-agent-context-explosion]): $C_0=2{,}000$, $m=500$, $T=10$이므로 $N_{\text{input}}=TC_0+mT(T-1)/2$에 대입하면 10 × 2,000 + 500 × 10 × 9 / 2 = 20,000 + 22,500 = 42,500이다.
+
+:::
+
+**9. 두 Agent가 같은 작업 Row를 version 7로 읽은 뒤 각각 수정해서 쓰면 한쪽 변경이 덮어써진다. Optimistic Concurrency Control은 이를 어떻게 막는가?**
+
+- `WHERE id = $1 AND version = $2` 조건으로 갱신해서, 영향을 받은 Row가 0개이면 다른 Agent가 먼저 바꾼 것으로 보고 최신 상태를 다시 읽는다.
+- 모든 Agent가 같은 Context를 공유하도록 KV Cache를 합친다.
+- 갱신할 때마다 모든 Agent를 종료시킨다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: `WHERE id = $1 AND version = $2` 조건으로 갱신해서, 영향을 받은 Row가 0개이면 다른 Agent가 먼저 바꾼 것으로 보고 최신 상태를 다시 읽는다.
+
+해설([@sec-agent-shared-state-race-condition]): 이것은 AI 모델의 문제가 아니라 분산 시스템의 동시성 문제이고, Version 조건이 맞지 않으면 갱신이 일어나지 않으므로 Lost Update를 막을 수 있다.
+
+:::
+
+**10. Prefix Cache를 재사용하기 쉽게 Context를 배치하는 방법은?**
+
+- 공통 System Prompt와 Tool Schema를 안정적인 Prefix로 앞에 두고, 변경되는 Task State를 뒤쪽에 배치한다.
+- 매 호출마다 Tool Schema의 순서를 바꾼다.
+- 변경되는 Task State를 Context 맨 앞에 둔다.
+
+::: {.callout-tip collapse="true" title="정답과 해설"}
+정답: 공통 System Prompt와 Tool Schema를 안정적인 Prefix로 앞에 두고, 변경되는 Task State를 뒤쪽에 배치한다.
+
+해설([@sec-agent-context-engineering]): Prefix가 같아야 Serving Engine이 기존 KV Cache를 재사용할 수 있으므로, 바뀌는 내용은 뒤쪽에 두어 앞부분을 안정적으로 유지해야 한다.
+
+:::
+
+## 실습 프로젝트
+
+### 과제 1. Tool Calling Agent 확장
+
+- 목표: 최소 Agent Runtime에 Tool을 하나 더해 모델이 Tool을 고르고 인자를 채우는 과정을 로그로 확인하고, 형식 검증과 종료 조건이 동작하는지 점검한다.
+- 준비물: Python 3, `openai`, `pydantic` 패키지, API Key와 `AGENT_MODEL` 환경 변수. 설치와 실행은 [@sec-agent-agent-runtime]의 코드를 따른다.
+- 단계: [@sec-agent-agent-runtime]의 `run_agent`에 두 번째 Tool(예: 곱셈 `multiply`)을 `tools` 목록, Pydantic 인자 모델과 `TOOLS` 실행 목록에 추가한다. 호출마다 Tool 이름과 인자를 출력한다. `max_steps`를 1로 낮춰 `RuntimeError`가 일어나는 조건과, 존재하지 않는 Tool 이름이나 잘못된 인자가 들어올 때 오류가 Tool 출력으로 돌아가는 동작을 확인한다.
+- 확인할 결과: "12.5 + 30과 3 x 4를 각각 계산해 줘"에 모델이 두 Tool을 모두 호출하는 로그, `max_steps=1`에서 `RuntimeError`가 발생하는 결과, 잘못된 인자에 대한 Pydantic 오류가 `function_call_output`으로 돌아가는 결과
+
+### 과제 2. Context 누적 입력량 측정
+
+- 목표: Agent Loop에서 호출마다 입력 Token이 누적되는 양을 측정하고 [@sec-agent-context-explosion]의 식과 비교한다.
+- 준비물: 과제 1의 Agent. 호출마다 응답의 `usage.input_tokens`를 읽을 수 있는 환경
+- 단계: `run_agent`에서 `client.responses.create` 호출마다 입력 Token 수를 리스트에 기록한다. Tool 호출이 여러 번 일어나도록 질문을 만들고, 첫 호출의 입력을 $C_0$, 이후 호출 사이의 평균 증가량을 $m$으로 잡아 $TC_0+mT(T-1)/2$를 계산한다. 이전 메시지를 요약해 `messages`를 줄이는 Compaction을 직접 넣고 같은 질문으로 누적량을 다시 측정한다.
+- 확인할 결과: 호출 횟수별 입력 Token 표와 식의 예측값 비교, Compaction을 넣기 전후의 누적 입력 Token 차이
+
+### 과제 3. MCP Server 작성과 Tool 정의 Token 측정
+
+- 목표: [@sec-agent-tool-design-mcp]의 MCP Server를 작성해 `tools/list`와 `tools/call`의 응답을 확인하고, Tool 개수에 따라 Tool 정의가 차지하는 Token 양이 어떻게 늘어나는지 측정한다.
+- 준비물: Python 3.10 이상, `uv`, Python MCP SDK 2.0.0 이상(`uv add "mcp[cli]"`)
+- 단계: [@sec-agent-tool-design-mcp]의 `server.py`를 작성하고 `Client`로 Tool 목록과 정상 호출, 존재하지 않는 이름으로 한 오류 호출을 실행한다. 같은 형태의 Tool을 5개, 20개, 50개로 늘려 등록하고 `list_tools()` 결과를 JSON 문자열로 바꿔 길이를 잰다. 과제 1의 Agent에 이 Tool 정의를 넣을 수 있다면 `usage.input_tokens`로 Token 수를 직접 잰다. 오류 메시지를 `Error: invalid request`로 바꾼 버전과 올바른 이름 목록을 포함한 버전을 비교한다.
+- 확인할 결과: 정상 호출의 `structured_content`와 오류 호출의 `is_error=True` 출력, Tool 개수별 정의 길이 표와 $n_{\text{tool}}c_{\text{tool}}$ 식의 비교, 두 오류 메시지에서 모델이 다음 호출을 고치는 정도의 차이
+
+## 참고 자료
+
+### 핵심 논문
+
+**[ReAct: Synergizing Reasoning and Acting in Language Models](https://arxiv.org/abs/2210.03629)**
+
+2022 · Yao et al.
+
+Reasoning과 Acting을 결합한 Agent 패턴을 제안한 논문이다.
+
+**[Toolformer: Language Models Can Teach Themselves to Use Tools](https://arxiv.org/abs/2302.04761)**
+
+2023 · Schick et al.
+
+모델이 Tool 사용 능력을 스스로 학습하는 방법을 다룬다.
+
+**[Reflexion: Language Agents with Verbal Reinforcement Learning](https://arxiv.org/abs/2303.11366)**
+
+2023 · Shinn et al.
+
+언어적 Feedback과 Memory로 Agent가 시행착오를 개선하는 방법을 다룬다.
+
+**[Tree of Thoughts: Deliberate Problem Solving with Large Language Models](https://arxiv.org/abs/2305.10601)**
+
+2023 · Yao et al.
+
+탐색 기반으로 문제를 푸는 방법을 제안한 논문이다.
+
+**[Generative Agents: Interactive Simulacra of Human Behavior](https://arxiv.org/abs/2304.03442)**
+
+2023 · Park et al.
+
+Memory, Reflection, Planning을 갖춘 Agent의 구조를 보여 준다.
+
+**[MemGPT: Towards LLMs as Operating Systems](https://arxiv.org/abs/2310.08560)**
+
+2023 · Packer et al.
+
+계층적인 Context와 Memory를 관리하는 방법을 제안한 논문이다.
+
+**[Language Agent Tree Search Unifies Reasoning Acting and Planning in Language Models](https://arxiv.org/abs/2310.04406)**
+
+2023 · Zhou et al.
+
+Agent와 Tree Search를 결합한 방법을 제안한 논문이다.
+
+**[Efficient Guided Generation for Large Language Models](https://arxiv.org/abs/2307.09702)**
+
+2023 · Willard and Louf
+
+문법과 정규 표현식을 유한 상태 기계로 바꿔 Vocabulary 위에 Index를 만드는 Constrained Decoding 방법과 Outlines 라이브러리를 소개한다.
+
+**[XGrammar: Flexible and Efficient Structured Generation Engine for Large Language Models](https://arxiv.org/abs/2411.15100)**
+
+2024 · Dong et al.
+
+문맥과 무관하게 판정되는 Token의 Mask를 미리 계산해 Constrained Decoding의 실행 중 부담을 줄이는 Engine이다.
+
+**[Let Me Speak Freely? A Study on the Impact of Format Restrictions on Performance of Large Language Models](https://arxiv.org/abs/2408.02442)**
+
+2024 · Tam et al.
+
+JSON·XML 같은 출력 형식 제한이 추론 성능에 주는 영향을 비교한 연구다.
+
+### 공식 문서와 코드
+
+| 자료 | 학습 목적 |
+| --- | --- |
+| [Model Context Protocol](https://modelcontextprotocol.io/) | MCP 사양과 Server 작성 |
+| [A2A Protocol](https://a2a-protocol.org/) | A2A 사양과 Agent Card, Task 상태 |
+| [MCP 사양: Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) | Tool 정의 Field, 결과, 오류 처리, 보안 고려 사항 |
+| [MCP: Build an MCP server](https://modelcontextprotocol.io/docs/develop/build-server) | Python MCP SDK로 Server 작성 |
+| [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) | `json_schema` 응답 형식과 지원 Schema 제한 |
+| [OpenAI Function calling](https://developers.openai.com/api/docs/guides/function-calling) | `tool_choice`, 병렬 호출, Strict 모드, 함수 정의 권장 사항 |
+| [Anthropic Structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) | `output_config.format`, Strict Tool 사용, Schema 제한과 Grammar Cache |
+| [Anthropic Tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview) | Tool 호출 흐름, `tool_choice`, Tool 사용 System Prompt의 Token 수 |
+| [vLLM Structured Outputs](https://docs.vllm.ai/en/latest/features/structured_outputs/) | Self-hosting에서 쓰는 Constrained Decoding Backend와 요청 파라미터 |
+
+### 더 읽을거리
+
+| 자료 | 학습 목적 |
+| --- | --- |
+| [MCP의 Agentic AI Foundation 기증 발표](https://www.anthropic.com/news/donating-the-model-context-protocol-and-establishing-of-the-agentic-ai-foundation) | MCP의 관리 주체 변화 |
+| [A2A의 AAIF 합류 발표](https://aaif.io/blog/a2a-joins-aaif) | A2A의 관리 주체 변화 |
+| [Writing effective tools for agents (Anthropic)](https://www.anthropic.com/engineering/writing-tools-for-agents) | Tool 선택, 이름, 설명, 결과 길이, 오류 메시지 설계 |
