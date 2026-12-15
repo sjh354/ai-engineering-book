@@ -51,7 +51,7 @@ Reasoning 모델은 이 계산을 바꾼다. [@sec-infer-reasoning-cost]에서 �
 
 Streaming 화면은 요청이 나갔지만 응답이 시작되지 않은 상태, Token이 도착하는 상태, 완료된 상태, 오류 상태를 구분해야 한다. Vercel의 AI SDK `useChat`은 이 네 상태를 `status`의 `submitted`, `streaming`, `ready`, `error`로 제공한다(2026년 12월 기준 ai-sdk.dev 문서. 예전 문서의 `isLoading` 불리언은 이 구분이 없다). 문서는 `stop()`을 `submitted`나 `streaming`일 때, `regenerate()`를 `ready`나 `error`일 때 보여 주라고 안내한다.
 
-```tsx
+```typescript
 const { messages, status, stop, regenerate, error } = useChat();
 
 const canStop = status === "submitted" || status === "streaming";
@@ -232,7 +232,7 @@ Malte Ubl은 Google의 설계 문서(Design Doc)를 설명한 글에서 설계 �
 
 LLM 기능의 설계 문서에는 일반 소프트웨어의 항목에 더해 아래 항목이 필요하다.
 
-```text
+```default
 1. 문제와 사용자: 누가 어떤 일을 하는가, 지금은 어떻게 하는가
 2. 목표와 비목표: 성공 기준(수치)과 이번에 하지 않을 것
 3. 품질 정의: 정답의 기준, 평가 세트의 출처와 크기, 채점 방식

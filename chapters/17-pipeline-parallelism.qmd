@@ -303,7 +303,9 @@ viewof eff_v = Inputs.radio([1, 2, 4, 8], {value: 1, label: "Virtual Pipeline De
 }
 ```
 
-Stage 균등 분할, 통신 비용 무시, 이상적인 스케줄 기준.
+::: {.figure-caption}
+Stage 균등 분할, 통신 비용 무시, 이상적인 스케줄 기준
+:::
 
 ### 3.2 Microbatch는 많을수록 좋을까?
 
@@ -365,7 +367,9 @@ viewof mstar_t0 = Inputs.range([0, 20], {value: 5, step: 0.5, label: "고정 시
 }
 ```
 
-$k=1$ ms/Sample, 통신 시간 무시, $m$은 2의 거듭제곱만 비교한다.
+::: {.figure-caption}
+$k=1$ ms/Sample, 통신 시간 무시, $m$은 2의 거듭제곱만 비교
+:::
 
 $t_0=0$이면 $m$이 클수록 Step 시간이 줄어 가능한 최대값이 최적이다. $t_0=5$ ms, PP=8, $B_r=256$이면 $m=16$일 때 $(16+7)(5+16)=483$ ms로 최소가 되고, $m=32$는 507 ms, $m=8$은 555 ms다. $t_0$가 클수록 최적 $m$이 왼쪽으로 이동한다.
 
@@ -381,7 +385,9 @@ GPipe는 모든 Microbatch의 Forward를 먼저 실행하고, 이후 모든 Back
 ppTimeline(ppSimulate(4, 4, "gpipe"))
 ```
 
-시각화를 위해 Forward와 Backward 시간이 동일하다고 가정했다.
+::: {.figure-caption}
+시각화를 위해 Forward와 Backward 시간이 동일하다고 가정
+:::
 
 GPipe는 구현하기 쉽고 Gradient Accumulation과 자연스럽게 결합된다.
 
@@ -428,7 +434,9 @@ GPipe에서는 모든 Forward가 끝날 때까지 Backward가 시작되지 않�
 }
 ```
 
+::: {.figure-caption}
 파란 점: Forward에서 생성 / 주황 점: Backward에서 해제
+:::
 
 Microbatch 하나에 필요한 Activation Memory가 $A_i$라면,
 
@@ -471,7 +479,11 @@ viewof cmp_comm = Inputs.range([0, 1], {value: 0, step: 0.1, label: "Stage 경�
 }
 ```
 
-$t_f=t_b=1$ Slot 기준이다. 전송 시간을 0보다 크게 두면 전송이 끝날 때까지 송신 GPU도 다음 연산을 시작하지 않는 단순 모델로 계산한다. 통신이 연산과 겹치지 않을 때 Efficiency가 어떻게 낮아지는지 보기 위한 설정이며, [@sec-mdp-overlap-pp]에서 이 효과를 다룬다.
+::: {.figure-caption}
+$t_f=t_b=1$ Slot 기준
+:::
+
+전송 시간을 0보다 크게 두면 전송이 끝날 때까지 송신 GPU도 다음 연산을 시작하지 않는 단순 모델로 계산한다. 통신이 연산과 겹치지 않을 때 Efficiency가 어떻게 낮아지는지 보기 위한 설정이며, [@sec-mdp-overlap-pp]에서 이 효과를 다룬다.
 
 여기서 굉장히 중요한 사실이 있다.
 
@@ -538,7 +550,11 @@ viewof mem_a = Inputs.range([0.05, 2], {value: 0.5, step: 0.05, label: "Microbat
 }
 ```
 
-Activation만 계산하며 Parameter, Optimizer State, 통신 버퍼는 제외한다. "Stage Activation 고정"에서는 입력값을 Microbatch 하나가 Stage 하나에서 만드는 Activation으로, "모델 전체 Activation 고정"에서는 Microbatch 하나가 모델 전체 Layer에서 만드는 Activation으로 보고 Stage당 값을 입력값의 $1/P$로 둔다.
+::: {.figure-caption}
+Parameter, Optimizer State, 통신 버퍼를 제외하고 Activation만 계산
+:::
+
+"Stage Activation 고정"에서는 입력값을 Microbatch 하나가 Stage 하나에서 만드는 Activation으로, "모델 전체 Activation 고정"에서는 Microbatch 하나가 모델 전체 Layer에서 만드는 Activation으로 보고 Stage당 값을 입력값의 $1/P$로 둔다.
 
 "모델 전체 Activation 고정"을 고른 뒤 Pipeline Stage 수를 바꿔 보면, $m\ge P$인 동안 1F1B의 GPU 0 막대는 입력값 그대로 변하지 않는다. 이 결과의 이유와 실제 크기는 [@sec-pp-transformer-activation]에서 계산한다.
 
@@ -727,7 +743,11 @@ viewof il_v = Inputs.radio(new Map([["1F1B (VPP=1)", 1], ["Interleaved 1F1B (VPP
 }
 ```
 
-$t_f=t_b=1$ Slot, 통신 시간 0 가정. 블록 안의 숫자는 Microbatch 번호이고, VPP=2에서는 블록 하나가 Chunk 하나($1/2$ Slot)다. 진한 색은 Chunk 0(Stage 0\~3), 연한 색은 Chunk 1(Stage 4\~7)이다.
+::: {.figure-caption}
+$t_f=t_b=1$ Slot, 통신 시간 0 가정
+:::
+
+블록 안의 숫자는 Microbatch 번호이고, VPP=2에서는 블록 하나가 Chunk 하나($1/2$ Slot)다. 진한 색은 Chunk 0(Stage 0\~3), 연한 색은 Chunk 1(Stage 4\~7)이다.
 
 같은 Microbatch 8개를 처리하는 데 1F1B는 22 Slot, Interleaved 1F1B는 19 Slot이 걸린다. GPU당 연산 시간은 둘 다 16 Slot이므로 Bubble은 6 Slot에서 3 Slot으로 절반이 된다.
 
@@ -775,7 +795,9 @@ $$ M_{\text{interleaved},0}\approx\frac{2(P-1)+(v-1)P+1}{v}A_0=P\left(1+\frac{P-
 }
 ```
 
-균등한 Stage와 이상적인 Interleaved Schedule을 가정한다.
+::: {.figure-caption}
+균등한 Stage와 이상적인 Interleaved Schedule을 가정
+:::
 
 ### 6.5 Interleaving의 단점 {#sec-pp-interleaving}
 
@@ -881,7 +903,9 @@ Weight Gradient인 $G_W$는 이전 Stage의 Backward 실행과 직접적인 의�
 }
 ```
 
-전체 스케줄이 아닌 Backward 의존성 단축을 설명하기 위한 부분 타임라인.
+::: {.figure-caption}
+전체 스케줄이 아닌 Backward 의존성 단축을 설명하기 위한 부분 타임라인
+:::
 
 이것이 Zero Bubble Pipeline Parallelism의 핵심 아이디어다.
 
@@ -973,7 +997,11 @@ viewof zb_schedule = Inputs.radio(["1F1B", "ZB-H1"], {value: "ZB-H1", label: "Sc
 }
 ```
 
-$t_F=t_I=t_W=1$ Slot, 통신 시간 0 가정. 1F1B도 Backward를 $I$와 $W$로 나눠 그렸지만, 1F1B는 둘을 한 연산으로 실행하므로 $W$까지 끝난 뒤에 이전 Stage로 Gradient를 보낸다. 저장 Microbatch 수는 $W$가 끝나야 Microbatch 하나의 Activation이 모두 해제된다고 단순화해 센 값이다.
+::: {.figure-caption}
+$t_F=t_I=t_W=1$ Slot, 통신 시간 0 가정
+:::
+
+1F1B도 Backward를 $I$와 $W$로 나눠 그렸지만, 1F1B는 둘을 한 연산으로 실행하므로 $W$까지 끝난 뒤에 이전 Stage로 Gradient를 보낸다. 저장 Microbatch 수는 $W$가 끝나야 Microbatch 하나의 Activation이 모두 해제된다고 단순화해 센 값이다.
 
 같은 Microbatch 8개를 처리하는 데 1F1B는 33 Slot, ZB-H1은 27 Slot이 걸린다. GPU당 연산 시간은 24 Slot이므로 Bubble은 9 Slot에서 3 Slot으로 줄어든다. 1F1B에서는 Gradient가 Stage 하나를 거슬러 올라가는 데 $t_I+t_W$가 걸리지만 ZB-H1에서는 $t_I$만 걸린다. GPU 0의 Cooldown을 보면 1F1B에서 비어 있던 구간이 ZB-H1에서는 Gradient를 기다리지 않고 연속으로 실행되는 $I$와 $W$로 채워진다.
 
@@ -1023,7 +1051,9 @@ ZB-V는 GPU마다 두 개의 Stage를 V자 형태로 배치한 스케줄이다.
 }
 ```
 
-Stage 0→1→2→3→4→5→6→7. Stage 3과 4는 같은 GPU에 위치한다.
+::: {.figure-caption}
+Stage 0→1→2→3→4→5→6→7 순서이며 Stage 3과 4는 같은 GPU에 위치
+:::
 
 두 Chunk 모두 Forward를 수행하는 Model Chunk이며, 색은 Forward와 Backward가 아니라 Chunk를 구분한다. 첫 Stage와 마지막 Stage가 모두 GPU 0에 있으므로, 마지막 Stage에서 Loss를 계산한 직후 같은 GPU에서 통신 없이 Backward를 시작할 수 있다.
 
@@ -1139,23 +1169,23 @@ $A$는 Microbatch 하나의 Activation, $m$은 Microbatch 개수다. Naive PP는
 
 1. **GPipe**
 
-   Microbatching으로 여러 GPU의 동시 실행을 가능하게 함.
+   Microbatching으로 여러 GPU의 동시 실행을 가능하게 한다.
 
 2. **1F1B**
 
-   Backward를 일찍 실행하여 Activation Memory 문제 해결.
+   Backward를 일찍 실행하여 Activation Memory 문제를 해결한다.
 
 3. **Interleaved 1F1B**
 
-   Virtual Stage를 사용하여 Bubble 감소.
+   Virtual Stage를 사용하여 Bubble을 줄인다.
 
 4. **Zero Bubble**
 
-   Backward 자체를 분해하여 Critical Path 최적화.
+   Backward 자체를 분해하여 Critical Path를 최적화한다.
 
 5. **DualPipe**
 
-   DeepSeek-V3가 사용한 양방향 Pipeline. 양 끝에서 Microbatch를 동시에 넣고, Forward Chunk와 Backward Chunk의 연산과 통신을 서로 겹쳐 MoE의 All-to-All까지 숨긴다. Zero Bubble의 B/W 분리를 이어받는다. [@sec-pp-dualpipe]의 DualPipe 절에서 MoE 통신 Overlap과 함께 다룬다.
+   DeepSeek-V3가 사용한 양방향 Pipeline이다. 양 끝에서 Microbatch를 동시에 넣고, Forward Chunk와 Backward Chunk의 연산과 통신을 서로 겹쳐 MoE의 All-to-All까지 숨긴다. Zero Bubble의 B/W 분리를 이어받는다. [@sec-pp-dualpipe]의 DualPipe 절에서 MoE 통신 Overlap과 함께 다룬다.
 
 ### 9.2 DualPipe가 중요한 이유 {#sec-pp-dualpipe}
 
@@ -1192,7 +1222,9 @@ DualPipe는 양방향 Pipeline scheduling과 연산 분해를 이용해 MoE의 �
 }
 ```
 
-서로 다른 Microbatch의 독립적인 작업을 겹치는 원리의 단순화된 그림이다. 실제 DualPipe의 전체 scheduling trace는 아니다.
+::: {.figure-caption}
+서로 다른 Microbatch의 독립적인 작업을 겹치는 원리의 단순화된 그림이며 실제 DualPipe의 전체 scheduling trace가 아님
+:::
 
 ## 10. Activation Memory의 정량적 분석
 
@@ -1408,7 +1440,11 @@ viewof comm_bw = Inputs.radio(
 }
 ```
 
-BF16, Round-robin 배치, 전체 Hidden State 전송 기준. Latency와 통신 중첩은 제외했다. 대역폭 선택지는 400/800 Gb/s InfiniBand NIC와 H100/B200 NVLink의 GPU당 단방향 값이며, 실제 Effective Bandwidth는 Topology와 혼잡도에 따라 이보다 낮다.
+::: {.figure-caption}
+BF16, Round-robin 배치, 전체 Hidden State 전송 기준
+:::
+
+Latency와 통신 중첩은 제외했다. 대역폭 선택지는 400/800 Gb/s InfiniBand NIC와 H100/B200 NVLink의 GPU당 단방향 값이며, 실제 Effective Bandwidth는 Topology와 혼잡도에 따라 이보다 낮다.
 
 ### 11.4 PP는 왜 노드 사이에 배치하기 좋은가?
 
@@ -1476,7 +1512,11 @@ viewof mc_budget = Inputs.radio(new Map([
 }
 ```
 
-16 Bytes/Parameter, 균등 분할 가정. ZeRO-1은 Master Weight와 Adam State만 DP Group에 분할한다. FSDP Full Shard 값은 PP와 결합할 때 Step 동안 유지하는 Unsharded Parameter와 Gradient([@sec-mdp-fsdp-pp])를 넣지 않은 하한이다. Activation과 일시적인 All-Gather Memory는 제외했다. Memory Budget은 GPU 제품의 10진 GB 표기를 GiB로 환산한 근사값이다(예: H100 80 GB ≈ 74.5 GiB).
+::: {.figure-caption}
+16 Bytes/Parameter, 균등 분할 가정
+:::
+
+ZeRO-1은 Master Weight와 Adam State만 DP Group에 분할한다. FSDP Full Shard 값은 PP와 결합할 때 Step 동안 유지하는 Unsharded Parameter와 Gradient([@sec-mdp-fsdp-pp])를 넣지 않은 하한이다. Activation과 일시적인 All-Gather Memory는 제외했다. Memory Budget은 GPU 제품의 10진 GB 표기를 GiB로 환산한 근사값이다(예: H100 80 GB ≈ 74.5 GiB).
 
 실제 Peak Memory는 다음과 같이 계산해야 한다.
 
@@ -1935,7 +1975,9 @@ viewof vo_a = Inputs.range([0, 5], {value: 0.5, step: 0.1, label: "노출된 통
 }
 ```
 
-노출된 통신 비용을 2mv에 비례한다고 가정한 교육용 근사 모델이다.
+::: {.figure-caption}
+노출된 통신 비용을 2mv에 비례한다고 가정한 교육용 근사 모델
+:::
 
 통신 비용을 증가시켜 보면 VPP가 높을수록 항상 빠른 것은 아니라는 점을 확인할 수 있다.
 
@@ -2145,7 +2187,7 @@ $$ R\leq\frac{1}{\max_ic_i},\quad \eta_{\text{balance}}=\frac{\sum_ic_i}{P\max_i
 - 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
 - 확인할 결과: 단일 GPU 모델 대비 Gradient 오차, 스케줄별 Bubble 비율과 GPU별 Peak Activation Memory의 이론값 대비 실측값, Microbatch 수와 VPP를 바꿔 가며 측정한 Step 시간
 
-```text
+```default
 mini-pipeline/
 ├── models/
 │   ├── transformer.py

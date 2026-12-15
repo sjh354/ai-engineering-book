@@ -425,7 +425,11 @@ viewof vote_n = Inputs.radio([3, 5, 9, 15], {value: 5, label: "Agent 수", forma
 }
 ```
 
-각 Agent의 정답 여부가 독립적이며 이진 정답 문제라고 가정한다. 실제 LLM에서는 오류가 서로 상관될 수 있다.
+::: {.figure-caption}
+각 Agent의 정답 여부가 독립적인 이진 정답 문제라는 가정
+:::
+
+실제 LLM에서는 오류가 서로 상관될 수 있다.
 
 개별 Agent의 정확도가 50%보다 낮다면 Majority Voting이 오히려 정확도를 떨어뜨릴 수 있다. 이 식은 Condorcet Jury Theorem으로 알려진 결과이며, 이진 문제에서 $p>0.5$이면 독립적인 투표자 수가 늘수록 다수결 정확도가 1에 가까워진다는 내용이다.
 
@@ -463,7 +467,11 @@ simCards([
 ])
 ```
 
-평균 추정의 분산 관점에서 계산한 유효 표본 크기다. Majority Voting 정확도 자체를 계산하는 공식은 아니다.
+::: {.figure-caption}
+평균 추정의 분산 관점에서 계산한 유효 표본 크기
+:::
+
+Majority Voting 정확도 자체를 계산하는 공식은 아니다.
 
 상관이 Voting 정확도를 직접 얼마나 깎는지는 Beta-Binomial 모델로 계산할 수 있다. 문제마다 Agent의 정답 확률이 평균 $p$인 Beta 분포에서 뽑히고, 같은 문제에서는 모든 Agent가 그 확률로 독립적으로 답한다고 가정하면 Agent 사이 정답 여부의 상관이 $\rho=1/(a+b+1)$(Beta의 두 모수 $a,b$)이 된다. $p=0.7$일 때 결과는 다음과 같다.
 
@@ -627,7 +635,11 @@ viewof amdahl_c = Inputs.range([0, 10], {value: 2, step: 0.1, label: "Agent당 �
 }
 ```
 
-API Rate Limit과 GPU 자원 경합은 제외한 계산이다. 조정 비용 $c$를 0으로 두면 Amdahl 식과 같아진다.
+::: {.figure-caption}
+API Rate Limit과 GPU 자원 경합을 제외한 계산
+:::
+
+조정 비용 $c$를 0으로 두면 Amdahl 식과 같아진다.
 
 ### 4.3 Task Decomposition에서 중요한 기준 {#sec-mas-decomposition-criteria}
 
@@ -869,7 +881,9 @@ viewof router_mu = Inputs.range([0, 1], {value: 0.20, step: 0.01, label: "지연
 }
 ```
 
-품질·비용·지연 시간은 알고리즘 설명을 위한 가상의 정규화된 값이다.
+::: {.figure-caption}
+품질·비용·지연 시간은 알고리즘 설명을 위한 가상의 정규화된 값
+:::
 
 실무에서 가장 흔한 비용 절감 방식은 Cascade다. 작은 모델이 먼저 답하고, 신뢰도가 낮거나 검증(Unit Test, Schema 검사 등)에 실패하면 큰 모델로 넘긴다(FrugalGPT, 2023). 작은 모델 비용이 $C_{\text{small}}$, 큰 모델 비용이 $C_{\text{large}}$, 작은 모델의 답이 통과되는 비율이 $q_{\text{accept}}$이면 기대 비용은,
 
@@ -924,7 +938,11 @@ viewof comm_m = Inputs.range([100, 4000], {value: 500, step: 100, label: "메시
 }
 ```
 
-각 연결에서 한 번씩 메시지를 전달하는 경우다. 실제 API 과금량은 Context 재사용 및 메시지 구성에 따라 달라진다.
+::: {.figure-caption}
+각 연결에서 한 번씩 메시지를 전달하는 경우
+:::
+
+실제 API 과금량은 Context 재사용 및 메시지 구성에 따라 달라진다.
 
 GPU 통신과 다른 점은 Agent 메시지를 수신한 뒤 LLM이 다시 처리해야 할 수 있다는 것이다.
 
@@ -1702,7 +1720,11 @@ Multi-Agent가 더 많은 Token과 추론 시간을 사용해서 성능이 좋�
 ```
 
 
-가상의 실험 결과다. 비용은 낮고 성공률은 높은 방향이 좋다. 실제 성능은 반드시 동일한 평가 환경에서 측정해야 한다.
+::: {.figure-caption}
+가상의 실험 결과
+:::
+
+비용은 낮고 성공률은 높은 방향이 좋다. 실제 성능은 반드시 동일한 평가 환경에서 측정해야 한다.
 
 회색 막대는 각 구성을 작업 100개로 평가했다고 가정한 95% 신뢰 구간이다. D(72%)와 E(74%)의 구간은 대부분 겹치므로, 이 정도 평가 규모로는 Shared Memory가 성공률을 올렸다고 말할 수 없다. Frontier 위의 점이라도 바로 옆 점과 구간이 겹치면, [@sec-mas-ablation-study]의 Paired 비교와 반복 실행으로 차이를 다시 확인해야 한다.
 
@@ -1917,7 +1939,7 @@ $k$번 모두 성공할 확률은 $p^k$로 빠르게 줄어들고, 성공 1건�
 
 #### 프로젝트 구조
 
-```text
+```default
 mini-swarm/
 ├── agents/
 │   ├── base.py

@@ -45,6 +45,7 @@ outputs = model.generate(**inputs)
 반면 Model Serving은 여러 사용자의 추론 요청을 받아 제한된 컴퓨팅 자원 안에서 효율적으로 실행하고 결과를 전달하는 시스템이다.
 
 ```{mermaid}
+%%| fig-cap: 'Serving Engine의 개념적 아키텍처'
 flowchart LR
   C["Client"] -->|HTTP 요청| API["API Server"]
   API --> TOK["Tokenizer"]
@@ -60,7 +61,7 @@ flowchart LR
   API --> C
 ```
 
-Serving Engine의 개념적 아키텍처. 실제 프레임워크에서는 Scheduler와 Memory Manager 등이 하나의 엔진 프로세스에 통합되기도 한다.
+실제 프레임워크에서는 Scheduler와 Memory Manager 등이 하나의 엔진 프로세스에 통합되기도 한다.
 
 | 구성 요소            | 역할                  |
 | ---------------- | ------------------- |
@@ -201,7 +202,7 @@ CUDA Graph는 Capture 시점의 GPU 작업 및 메모리 주소 등에 의존하
 
 Continuous Batching에서는 매 iteration마다 Batch Size가 바뀐다.
 
-```
+```default
 Iteration 1: Batch Size 12
 Iteration 2: Batch Size 15
 Iteration 3: Batch Size  9
@@ -246,7 +247,7 @@ CUDA Graph는 Kernel Launch 비용을 줄이지만, 매 iteration마다 입력 T
 
 **vLLM**
 
-범용 고성능 LLM Serving Engine. 모델 호환성, 동적 스케줄링, 메모리 관리, 다양한 하드웨어 지원이 강점이다.
+범용 고성능 LLM Serving Engine이다. 모델 호환성, 동적 스케줄링, 메모리 관리, 다양한 하드웨어 지원이 강점이다.
 
 이 장은 2025년에 V0를 대체한 V1 엔진을 기준으로 한다. V1 Scheduler는 Prefill과 Decode를 구분하지 않고 요청마다 `num_computed_tokens`와 처리할 토큰 수를 정해 토큰 단위로 스케줄링하며([@sec-serve-unified-scheduler]의 Unified Scheduler와 같은 구조), Chunked Prefill과 Prefix Caching을 기본으로 켠다. V0 구조를 설명하는 자료와 구조가 다르므로 글의 작성 시점이 V1 이후인지 확인해야 한다. 이 절의 엔진 현황은 2026년 12월 기준이며 버전에 따라 바뀐다.
 
@@ -264,7 +265,7 @@ CUDA Graph는 Kernel Launch 비용을 줄이지만, 매 iteration마다 입력 T
 
 **TensorRT-LLM**
 
-NVIDIA GPU에 특화된 고성능 추론 라이브러리 및 Serving Stack. 하드웨어별 Kernel과 저정밀도 연산 최적화에 강점이 있다.
+NVIDIA GPU에 특화된 고성능 추론 라이브러리 및 Serving Stack이다. 하드웨어별 Kernel과 저정밀도 연산 최적화에 강점이 있다.
 
 [GitHub](https://github.com/NVIDIA/TensorRT-LLM) · [Documentation](https://nvidia.github.io/TensorRT-LLM/)
 
@@ -375,6 +376,7 @@ Context가 8,192인 요청 32개를 동시에 처리한다면 KV Cache만 32 GiB
 - **Over-reservation:** 미래에 생성할 토큰을 위해 현재 필요하지 않은 메모리까지 확보하는 문제
 
 ```{mermaid}
+%%| fig-cap: 'External Fragmentation을 보여 주는 그림'
 flowchart LR
   subgraph MEM["GPU KV 공간"]
     direction LR
@@ -385,7 +387,7 @@ flowchart LR
   D["새 요청<br/>4 Block 연속 필요"] -.->|"빈 Block은 5개지만<br/>연속되지 않아 할당 실패"| MEM
 ```
 
-위 그림은 External Fragmentation을 보여 준다. 빈 Block의 총합은 5개로 새 요청의 4 Block보다 많지만, 두 빈 구간이 떨어져 있어 연속 할당 방식으로는 받을 수 없다. PagedAttention은 Block을 물리적으로 흩어 놓아도 Block Table로 논리적 연속성을 만들 수 있으므로 이 문제를 없앤다.
+빈 Block의 총합은 5개로 새 요청의 4 Block보다 많지만, 두 빈 구간이 떨어져 있어 연속 할당 방식으로는 받을 수 없다. PagedAttention은 Block을 물리적으로 흩어 놓아도 Block Table로 논리적 연속성을 만들 수 있으므로 이 문제를 없앤다.
 
 PagedAttention 논문은 기존 시스템이 KV Cache 메모리의 60\~80%를 단편화와 과다 예약으로 낭비하며, 실제 Token 상태가 차지하는 비율은 20.4\~38.2%에 불과하다고 보고한다. 같은 실험에서 vLLM은 Token 상태가 96.3%를 차지해 낭비를 4% 미만으로 줄였다(Kwon et al., "Efficient Memory Management for Large Language Model Serving with PagedAttention", SOSP 2023, [arXiv:2309.06180](https://arxiv.org/abs/2309.06180)).
 
@@ -645,7 +647,7 @@ $$ h_t^{(l)}= f_l(h_1^{(l-1)},\ldots,h_t^{(l-1)}) $$
 
 예를 들어 다음 두 요청을 생각해 보자.
 
-```
+```default
 Request A:
 [System Prompt 2000 tokens]
 [User Question A 100 tokens]
@@ -722,7 +724,7 @@ def block_hash(parent_hash, tokens, namespace):
 
 왜 현재 Block의 토큰만 Hash하면 안 될까?
 
-```
+```default
 Request A: [I love] [machine learning]
 Request B: [I hate] [machine learning]
 ```
@@ -825,7 +827,7 @@ System Prompt를 모든 요청이 공유하고, Document A를 사용하는 두 �
 
 예를 들어 코딩 에이전트의 Context는 다음처럼 구성될 수 있다.
 
-```
+```default
 System Instructions
 Tool Definitions
 Repository Instructions
@@ -882,7 +884,9 @@ Static Batching에서는 배치 전체가 완료될 때까지 새로운 요청�
 }
 ```
 
-각 열은 하나의 Decode iteration을 의미한다. 새 요청의 Prefill 비용은 비교를 위해 생략했다.
+::: {.figure-caption}
+각 열은 하나의 Decode iteration이며 새 요청의 Prefill 비용은 비교를 위해 생략
+:::
 
 Continuous Batching에서는 요청이 종료되면 다음 iteration부터 다른 요청을 배치에 넣을 수 있다.
 
@@ -963,7 +967,7 @@ Batch를 아무리 키워도 Throughput은 $1000/0.15\approx6{,}667$ tokens/s를
 
 실제 요청들은 Context Length가 모두 다르다.
 
-```
+```default
 Request A: 3 tokens
 Request B: 5 tokens
 Request C: 2 tokens
@@ -971,7 +975,7 @@ Request C: 2 tokens
 
 일반적인 padded tensor:
 
-```
+```default
 [A A A - -]
 [B B B B B]
 [C C - - -]
@@ -1003,7 +1007,7 @@ Orca(2022)는 이렇게 Linear는 요청을 합쳐서 처리하고 Attention은 
 
 같은 구조에 Decode 요청과 Chunked Prefill 요청도 함께 넣을 수 있다. 이때는 이번 step에서 계산할 Query 토큰 수와 Attention이 읽어야 할 전체 Context 길이가 달라진다.
 
-```
+```default
 Request A: Prefill 3 tokens (처음 시작)
 Request B: Decode 1 token (이미 57개 토큰 처리)
 Request C: Prefill chunk 2 tokens (이미 100개 토큰 처리)
@@ -1064,7 +1068,11 @@ seq_lens = [3, 58, 102]
 }
 ```
 
-실제 엔진에서는 Decode와 Prefill 토큰을 동일한 배치에 포함할 수 있다. 위 그림은 스케줄링 단위를 표현한다.
+::: {.figure-caption}
+스케줄링 단위를 표현한 그림
+:::
+
+실제 엔진에서는 Decode와 Prefill 토큰을 동일한 배치에 포함할 수 있다.
 
 ### 7.2 Chunked Prefill의 수학적 원리 {#sec-serve-chunked-prefill}
 
@@ -1102,7 +1110,7 @@ max_num_batched_tokens = 2048
 
 현재 Decode 요청이 64개라면:
 
-```
+```default
 Total budget       = 2048
 Decode tokens      =   64
 Remaining budget   = 1984
@@ -1191,7 +1199,11 @@ viewof budget_prompt = Inputs.range([1024, 131072], {value: 16384, step: 1024, l
 }
 ```
 
-Decode 요청 수와 예산이 일정하다고 가정한다. 시간은 위 식의 이상적 모델(7B BF16, A100 80GB, Decode 요청의 Context 2,048로 고정, Attention 연산 무시)로 계산하며, Decode 요청이 약 245개를 넘으면 A100 80GB 한 장에 KV Cache가 들어가지 않는다는 메모리 한계는 반영하지 않는다.
+::: {.figure-caption}
+Decode 요청 수와 예산이 일정하다는 가정
+:::
+
+시간은 위 식의 이상적 모델(7B BF16, A100 80GB, Decode 요청의 Context 2,048로 고정, Attention 연산 무시)로 계산하며, Decode 요청이 약 245개를 넘으면 A100 80GB 한 장에 KV Cache가 들어가지 않는다는 메모리 한계는 반영하지 않는다.
 
 Budget을 512에서 8,192까지 바꿔 보면 ITL과 긴 요청의 TTFT가 서로 교환되는 것을 확인할 수 있다. [@sec-cluster-recommended-experiments]의 Chunked Prefill 실험은 이 교환을 실제 엔진에서 측정하는 실험이다.
 
@@ -1537,7 +1549,11 @@ viewof spec_ctx = Inputs.range([0, 32768], {value: 2048, step: 256, label: "요�
 }
 ```
 
-7B BF16 모델과 A100 80GB의 이상적 Roofline 모델로 $t_{\text{target}}$와 $t_{\text{verify}}(k)$를 계산한다. 채택 확률이 위치마다 같고 독립이라고 단순화했고, Attention 연산과 Draft Model의 메모리는 생략한다. Batch Size를 키우거나 Context Length를 0으로 줄여 보면 검증 비용이 $k+1$배에 가까워지는 구간을 확인할 수 있다.
+::: {.figure-caption}
+7B BF16 모델과 A100 80GB의 이상적 Roofline 모델로 계산한 $t_{\text{target}}$와 $t_{\text{verify}}(k)$
+:::
+
+채택 확률이 위치마다 같고 독립이라고 단순화했고, Attention 연산과 Draft Model의 메모리는 생략한다. Batch Size를 키우거나 Context Length를 0으로 줄여 보면 검증 비용이 $k+1$배에 가까워지는 구간을 확인할 수 있다.
 
 Speculative Decoding이 항상 빠른 것은 아니다. Draft Model의 비용, Target Model과의 분포 차이, GPU의 기존 Batch Size, KV Cache 사용량에 따라 달라진다.
 
@@ -1566,7 +1582,7 @@ Tree speculation은 후보를 트리로 만들고, 여러 분기를 한 번의 T
 
 ### 10.1 프로젝트 구조
 
-```
+```default
 mini-serving/
 ├── server.py
 ├── engine.py
@@ -1680,7 +1696,7 @@ class Request:
 
 Prompt 길이가 100이라면 처음에는:
 
-```
+```default
 len(tokens)         = 100
 num_computed_tokens = 0
 pending_tokens      = 100
@@ -1688,7 +1704,7 @@ pending_tokens      = 100
 
 Prefill이 완료되고 첫 토큰을 생성하면:
 
-```
+```default
 len(tokens)         = 101
 num_computed_tokens = 100
 pending_tokens      = 1
@@ -2141,7 +2157,7 @@ Draft 후보를 채택 확률 $a(x)$로 검증하면 출력 분포가 Target 분
 - 단계: 아래 구조로 파일을 만들고 `block_manager.py`, `request.py`, `scheduler.py`, `model_runner.py`, `engine.py` 순서로 구현한다.
 - 확인할 결과: 요청을 완료한 뒤 Block이 모두 반환되어 남은 Block 수가 처음과 같은지, 매 iteration의 처리 토큰 수가 Token Budget을 넘지 않는지, 긴 Prompt가 Chunk로 나뉘어 Decode 요청과 같은 iteration에 실리는지
 
-```text
+```default
 mini-serving/
 ├── server.py
 ├── engine.py

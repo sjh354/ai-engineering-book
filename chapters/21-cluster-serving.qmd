@@ -146,7 +146,9 @@ $$ Goodput= \frac{1}{\Delta t} \sum_i \mathbf1[ TTFT_i\leq SLO_1 \land TPOT_i\le
 }
 ```
 
-설명용 가상 부하 테스트 결과. 실제 측정값이 아니다.
+::: {.figure-caption}
+실제 측정값이 아닌 설명용 가상 부하 테스트 결과
+:::
 
 서비스가 포화되면 Throughput은 더 이상 증가하지 않고 Queue 대기 시간과 토큰 지연이 증가한다.
 
@@ -342,7 +344,11 @@ Nsight Systems의 Timeline에서는 다음과 같은 문제를 찾는다.
 }
 ```
 
-실제 측정 화면이 아닌 개념적 Timeline이다. Kernel 사이의 Idle Gap, CPU 병목, 메모리 전송, GPU 간 통신을 구분해서 분석한다.
+::: {.figure-caption}
+실제 측정 화면이 아닌 개념적 Timeline
+:::
+
+Kernel 사이의 Idle Gap, CPU 병목, 메모리 전송, GPU 간 통신을 구분해서 분석한다.
 
 ### 3.4 추천 실험 {#sec-cluster-recommended-experiments}
 
@@ -961,7 +967,9 @@ viewof wep_q = Inputs.range([1, 256], {value: 8, step: 1, label: "EP Group GPU �
 }
 ```
 
-[@sec-ep-expert-gemm-roofline]과 같은 Weight 중심 Roofline 모델이다. All-to-All 시간, Attention 연산, Redundant Expert는 제외했다.
+::: {.figure-caption}
+[@sec-ep-expert-gemm-roofline]과 같은 Weight 중심 Roofline 모델이며 All-to-All 시간, Attention 연산, Redundant Expert는 제외
+:::
 
 ### 9.6 EPLB: Hot Expert 복제와 배치 {#sec-cluster-eplb-hot-expert}
 
@@ -1123,7 +1131,11 @@ viewof dc_util = Inputs.range([0.1, 1], {value: 1, step: 0.05, label: "이용률
 }
 ```
 
-기본값은 본문의 100% 행과 같다. 출력 Token만 센 단순 모델이고 Prefill, 입력 Token, 유휴 Replica는 포함하지 않았다.
+::: {.figure-caption}
+본문의 100% 행과 같은 기본값을 쓰고 출력 Token만 센 단순 모델
+:::
+
+Prefill, 입력 Token, 유휴 Replica는 포함하지 않았다.
 
 ## 12. Self-hosting과 API 사용 결정 {#sec-cluster-self-hosting-decision}
 

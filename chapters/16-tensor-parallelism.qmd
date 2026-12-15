@@ -87,7 +87,11 @@ tpColors =["#4e79a7", "#f28e2b", "#59a14f", "#e15759"]
 }
 ```
 
-색상은 전체 Weight Matrix를 구성하는 네 개의 파티션을 의미한다. FSDP는 연산 시 파라미터를 복원하지만 TP는 분할된 파라미터로 직접 연산한다.
+::: {.figure-caption}
+색상은 전체 Weight Matrix를 구성하는 네 개의 파티션
+:::
+
+FSDP는 연산 시 파라미터를 복원하지만 TP는 분할된 파라미터로 직접 연산한다.
 
 | 구분             | DDP         | FSDP                | TP                   |
 | -------------- | ----------- | ------------------- | -------------------- |
@@ -597,6 +601,7 @@ flowchart TB
 **MQA**
 
 ```{mermaid}
+%%| fig-cap: '파란색은 Query Head, 초록색은 Key/Value Head 쌍'
 flowchart TB
   Q0["Q0"]:::q --- K0["KV0"]:::kv
   Q1["Q1"]:::q --- K0
@@ -609,8 +614,6 @@ flowchart TB
   classDef q fill:#dbe8fb,stroke:#3b78d8,color:#123
   classDef kv fill:#dcf2e0,stroke:#2e9a4b,color:#123
 ```
-
-파란색은 Query Head, 초록색은 Key/Value Head 쌍이다.
 
 ### 7.2 GQA의 TP 분할 조건 {#sec-tp-gqa-tp}
 
@@ -763,7 +766,11 @@ viewof kvc_batch = Inputs.range([1, 64], {value: 4, step: 1, label: "Batch Size"
 }
 ```
 
-KV Head 단위 분할 및 필요 시 복제를 가정한다. PagedAttention의 블록 낭비, 메타데이터 등은 제외했다.
+::: {.figure-caption}
+KV Head 단위 분할 및 필요 시 복제를 가정
+:::
+
+PagedAttention의 블록 낭비, 메타데이터 등은 제외했다.
 
 GQA는 KV Cache를 줄이는 데 유리하지만, KV Head 수보다 높은 TP Size에서는 Cache Sharding 효율이 제한될 수 있다.
 
@@ -1300,7 +1307,11 @@ $$ \operatorname{RMSNorm}(x_t) = \frac{x_t} {\sqrt{\frac1H\sum_{j=1}^Hx_{t,j}^2+
 }
 ```
 
-각 색상은 서로 다른 Sequence 구간이다. SP를 적용하면 각 GPU는 전체 Hidden Dimension을 유지하면서 토큰 일부만 보유한다.
+::: {.figure-caption}
+각 색상은 서로 다른 Sequence 구간
+:::
+
+SP를 적용하면 각 GPU는 전체 Hidden Dimension을 유지하면서 토큰 일부만 보유한다.
 
 $$ X_i\in\mathbb R^{B\times S/T\times H} $$
 
@@ -1391,7 +1402,7 @@ from torch.distributed.tensor.parallel import (
 
 Transformer Block의 구조가 다음과 같다고 가정한다.
 
-```text
+```default
 TransformerBlock
 ├── attention_norm
 ├── attention
@@ -1477,13 +1488,13 @@ with loss_parallel():
 
 이 Plan에서 다음 두 가지 Layout 변환이 핵심이다.
 
-```text
+```default
 Shard(sequence) → Replicate
 ```
 
 All-Gather가 발생한다.
 
-```text
+```default
 Partial → Shard(sequence)
 ```
 
@@ -1605,7 +1616,7 @@ RMSNorm, Dropout, Residual 등의 연산에서는 전체 Activation이 각 GPU�
 
 **일반 Tensor Parallelism**
 
-모든 GPU가 전체 Sequence activation을 보유
+모든 GPU가 전체 Sequence activation을 보유한다.
 
 ```{mermaid}
 flowchart LR
@@ -1614,7 +1625,7 @@ flowchart LR
 
 **TP + Sequence Parallelism**
 
-각 GPU가 Sequence의 1/4만 보유하는 구간이 존재
+각 GPU가 Sequence의 1/4만 보유하는 구간이 존재한다.
 
 ```{mermaid}
 flowchart LR
@@ -1673,7 +1684,11 @@ viewof sp_t = Inputs.radio([2, 4, 8], {value: 8, label: "TP degree"})
 }
 ```
 
-BF16 단일 Activation tensor 기준이다. 전체 모델의 Activation memory가 동일한 비율로 감소한다는 의미는 아니다.
+::: {.figure-caption}
+BF16 단일 Activation tensor 기준
+:::
+
+전체 모델의 Activation memory가 동일한 비율로 감소한다는 의미는 아니다.
 
 ## 17. Tensor Parallelism의 메모리 계산 {#sec-tp-memory}
 
@@ -1753,7 +1768,11 @@ viewof mem_bytes = Inputs.radio(new Map([
 }
 ```
 
-Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등은 제외했다. Activation은 [@sec-tp-activation-tp-sp]에서 따로 계산한다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
+::: {.figure-caption}
+Activation, KV Cache, FSDP All-Gather 임시 버퍼, CUDA Workspace, Embedding 등을 제외한 값
+:::
+
+Activation은 [@sec-tp-activation-tp-sp]에서 따로 계산한다. Training bytes/param은 Optimizer 및 Precision 구성에 따라 달라진다. GB는 10억 bytes 기준이다.
 
 TP와 FSDP를 함께 적용하면 지속적인 모델 상태 메모리는 이상적으로 두 병렬화 차원의 곱에 반비례한다.
 
@@ -1852,7 +1871,11 @@ viewof actm_score = Inputs.radio(new Map([
 }
 ```
 
-Pipeline Parallelism에서 여러 Microbatch의 Activation을 동시에 들고 있는 효과, Embedding과 LM Head, Gradient·Optimizer 버퍼는 포함하지 않았다. 80 Layer 합계는 한 Microbatch의 Activation을 모든 Layer에 대해 저장할 때의 값이다.
+::: {.figure-caption}
+Pipeline Parallelism에서 여러 Microbatch의 Activation을 동시에 들고 있는 효과, Embedding과 LM Head, Gradient·Optimizer 버퍼를 포함하지 않은 값
+:::
+
+80 Layer 합계는 한 Microbatch의 Activation을 모든 Layer에 대해 저장할 때의 값이다.
 
 ## 18. Tensor Parallelism의 통신량 계산 {#sec-tp-communication}
 
@@ -2082,7 +2105,11 @@ viewof scl_overlap = Inputs.range([0, 100], {value: 0, step: 5, label: "Communic
 }
 ```
 
-실제 벤치마크가 아니다. HBM Weight 읽기, GEMM Shape에 따른 효율 변화, Collective 알고리즘 전환 등을 생략했으므로 특히 Decode 구간의 절대 시간은 부정확할 수 있다.
+::: {.figure-caption}
+실제 벤치마크가 아닌 추정
+:::
+
+HBM Weight 읽기, GEMM Shape에 따른 효율 변화, Collective 알고리즘 전환 등을 생략했으므로 특히 Decode 구간의 절대 시간은 부정확할 수 있다.
 
 이 계산기의 Token 수를 1로 줄여 보면 Collective Latency의 영향이 커지는 것을 확인할 수 있다.
 
@@ -2119,12 +2146,11 @@ GPU 간 경로가 PCIe Switch나 CPU Root Complex를 거칠 수 있다.
 **NVLink / NVSwitch 기반**
 
 ```{mermaid}
+%%| fig-cap: '고대역폭 GPU 간 통신을 위한 연결 구조의 개념도'
 flowchart TB
   G0["GPU 0"] & G1["GPU 1"] & G2["GPU 2"] & G3["GPU 3"] <==>|NVLink| NS["NVSwitch"]
   NS <==>|NVLink| G4["GPU 4"] & G5["GPU 5"] & G6["GPU 6"] & G7["GPU 7"]
 ```
-
-고대역폭 GPU 간 통신을 위한 연결 구조의 개념도다.
 
 대표적인 인터페이스의 이론적 대역폭을 비교하면 다음과 같다.
 
@@ -2151,7 +2177,7 @@ nvidia-smi topo -m
 
 예시 출력:
 
-```text
+```default
         GPU0 GPU1 GPU2 GPU3
 GPU0      X  NV4  SYS  SYS
 GPU1    NV4    X  SYS  SYS
@@ -2593,7 +2619,7 @@ TP Size가 커질수록 $I_{\text{network}}$가 작아지므로, TP는 $B_{\text
 - 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
 - 확인할 결과: 단일 GPU 대비 Forward 출력과 Gradient의 오차, GPU별 Peak Memory의 이론값 대비 실측값, TP Size별 Scaling Efficiency
 
-```text
+```default
 mini-megatron/
 ├── parallel/
 │   ├── device_mesh.py

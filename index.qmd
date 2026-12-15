@@ -1,18 +1,13 @@
 # 서문 {.unnumbered}
 
-이 책은 대규모 언어 모델(LLM)을 이해하고, 서비스로 만들고, 학습·경량화·확장하는 데 필요한 지식을 정리한 AI Engineer 학습 노트입니다. GPU 한 장의 성능 상한에서 출발해 Transformer 연산과 추론 비용을 계산하고, LLM API·RAG·Agent로 서비스를 만들고 평가하는 데까지를 기초편에서 다룹니다. 심화편에서는 CUDA Kernel, Serving Engine, 분산 학습, 클러스터 Serving, 모델 적응, Multi-Agent와 Agent 운영처럼 규모를 늘리거나 내부를 직접 고치는 주제를 다룹니다.
+본 문서는 저자가 대규모 언어 모델(LLM)을 이해하고, 서비스로 만들고, 학습·경량화·확장하는 데 필요한 지식을 정리한 AI Engineer로 성장하기 위한 학습 노트이다.   
+크게 기초/심화의 두 부분으로 나뉘며, 추론 비용 계산부터 직접 서비스를 만들고 평가하는 것 까지 기초, 그 이후로 CUDA Kernel, Serving Engine, 분산 학습, 클러스터 Serving, 모델 적응, Multi-Agent와 Agent 운영 등은 심화에서 다룬다.
 
-각 장은 개념을 설명하는 데서 끝나지 않고, 수식으로 비용을 계산하고, PyTorch·CUDA·Triton 코드로 구현하고, 실제 시스템(vLLM, SGLang, Megatron-LM, DeepSpeed, NCCL 등)이 그 문제를 어떻게 푸는지까지 다룹니다.
-
-## 책의 구성
-
-기초편 10개 장은 "GPU 한 장, 모델 하나, Agent 하나, 이미 주어진 가중치"라는 범위 안에서 동작 원리를 이해하고, 기존 모델·API·도구로 서비스를 만들고 평가하는 데 필요한 내용을 모았습니다. 심화편 16개 장은 그 범위를 벗어나는 내용을 모았습니다. 내부를 직접 구현하거나 고치는 주제(CUDA Kernel, Serving Engine), 여러 GPU·여러 Replica·여러 Agent로 규모를 늘리는 주제(Parallelism, 클러스터 Serving, Multi-Agent), 가중치를 바꾸는 기법을 설계하는 주제(Knowledge Distillation, Post-training), Production 운영에서만 생기는 주제(보안, 규제, Tracing)가 여기에 속합니다.
-
-## 학습 지도
+## 목차
 
 ### 기초편
 
-| 장 | 해결하려는 문제 |
+| Chapter | 해결하려는 문제 |
 |---|---|
 | [@sec-gpu-roofline] | 이 연산은 왜 느린가? 연산 성능과 메모리 대역폭 중 무엇이 병목인가? |
 | [@sec-transformer] | LLM의 Forward 경로는 어떤 연산으로 이루어지고, 각 Tensor의 Shape는 어떻게 바뀌는가? |
@@ -26,8 +21,6 @@
 | [@sec-product] | 품질·비용·지연 Trade-off를 기준으로 AI 기능의 범위를 어떻게 정하고, 팀에 어떻게 전달하는가? |
 
 ### 심화편
-
-심화편은 처음부터 끝까지 순서대로 읽는 구성이 아니라, 아래 4개 묶음 가운데 필요한 묶음을 골라 읽는 구성입니다.
 
 | 묶음 | 장 | 해결하려는 문제 |
 |---|---|---|
@@ -50,20 +43,26 @@
 
 ### 성능 문제를 계층별로 진단하기
 
-LLM 서비스가 느리거나 비쌀 때 원인은 한 계층에만 있지 않습니다. 위 계층에서 아래 계층으로 내려가며 다음 질문을 확인하면, 이 책의 어느 장을 펼쳐야 하는지 정할 수 있습니다.
+LLM 서비스가 느리거나 비쌀 때 원인은 한 계층에만 있는 경우는 드물다. 위 계층에서 아래 계층으로 내려가며 다음 질문을 확인하면, 이 책의 어느 장을 펼쳐야 하는지 정할 수 있을 것이다.
 
-- Agent가 불필요하게 많은 LLM 호출을 하는가? ([@sec-tools-agents], [@sec-multi-agent])
-- Router가 필요 이상으로 큰 모델을 고르는가? ([@sec-llm-api-rag])
-- Context가 지나치게 커졌는가? ([@sec-tools-agents], [@sec-llm-api-rag])
-- Serving Scheduler가 GPU를 효율적으로 쓰지 못하는가? ([@sec-serving-engine], [@sec-cluster-serving])
-- GPU 사이의 통신이 병목인가? ([@sec-distributed-basics], [@sec-distributed-operations])
-- Attention이나 GEMM Kernel의 Arithmetic Intensity가 낮은가? ([@sec-gpu-roofline], [@sec-cuda-triton], [@sec-extended-architectures])
-- 메모리 대역폭이 포화되었는가? ([@sec-gpu-roofline], [@sec-llm-inference])
-
-## 읽는 방법
-
-- 기초편은 번호 순서대로 읽는 것을 전제로 했습니다. 1장의 Roofline Model과 2장의 Transformer 구조를 3장이 사용하고, 5장과 6장은 3장의 Prefill·Decode와 KV Cache로 API 비용과 지연시간을 계산합니다.
-- 심화편은 묶음 안에서 번호 순서대로 읽습니다. 다만 13장은 11장 없이도 읽을 수 있습니다.
-- 묶음 사이에 의존하는 장도 있습니다. 21장은 13장을 전제로 하고, 여러 GPU로 모델 하나를 나누는 절은 분산 학습 묶음의 14장과 16~19장을 사용합니다. 23장의 Reinforcement Learning 절은 Rollout 생성에 13장의 추론 엔진과 14장의 분산 학습을 사용하고, 22장의 Distillation 평가를 이어받습니다.
-- 각 장의 도입부에 그 장이 사용하는 앞 장의 개념과, 장을 읽은 뒤 답할 수 있어야 하는 질문을 적었습니다. 장 끝에는 핵심 정리, 이해도 확인, 실습 프로젝트, 참고 자료가 있습니다.
-- 본문 곳곳에 값을 바꿔 볼 수 있는 시뮬레이터가 있습니다. 브라우저에서 바로 실행됩니다.
+- Agent가 불필요하게 많은 LLM 호출을 하는가? 
+    - [@sec-tools-agents]
+    - [@sec-multi-agent]
+- Router가 필요 이상으로 큰 모델을 고르는가? 
+    - [@sec-llm-api-rag]
+- Context가 지나치게 커졌는가? 
+    - [@sec-tools-agents]
+    - [@sec-llm-api-rag]
+- Serving Scheduler가 GPU를 효율적으로 쓰지 못하는가? 
+    - [@sec-serving-engine]
+    - [@sec-cluster-serving]
+- GPU 사이의 통신이 병목인가? 
+    - [@sec-distributed-basics]
+    - [@sec-distributed-operations]
+- Attention이나 GEMM Kernel의 Arithmetic Intensity가 낮은가? 
+    - [@sec-gpu-roofline]
+    - [@sec-cuda-triton]
+    - [@sec-extended-architectures]
+- 메모리 대역폭이 포화되었는가? 
+    - [@sec-gpu-roofline]
+    - [@sec-llm-inference]

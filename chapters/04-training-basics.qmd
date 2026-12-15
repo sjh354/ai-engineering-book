@@ -308,7 +308,9 @@ $$ 16\times7\times10^9=112\text{ GB} $$
 }
 ```
 
-Activation, CUDA Context, 통신 버퍼, 임시 Tensor는 포함하지 않은 값이다.
+::: {.figure-caption}
+Activation, CUDA Context, 통신 버퍼, 임시 Tensor를 포함하지 않은 값
+:::
 
 단, 16 Bytes/Param은 모든 구현에 적용되는 절대적인 공식은 아니다.
 
@@ -546,7 +548,11 @@ viewof pt_mfu = Inputs.range([0.1, 0.7], {value: 0.4, step: 0.05, label: "MFU"})
 }
 ```
 
-기본값(7B, 20 Token/Parameter, MFU 0.4)은 위 계산과 같다. Token/Parameter를 100으로 올리면 연산량이 5배가 되지만 Loss 식의 값은 2.18에서 약 2.07로 0.11 줄어드는 데 그친다. Token을 늘릴수록 같은 크기의 모델로 얻는 개선이 점점 작아진다.
+::: {.figure-caption}
+위 계산과 같은 기본값(7B, 20 Token/Parameter, MFU 0.4)
+:::
+
+Token/Parameter를 100으로 올리면 연산량이 5배가 되지만 Loss 식의 값은 2.18에서 약 2.07로 0.11 줄어드는 데 그친다. Token을 늘릴수록 같은 크기의 모델로 얻는 개선이 점점 작아진다.
 
 ### 2.4 경험칙보다 오래 학습하는 이유
 
@@ -736,7 +742,9 @@ viewof lora_r = Inputs.range([4, 256], {value: 16, step: 4, label: "LoRA Rank"})
 }
 ```
 
-Adam의 1차·2차 Moment만 계산한다. Gradient와 Weight는 제외한다.
+::: {.figure-caption}
+Gradient와 Weight를 제외하고 Adam의 1차·2차 Moment만 계산
+:::
 
 위 계산기는 정사각 Weight($d\times d$)만 다룬다. 입력 차원이 $d_{\text{in}}$, 출력 차원이 $d_{\text{out}}$인 일반 Linear Layer에서는 $A$가 $r\times d_{\text{in}}$, $B$가 $d_{\text{out}}\times r$이므로 LoRA 파라미터 수가 다음과 같다.
 
@@ -884,7 +892,9 @@ $$ 4.5\ \text{bit}\times\frac{7\times10^9}{8}\approx3.94\ \text{GB},\qquad 4.127
 }
 ```
 
-QLoRA는 이상적인 4-bit Weight 크기 기준이다. Quantization Metadata, 비양자화 Layer, Activation, CUDA Workspace 등은 제외한다.
+::: {.figure-caption}
+QLoRA는 이상적인 4-bit Weight 크기 기준이며 Quantization Metadata, 비양자화 Layer, Activation, CUDA Workspace 등은 제외
+:::
 
 Full Fine-tuning의 메모리 계산은 [@sec-train-mixed-precision-training]에서 배웠던 Mixed Precision Adam의 파라미터당 16 bytes 모델을 사용했다. 실제 Optimizer 구현에 따라 Master Weight가 별도로 존재하지 않을 수도 있다.
 
@@ -1255,13 +1265,15 @@ def build_sft_set(prompts, generate, verify, n=4):
 }
 ```
 
-각 기법이 주로 최적화하는 자원을 나타낸 개념도다. 막대 길이는 실제 성능 개선 수치가 아니다.
+::: {.figure-caption}
+각 기법이 주로 최적화하는 자원을 나타낸 개념도이며 막대 길이는 실제 성능 개선 수치가 아님
+:::
 
 예를 들어 70B Teacher에서 7B Student를 Distillation한 후 Student를 INT4로 Quantization하고 vLLM으로 Serving할 수 있다.
 
 Diffusion 모델이라면:
 
-```text
+```default
 Base diffusion model
     ↓
 Step distillation
@@ -1397,17 +1409,17 @@ viewof plan_res = Inputs.radio(["단일 GPU", "Multi-GPU Cluster"], {value: "단
 실제 LLM 전문화 프로젝트에서 처음부터 EWC, PCGrad, TIES 등을 전부 적용할 필요는 없다. 다음 순서로 실험하는 것이 합리적이다.
 
 - 01 **Base Model Evaluation**  
-  기존 능력과 전문 분야 성능 측정
+  기존 능력과 전문 분야 성능을 측정한다.
 - 02 **Vanilla LoRA / QLoRA**  
-  가장 단순한 전문화 Baseline 확보, Learning Rate·학습 길이·Early Stopping과 Weight Interpolation부터 조정
+  가장 단순한 전문화 Baseline을 확보하고, Learning Rate·학습 길이·Early Stopping과 Weight Interpolation부터 조정한다.
 - 03 **LoRA + Experience Replay**  
-  일반 데이터 비율에 따른 망각 비교
+  일반 데이터 비율에 따른 망각을 비교한다.
 - 04 **LoRA + Replay + KL**  
-  Teacher 분포 보존의 추가 효과 확인
+  Teacher 분포 보존의 추가 효과를 확인한다.
 - 05 **Gradient / Fisher Analysis**  
-  어떤 Layer와 작업에서 충돌하는지 분석
+  어떤 Layer와 작업에서 충돌하는지 분석한다.
 - 06 **Merging 또는 Adapter Routing**  
-  여러 전문 능력의 결합 및 분리 실험
+  여러 전문 능력의 결합 및 분리를 실험한다.
 - 07 **Pareto-based Model Selection**  
   일반 능력, 전문 능력, Serving 비용을 함께 평가
 

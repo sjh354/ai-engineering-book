@@ -167,6 +167,7 @@ DDP는 DistributedDataParallel의 약자다.
 서버 2대에 GPU가 각각 4개씩 존재한다고 가정하자.
 
 ```{mermaid}
+%%| fig-cap: 'WORLD_SIZE = 8 · LOCAL_WORLD_SIZE = 4'
 flowchart TB
   subgraph N0["Node 0"]
     direction LR
@@ -178,8 +179,6 @@ flowchart TB
   end
   N0 <-->|InfiniBand / Ethernet| N1
 ```
-
-WORLD_SIZE = 8 · LOCAL_WORLD_SIZE = 4
 
 | 용어            | 의미                          |
 | ------------- | --------------------------- |
@@ -243,25 +242,25 @@ DDP가 실제로 하는 일을 순서대로 추적해 보자.
 
 1. **Process Group 초기화**
 
-   Rank와 World Size 설정, NCCL Communicator 구성
+   Rank와 World Size를 설정하고 NCCL Communicator를 구성한다.
 2. **Model Replica 초기 동기화**
 
-   모든 Rank가 동일한 초기 Parameter에서 시작하도록 보장
+   모든 Rank가 동일한 초기 Parameter에서 시작하도록 보장한다.
 3. **Reducer 및 Gradient Bucket 구성**
 
-   여러 Parameter의 Gradient를 통신 단위로 묶음
+   여러 Parameter의 Gradient를 통신 단위로 묶는다.
 4. **Autograd Hook 등록**
 
-   각 Parameter의 Gradient 계산 완료 시점을 감지
+   각 Parameter의 Gradient 계산 완료 시점을 감지한다.
 5. **Local Forward / Backward**
 
-   각 GPU는 서로 다른 Batch를 독립적으로 처리
+   각 GPU는 서로 다른 Batch를 독립적으로 처리한다.
 6. **Asynchronous All-Reduce**
 
-   Bucket이 준비되는 즉시 Gradient 통신 시작
+   Bucket이 준비되는 즉시 Gradient 통신을 시작한다.
 7. **Optimizer Step**
 
-   동기화된 Gradient로 각 Replica를 독립적으로 갱신
+   동기화된 Gradient로 각 Replica를 독립적으로 갱신한다.
 
 PyTorch DDP의 핵심은 C++ Reducer와 Autograd Hook이다. Gradient를 모두 계산한 뒤 한꺼번에 통신하는 것이 아니라 준비된 Bucket부터 통신을 시작한다.
 
@@ -530,7 +529,11 @@ ZeRO는 무엇을 분할하느냐에 따라 세 단계로 나뉜다.
 }
 ```
 
-채워진 영역은 해당 GPU가 지속적으로 보관하는 Model State의 Partition이다. 실제 실행 중에는 임시로 전체 Tensor가 생성될 수 있다.
+::: {.figure-caption}
+채워진 영역은 해당 GPU가 지속적으로 보관하는 Model State의 Partition
+:::
+
+실제 실행 중에는 임시로 전체 Tensor가 생성될 수 있다.
 
 | 방식     | Parameter | Gradient | Optimizer |
 | ------ | --------- | -------- | --------- |
@@ -632,7 +635,11 @@ $$ \text{FP32 Master Shard 갱신}\;\rightarrow\;\text{BF16 Cast}\;\rightarrow\;
 }
 ```
 
-GPU 4개, Gradient를 8개 Bucket으로 나눈 단순화된 그림. ZeRO-1은 Backward 동안 BF16 Gradient $2P_m$를 모두 쌓고, 동기화와 Optimizer Step이 끝날 때까지 전체 Buffer를 유지한다. ZeRO-2는 Bucket마다 Reduce-Scatter 직후 나머지 $(N-1)/N$을 해제하므로 Gradient 메모리가 $2P_m/N$에 Bucket 하나 정도만 더한 수준을 넘지 않는다. 통신 Bucket Buffer와 Optimizer Step 이후의 Gradient 해제 시점은 구현마다 다르다.
+::: {.figure-caption}
+GPU 4개, Gradient를 8개 Bucket으로 나눈 단순화된 그림
+:::
+
+ZeRO-1은 Backward 동안 BF16 Gradient $2P_m$를 모두 쌓고, 동기화와 Optimizer Step이 끝날 때까지 전체 Buffer를 유지한다. ZeRO-2는 Bucket마다 Reduce-Scatter 직후 나머지 $(N-1)/N$을 해제하므로 Gradient 메모리가 $2P_m/N$에 Bucket 하나 정도만 더한 수준을 넘지 않는다. 통신 Bucket Buffer와 Optimizer Step 이후의 Gradient 해제 시점은 구현마다 다르다.
 
 ### 2.4 ZeRO Stage 2 {#sec-dp-zero-stage-2}
 
@@ -791,7 +798,11 @@ viewof mem_other = Inputs.range([0, 40], {value: 4, step: 1, label: "Activation 
 }
 ```
 
-점선은 GPU VRAM 한계다. 16 Bytes/Param 기준의 이상적인 분할 모델이며, All-Gather Peak Memory, Fragmentation, Padding 등으로 실제 OOM 여부는 달라질 수 있다.
+::: {.figure-caption}
+16 Bytes/Param 기준의 이상적인 분할 모델이며 점선은 GPU VRAM 한계
+:::
+
+All-Gather Peak Memory, Fragmentation, Padding 등으로 실제 OOM 여부는 달라질 수 있다.
 
 GPU 8개를 기준으로 비교하면 다음과 같다.
 
@@ -943,7 +954,11 @@ viewof fsdp_step = Inputs.button([
 }
 ```
 
-Block 단위 Full Sharding을 단순화한 예시. 실제로는 Prefetch와 통신 버퍼 때문에 여러 Block이 동시에 복원될 수 있다.
+::: {.figure-caption}
+Block 단위 Full Sharding을 단순화한 예시
+:::
+
+실제로는 Prefetch와 통신 버퍼 때문에 여러 Block이 동시에 복원될 수 있다.
 
 #### 왜 Backward에서도 Parameter All-Gather가 필요한가? {#sec-dp-backward-parameter-all-gather}
 
@@ -965,15 +980,15 @@ FSDP는 Forward 이후 Parameter를 해제할 것인지 선택할 수 있다.
 
 **Reshard = True**
 
-낮은 메모리 사용량
+메모리 사용량이 낮다.
 
-Forward와 Backward에서 각각 All-Gather 수행
+Forward와 Backward에서 각각 All-Gather를 수행한다.
 
 **Reshard = False**
 
-높은 메모리 사용량
+메모리 사용량이 높다.
 
-Forward 이후 전체 Parameter를 유지해 Backward All-Gather 생략
+Forward 이후 전체 Parameter를 유지해 Backward All-Gather를 생략한다.
 
 이것은 대표적인 Memory-Communication Trade-off다.
 
@@ -989,7 +1004,7 @@ PyTorch의 FSDP는 크게 기존 FSDP1과 DTensor 기반의 FSDP2로 구분할 �
 
 다음 세 개의 Parameter Tensor가 있다고 가정하자.
 
-```text
+```default
 W1: [4, 4] = 16 elements
 W2: [4, 2] =  8 elements
 b : [4]    =  4 elements
@@ -1095,6 +1110,21 @@ FSDP2는 Parameter의 표현 방식과 메모리 관리 방식을 개선한 구�
 
 PyTorch의 FSDP2 Tutorial은 FSDP1(`FullyShardedDataParallel`)을 Deprecated로 표시하고 FSDP2로의 이전을 안내한다. `torch.distributed.fsdp.fully_shard` Import 경로는 PyTorch 2.6부터 제공되므로, 그 이전 버전에서는 `torch.distributed._composable.fsdp` 경로를 써야 한다. [@sec-dp-training-script]의 Import도 PyTorch 2.6 이상을 전제한다.
 
+### 3.5 FP8 학습과 저정밀 Optimizer State
+
+Hopper 이후 GPU([@sec-cuda-triton])는 FP8 Tensor Core를 지원하고, FP8은 대규모 사전학습의 선택지가 되었다. FP8은 BF16 대비 Matmul 처리량이 2배이고 Activation과 통신 Tensor의 크기가 절반이다. 다만 표현 가능한 값이 매우 적으므로 Scaling을 함께 써야 한다.
+
+| 형식 | Exponent / Mantissa | 최대값 | 주 용도 |
+| --- | --- | --- | --- |
+| E4M3 | 4 / 3 | 448 | Forward의 Weight와 Activation |
+| E5M2 | 5 / 2 | 57,344 | Backward의 Gradient(범위가 더 필요) |
+
+Scaling 방식은 Tensor 전체에 Scale 하나를 쓰는 Per-tensor Scaling(이전 Step의 최댓값 이력으로 정하는 Delayed Scaling 포함)과 Tensor를 작은 Block으로 나누어 Block마다 Scale을 두는 Block-wise Scaling으로 나뉜다. DeepSeek-V3는 Activation에 1×128 Tile, Weight에 128×128 Block 단위 Scale을 사용했고, Blackwell의 MXFP8은 32개 원소마다 8bit Exponent Scale을 하드웨어 수준에서 지원한다. Block이 작을수록 이상치 하나가 Tensor 전체의 정밀도를 해치는 일이 줄어든다.
+
+FP8로 바뀌는 것은 주로 Matmul 입력이다. Master Weight, Optimizer State, Gradient 누적은 여전히 FP32나 BF16으로 유지하므로 [@sec-train-parameter]의 Model State 메모리는 크게 줄지 않는다. FP8의 이득은 연산 속도와 Activation 및 통신량에서 나온다. FSDP2와 torchao의 Float8 지원은 Parameter를 FP8로 변환해 All-Gather할 수 있어서 Parameter 통신량이 BF16 대비 절반이 된다. DeepSeek-V3는 Adam의 $m$, $v$도 BF16으로 저장해 Optimizer State 메모리를 줄였다. 같은 방향으로 bitsandbytes의 8-bit Adam은 $m$, $v$를 8bit로 Block 양자화한다([@sec-train-parameter] 표의 10 Bytes/Param 행).
+
+FP4(NVFP4) 학습은 연구 단계의 보고가 나오는 수준으로, 이 교재에서는 다루지 않는다. 구현별 지원 범위는 버전에 따라 달라지므로 사용 전에 해당 라이브러리 문서를 확인해야 한다.
+
 ## 4. 통신량과 성능의 수학적 분석
 
 ### 4.1 DDP와 FSDP의 통신량 비교 {#sec-dp-ddp-fsdp}
@@ -1180,7 +1210,11 @@ viewof comm_bw = Inputs.range([10, 900], {value: 100, step: 10, label: "유효 R
 }
 ```
 
-GPU당 송신량, Microbatch 1회 및 동기화 1회 기준. Latency, Overlap, 통신 경합, 초기 동기화 등은 제외했다.
+::: {.figure-caption}
+GPU당 송신량, Microbatch 1회 및 동기화 1회 기준
+:::
+
+Latency, Overlap, 통신 경합, 초기 동기화 등은 제외했다.
 
 ### 4.2 Alpha-Beta Model 적용
 
@@ -1235,7 +1269,11 @@ viewof gran_k = Inputs.radio([1, 2, 4, 8, 16, 32], {value: 1, label: "한 통신
 }
 ```
 
-Group별 Forward AG, Backward AG, Gradient RS를 가정했다. 표시된 Weight는 임시 전체 Weight의 크기이며 실제 추가 할당량과는 차이가 있을 수 있다.
+::: {.figure-caption}
+Group별 Forward AG, Backward AG, Gradient RS를 가정
+:::
+
+표시된 Weight는 임시 전체 Weight의 크기이며 실제 추가 할당량과는 차이가 있을 수 있다.
 
 Transformer Block 단위로 FSDP를 적용하는 것이 일반적인 출발점인 이유다.
 
@@ -1364,7 +1402,9 @@ viewof off_bw = Inputs.radio(new Map([
 simCards([["한 번의 데이터 이동에 필요한 최소 시간", `${(off_gb / off_bw * 1000).toFixed(1)} ms`]])
 ```
 
-실제 I/O Latency, 복수 경로 이동, CPU 연산, Overlap을 제외한 Bandwidth 기반 하한이다.
+::: {.figure-caption}
+실제 I/O Latency, 복수 경로 이동, CPU 연산, Overlap을 제외한 Bandwidth 기반 하한
+:::
 
 #### CPU Offloading Step 시간 비교
 
@@ -1392,7 +1432,11 @@ viewof ofl_eff = Inputs.range([200, 1000], {value: 396, step: 4, label: "GPU 유
 }
 ```
 
-BF16 전송(Parameter당 4 Bytes), CPU Adam은 Parameter당 28 Bytes의 DRAM 트래픽, 전송과 CPU 연산의 Overlap은 없다고 가정했다. 8개 GPU가 PCIe Switch와 DRAM을 공유하는 효과는 제외했다.
+::: {.figure-caption}
+BF16 전송(Parameter당 4 Bytes), Parameter당 28 Bytes의 DRAM 트래픽을 쓰는 CPU Adam, 전송과 CPU 연산의 Overlap 없음을 가정
+:::
+
+8개 GPU가 PCIe Switch와 DRAM을 공유하는 효과는 제외했다.
 
 Offloading은 기본적으로 학습 속도를 높이는 기술이라기보다 **원래는 메모리에 들어가지 않는 모델을 학습 가능하게 만드는 기술**이다.
 
@@ -1413,6 +1457,7 @@ Offloading은 기본적으로 학습 속도를 높이는 기술이라기보다 *
 **Global FSDP** · Sharding Group 1개(GPU 8개)
 
 ```{mermaid}
+%%| fig-cap: '**HSDP** · Node 내부 Sharding Group 2개 + Node 간 Replica'
 flowchart TB
   subgraph A0["Node 0"]
     direction LR
@@ -1424,8 +1469,6 @@ flowchart TB
   end
   A0 <-->|"Parameter All-Gather · Gradient Reduce-Scatter (Node 간 Network 경유)"| A1
 ```
-
-**HSDP** · Node 내부 Sharding Group 2개 + Node 간 Replica
 
 ```{mermaid}
 flowchart LR
@@ -1514,7 +1557,11 @@ viewof hsdp_shard = Inputs.radio([2, 4, 8], {value: 8, label: "Node 내부 Shard
 }
 ```
 
-이 계산기는 **Node당 GPU 8개, 8 Node**를 가정한다. Shard Group이 Node 하나 안에 들어가려면 Shard 크기가 Node당 GPU 수의 약수여야 하므로 2·4·8만 허용한다. 8을 넘거나 8을 나누지 못하는 값은 Shard Group이 Node 경계를 넘어 Node 내부 통신과 Node 간 통신의 구분이 달라지므로, 이 단순 근사 대신 실제 Group 배치와 Topology를 반영해야 한다. Node당 GPU 수가 다른 클러스터는 `gpusPerNode`와 `nodes`를 그에 맞게 바꿔야 한다.
+::: {.figure-caption}
+Node당 GPU 8개, 8 Node를 가정한 계산기
+:::
+
+Shard Group이 Node 하나 안에 들어가려면 Shard 크기가 Node당 GPU 수의 약수여야 하므로 2·4·8만 허용한다. 8을 넘거나 8을 나누지 못하는 값은 Shard Group이 Node 경계를 넘어 Node 내부 통신과 Node 간 통신의 구분이 달라지므로, 이 단순 근사 대신 실제 Group 배치와 Topology를 반영해야 한다. Node당 GPU 수가 다른 클러스터는 `gpusPerNode`와 `nodes`를 그에 맞게 바꿔야 한다.
 
 Node 내부 통신은 Parameter All-Gather 2회와 Gradient Reduce-Scatter 1회, Node 간 통신은 같은 Shard의 Gradient All-Reduce 1회로 근사했다. NVLink 450 GB/s, InfiniBand 50 GB/s/GPU, Ring Collective, 겹침 없음, $\alpha$ 항 제외다. Node 간 통신은 같은 Shard를 가진 Replica가 Node마다 하나씩 있다고 보고 Node 수 기준으로 계산했다. Shard가 8보다 작으면 한 Node에 같은 Shard의 Replica가 여러 개 생기므로 실제로는 Node 내부 Reduce가 한 번 더 필요하다.
 
@@ -1647,7 +1694,11 @@ viewof act_l = Inputs.range([1, 128], {value: 32, step: 1, label: "Layer 수"})
 }
 ```
 
-BF16, Head Dimension 128 기준. 위 4개 카드는 개별 Tensor의 크기이고, 아래 4개 카드는 [@sec-dp-layer-activation-memory]의 $SB_{\mu}H(34+5H_qS/H)$ 공식(재계산 없음, Tensor Parallelism 없음)으로 계산한 Layer당 전체 Activation이다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않으므로 $5H_qS/H$ 항을 뺐다.
+::: {.figure-caption}
+BF16, Head Dimension 128 기준
+:::
+
+위 4개 카드는 개별 Tensor의 크기이고, 아래 4개 카드는 [@sec-dp-layer-activation-memory]의 $SB_{\mu}H(34+5H_qS/H)$ 공식(재계산 없음, Tensor Parallelism 없음)으로 계산한 Layer당 전체 Activation이다. FlashAttention은 전체 S×S Score를 VRAM에 저장하지 않으므로 $5H_qS/H$ 항을 뺐다.
 
 ### 7.2 Activation Checkpointing {#sec-dp-activation-checkpointing}
 
@@ -2319,7 +2370,11 @@ viewof cbs_n = Inputs.radio([64, 128, 256, 512, 1024, 2048, 4096], {value: 1024,
 }
 ```
 
-$B_{\text{crit}}$는 모델, 데이터, 목표 Loss에 따라 달라지는 값이며 슬라이더의 값은 가정이다. 곡선은 McCandlish et al.의 $S$-$E$ 관계식을 그대로 그린 것이다.
+::: {.figure-caption}
+McCandlish et al.의 $S$-$E$ 관계식을 그대로 그린 곡선
+:::
+
+$B_{\text{crit}}$는 모델, 데이터, 목표 Loss에 따라 달라지는 값이며 슬라이더의 값은 가정이다.
 
 ## 10. 대규모 학습 Hyperparameter {#sec-dp-large-scale-hparams}
 
@@ -2459,7 +2514,11 @@ viewof hp_decay = Inputs.range([0.05, 0.5], {value: 0.1, step: 0.05, label: "WSD
 }
 ```
 
-기본값은 본문의 WSD 예시(전체 100,000 Step, Warmup 2,000 Step, Decay 10%)와 같다. 최대 Learning Rate $3\times10^{-4}$는 가정값이고, Cosine과 Multi-step 곡선의 비율은 위에서 인용한 보고서의 값이며 WSD의 선형 Decay는 시뮬레이터의 가정이다.
+::: {.figure-caption}
+본문의 WSD 예시(전체 100,000 Step, Warmup 2,000 Step, Decay 10%)와 같은 기본값
+:::
+
+최대 Learning Rate $3\times10^{-4}$는 가정값이고, Cosine과 Multi-step 곡선의 비율은 위에서 인용한 보고서의 값이며 WSD의 선형 Decay는 시뮬레이터의 가정이다.
 
 ### 10.4 Gradient Clipping과 모니터링
 
@@ -2872,7 +2931,7 @@ BF16 Gradient와 Parameter 전송(Parameter당 4 Bytes)과 CPU Adam(Parameter당
 - 단계: 이 장의 내용을 직접 구현하는 프로젝트로 아래 구조의 저장소를 만들고 실습 진행 체크리스트를 Level 순서대로 진행한다.
 - 확인할 결과: 단일 GPU 대비 분산 Gradient의 오차, 이론 Model State 메모리 대비 실측 Peak Memory, DDP와 FSDP의 Tokens/s와 MFU
 
-```text
+```default
 distributed-training-lab/
 ├── model.py
 ├── train.py
@@ -3045,7 +3104,7 @@ Maximal Update Parametrization에서 작은 모델의 최적 Hyperparameter를 �
 
 PyTorch 소스 코드를 직접 읽는다면 다음 경로부터 시작하면 좋다.
 
-```text
+```default
 pytorch/
 ├── torch/
 │   ├── nn/parallel/

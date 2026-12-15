@@ -172,7 +172,11 @@ viewof calc_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Effective B
 }
 ```
 
-All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 [@sec-comm-collective] 표와 같다. Ring 기반 AR/AG/RS 및 균등 A2A를 가정하며 Startup Latency와 네트워크 혼잡은 제외한다.
+::: {.figure-caption}
+Ring 기반 AR/AG/RS 및 균등 A2A를 가정하고 Startup Latency와 네트워크 혼잡은 제외
+:::
+
+All-Gather의 Tensor Size는 결합된 전체 출력 크기다. Reduce-Scatter는 분할 전 입력 크기, All-to-All은 Rank당 전체 입력 크기다. 이 정의와 Startup Latency 항을 포함한 시간식은 [@sec-comm-collective] 표와 같다.
 
 ### 1.2 nccl-tests
 
@@ -355,7 +359,9 @@ torchrun \
 }
 ```
 
-Alpha-Beta 모델을 설명하기 위한 가상 결과다. 실제 GPU에서 측정한 값이 아니다.
+::: {.figure-caption}
+실제 GPU에서 측정한 값이 아닌, Alpha-Beta 모델을 설명하기 위한 가상 결과
+:::
 
 작은 메시지에서는 Startup Latency 때문에 대역폭을 제대로 활용하지 못한다.
 
@@ -521,7 +527,11 @@ nsys profile \
 }
 ```
 
-설명용 Timeline. Compute와 Communication의 Overlap 및 마지막 통신 Tail을 확인한다.
+::: {.figure-caption}
+설명용 Timeline
+:::
+
+Compute와 Communication의 Overlap 및 마지막 통신 Tail을 확인한다.
 
 ### 1.8 실무 병목 분석
 
@@ -601,7 +611,11 @@ $$ P_{\text{effective}}\leq \min \left( P_{\text{peak}}, B_{\text{HBM}}I_{\text{
 }
 ```
 
-HBM 및 Network의 Byte당 연산량이 동일한 비율로 변화한다고 가정한 개념도다. 실제 분석에서는 두 Intensity를 별도로 계산해야 한다.
+::: {.figure-caption}
+HBM 및 Network의 Byte당 연산량이 동일한 비율로 변화한다고 가정한 개념도
+:::
+
+실제 분석에서는 두 Intensity를 별도로 계산해야 한다.
 
 GPU의 Tensor Core 성능이 아무리 높더라도 GPU 간 통신이 병목이면 그 성능을 활용할 수 없다.
 
@@ -657,7 +671,11 @@ viewof tp_algo = Inputs.radio(["Ring", "One-shot"], {value: "Ring", label: "All-
 }
 ```
 
-Layer당 두 번의 All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정한다. KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다. Ring은 [@sec-comm-collective]의 식을, One-shot은 [@sec-comm-tensor-parallel-decode-latency]의 식을 쓴다.
+::: {.figure-caption}
+Layer당 두 번의 All-Reduce, 균등 가중치 분할, 통신 Overlap 없음 등을 가정
+:::
+
+KV Cache, 실제 GEMM 시간, Kernel Launch, Tree 등 다른 알고리즘은 생략했다. Ring은 [@sec-comm-collective]의 식을, One-shot은 [@sec-comm-tensor-parallel-decode-latency]의 식을 쓴다.
 
 Startup Latency 기본값 1.5μs는 TP=4 Ring에서 Collective 하나가 [@sec-comm-tensor-parallel-decode-latency]과 같은 약 10μs가 되도록 잡은 값이다. Ring All-Reduce는 $2(T-1)$단계로 이루어지므로 TP=4에서는 $2\times3\times1.5=9$μs에 전송 시간이 더해진다. Algorithm을 One-shot으로 바꾸면 같은 $\alpha$에서도 단계가 하나뿐이라 작은 메시지의 지연이 크게 줄어든다. TP Size를 키우면 Ring은 단계 수가 늘어나지만 One-shot은 $\alpha$ 항이 그대로다.
 
@@ -716,7 +734,9 @@ GPU당 연산량이 유지되므로 이상적으로 전체 Throughput이 GPU 수
 }
 ```
 
-실측 결과가 아닌 Scaling 특성을 설명하기 위한 가상 데이터.
+::: {.figure-caption}
+실측 결과가 아닌 Scaling 특성을 설명하기 위한 가상 데이터
+:::
 
 Strong Scaling에서는 GPU당 연산량이 계속 감소하지만 Gradient 통신량은 모델 크기에 의해 결정되기 때문에 어느 순간 통신이 지배적이 된다. 그 지점은 [@sec-mdp-gpu-token]의 조건으로 계산할 수 있다. Global Batch를 $B_{\text{tok}}$ Token으로 고정하면 GPU당 Token 수는 $B_{\text{tok}}/N$이므로, $N>B_{\text{tok}}W/(uF)$가 되는 순간부터 통신이 Backward 밖으로 드러난다.
 
@@ -748,7 +768,11 @@ viewof mfu_tps = Inputs.range([1000, 1000000], {value: 50000, step: 1000, label:
 }
 ```
 
-Attention의 Sequence Length 의존 연산 등을 제외한 6P 근사다. Sparsity를 적용한 Peak FLOPS와 혼용하지 않아야 한다.
+::: {.figure-caption}
+Attention의 Sequence Length 의존 연산 등을 제외한 6P 근사
+:::
+
+Sparsity를 적용한 Peak FLOPS와 혼용하지 않아야 한다.
 
 긴 Sequence에서는 Attention 항을 무시할 수 없다. Token당 Attention FLOPs를 $12LHS$로 근사하는 방식이 널리 쓰인다. $L=32$, $H=4{,}096$, $S=8{,}192$인 7B 모델이면 $12\cdot32\cdot4{,}096\cdot8{,}192\approx1.3\times10^{10}$ FLOPs/Token으로, $6P_m\approx4.2\times10^{10}$의 약 30%다. 6P만으로 MFU를 계산하면 분자(모델 FLOPs)가 과소평가되어 MFU가 낮게 나온다. Attention 항을 포함하는 보정은 모델 구조와 Sequence Length에 의존하므로, 보고할 때 어떤 근사를 썼는지 밝혀야 한다.
 
@@ -829,7 +853,11 @@ viewof pp_mfu_tps = Inputs.range([1000, 500000], {value: 50000, step: 1000, labe
 }
 ```
 
-6P 근사식 기준. 긴 Sequence의 Attention FLOPs와 Embedding 등의 영향은 별도로 고려해야 한다.
+::: {.figure-caption}
+6P 근사식 기준
+:::
+
+긴 Sequence의 Attention FLOPs와 Embedding 등의 영향은 별도로 고려해야 한다.
 
 Pipeline Efficiency가 90%여도 MFU는 40%일 수 있다.
 
@@ -866,7 +894,9 @@ with torch.cuda.nvtx.range("pipeline_step"):
 ppTimeline(ppSimulate(4, 6, "1f1b", 1, 2, 0.3), {kinds: ["Forward", "Backward", "NCCL"], xLabel: "시간 (상대 단위)"})
 ```
 
-실제 측정 결과가 아닌 Profiling 분석용 모식도.
+::: {.figure-caption}
+실제 측정 결과가 아닌 Profiling 분석용 모식도
+:::
 
 | Profiling 결과      | 원인 후보                  | 해결 방향               |
 | ----------------- | ---------------------- | ------------------- |
@@ -916,7 +946,9 @@ viewof mfu_r = Inputs.range([1000, 500000], {value: 60000, step: 1000, label: "�
 }
 ```
 
-6P 근사식이며 Long-context Attention FLOPs, MoE routing, Embedding 등은 정밀하게 반영하지 않았다.
+::: {.figure-caption}
+Long-context Attention FLOPs, MoE routing, Embedding 등을 정밀하게 반영하지 않은 6P 근사식
+:::
 
 ### 6.2 MFU와 HFU의 차이
 
@@ -1112,7 +1144,11 @@ nsys profile \
 }
 ```
 
-가상의 Timeline이다. 실제 Trace에서는 Collective 전후의 GPU idle time과 Rank 간 실행 시간 차이를 확인한다.
+::: {.figure-caption}
+가상의 Timeline
+:::
+
+실제 Trace에서는 Collective 전후의 GPU idle time과 Rank 간 실행 시간 차이를 확인한다.
 
 ### 7.3 병목에 따른 해결 전략
 
@@ -1330,7 +1366,7 @@ $$ \eta=\frac{16}{16+3/2}=91.43\% $$
 
 Megatron-LM 내부 구현을 공부할 때는 다음 파일을 중심으로 살펴보면 좋다.
 
-```text
+```default
 megatron/core/
 ├── parallel_state.py
 ├── pipeline_parallel/
@@ -1412,7 +1448,7 @@ stage = PipelineStage(
 
 Megatron-LM에서는 다음 경로를 중심으로 소스코드를 읽어보면 좋다.
 
-```text
+```default
 megatron/core/
 ├── transformer/
 │   └── moe/
@@ -1839,7 +1875,11 @@ viewof yd_days = Inputs.number([1, 365], {value: 54, step: 1, label: "관측 기
 }
 ```
 
-기본값은 위 계산 예시와 같아서 첫 화면에 Young 26.5분, Daly 25.2분, $W\approx14.3\%$가 나온다. 쓰기 대역폭을 바꾸거나 중단 횟수를 늘려 보면 어느 쪽이 주기를 더 크게 바꾸는지 확인할 수 있다.
+::: {.figure-caption}
+위 계산 예시와 같은 기본값
+:::
+
+첫 화면에는 Young 26.5분, Daly 25.2분, $W\approx14.3\%$가 나온다. 쓰기 대역폭을 바꾸거나 중단 횟수를 늘려 보면 어느 쪽이 주기를 더 크게 바꾸는지 확인할 수 있다.
 
 ### 15.4 Checkpoint 크기와 I/O {#sec-ops-checkpoint-io}
 

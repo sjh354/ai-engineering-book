@@ -48,6 +48,7 @@ Sequence Length가 $S$이면 Attention Score Matrix의 크기는 S×S이다.
 **일반적인 Attention**
 
 ```{mermaid}
+%%| fig-cap: '큰 중간 결과를 반복해서 읽고 씀'
 flowchart LR
   A1["QKᵀ"] --> V1[("VRAM<br/>S×S 중간 행렬")]
   V1 --> A2["Softmax"]
@@ -55,11 +56,10 @@ flowchart LR
   V2 --> A3["PV"]
 ```
 
-큰 중간 결과를 반복해서 읽고 씀
-
 **FlashAttention**
 
 ```{mermaid}
+%%| fig-cap: '전체 Attention Matrix의 VRAM 저장을 피함'
 flowchart LR
   IN[("VRAM: Q, K, V")] --> F1
   subgraph OC["On-chip Tile 연산"]
@@ -68,8 +68,6 @@ flowchart LR
   end
   F3 --> OUT[("VRAM: Output")]
 ```
-
-전체 Attention Matrix의 VRAM 저장을 피함
 
 FlashAttention은 Tiling과 Online Softmax를 활용해 전체 S×S 중간 행렬을 VRAM에 저장하지 않고 Attention을 계산할 수 있다.
 
@@ -139,7 +137,11 @@ viewof aim_s = Inputs.radio(new Map([["1K", 1024], ["2K", 2048], ["4K", 4096], [
 }
 ```
 
-Full MHA 기준 개별 Tensor 크기. 실제 Peak Memory는 Tensor 수명, 정밀도, Kernel 구현에 따라 달라진다.
+::: {.figure-caption}
+Full MHA 기준 개별 Tensor 크기
+:::
+
+실제 Peak Memory는 Tensor 수명, 정밀도, Kernel 구현에 따라 달라진다.
 
 ### 2.2 FlashAttention의 핵심 아이디어
 
@@ -416,7 +418,9 @@ viewof lgw_window = Inputs.radio([128, 1024, 4096], {value: 1024, label: "Window
 }
 ```
 
-Local Layer가 맨 앞에 오는지 같은 Layer 순서와 모델별 Head 구성은 반영하지 않았다. Global Layer 수는 $\lfloor L/(r+1)\rfloor$로 계산했다.
+::: {.figure-caption}
+Layer 순서(Local Layer가 맨 앞에 오는지 등)와 모델별 Head 구성은 반영하지 않고 Global Layer 수를 $\lfloor L/(r+1)\rfloor$로 계산한 값
+:::
 
 **Attention Sink**
 
@@ -576,7 +580,9 @@ viewof vlm_mfu = Inputs.range([10, 80], {value: 50, step: 5, label: "MFU (%)"})
 }
 ```
 
-모델별 최대 Token 한도와 Attention 항은 반영하지 않았다.
+::: {.figure-caption}
+모델별 최대 Token 한도와 Attention 항을 반영하지 않은 계산
+:::
 
 ## 7. Diffusion 모델이 느린 이유
 
@@ -610,7 +616,11 @@ $$ x_T\rightarrow x_{T-1} \rightarrow\cdots\rightarrow x_0 $$
 }
 ```
 
-NFE는 Number of Function Evaluations다. Solver에 따라 Sampling step과 실제 모델 호출 횟수가 일치하지 않을 수 있다.
+::: {.figure-caption}
+NFE는 Number of Function Evaluations
+:::
+
+Solver에 따라 Sampling step과 실제 모델 호출 횟수가 일치하지 않을 수 있다.
 
 총 추론 시간은 대략:
 
@@ -797,7 +807,9 @@ viewof dit_mfu = Inputs.range([10, 80], {value: 50, step: 5, label: "MFU (%)"})
 }
 ```
 
-Text Encoder, VAE Decoder, Overhead는 포함하지 않았고 실측이 아니다.
+::: {.figure-caption}
+Text Encoder, VAE Decoder, Overhead를 포함하지 않았고 실측이 아닌 값
+:::
 
 ### 9.6 추론 최적화 방법 {#sec-arch-dit-optimization}
 

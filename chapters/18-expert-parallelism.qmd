@@ -323,7 +323,11 @@ viewof pc_prec = Inputs.radio(new Map([["BF16", 2], ["FP8", 1], ["INT4", 0.5]]),
 }
 ```
 
-MoE Layer 하나의 계산이다. Attention, Embedding, Quantization Scale 및 Metadata는 제외했다.
+::: {.figure-caption}
+MoE Layer 하나의 계산
+:::
+
+Attention, Embedding, Quantization Scale 및 Metadata는 제외했다.
 
 여기서 반드시 기억해야 할 사실이 있다.
 
@@ -408,7 +412,11 @@ viewof lb_cf = Inputs.range([1, 2], {value: 1.25, step: 0.05, label: "Capacity F
 }
 ```
 
-초과 Assignment를 Drop하는 Capacity-limited MoE를 가정했다. Token 자체가 완전히 삭제되는 비율과는 다르다.
+::: {.figure-caption}
+초과 Assignment를 Drop하는 Capacity-limited MoE를 가정
+:::
+
+Token 자체가 완전히 삭제되는 비율과는 다르다.
 
 ### 4.3 Capacity 초과 처리 방법
 
@@ -533,7 +541,9 @@ viewof aux_coef = Inputs.range([0.0001, 1], {value: 0.01, transform: Math.log, f
 }
 ```
 
-정성적인 개념도이며 실제 실험 결과나 특정 모델의 최적 계수를 의미하지 않는다.
+::: {.figure-caption}
+정성적인 개념도이며 실제 실험 결과나 특정 모델의 최적 계수를 의미하지 않음
+:::
 
 Auxiliary Loss가 지나치게 작으면 Routing Collapse가 발생할 수 있다.
 
@@ -854,7 +864,11 @@ viewof tu_n = Inputs.form(
 }
 ```
 
-GEMM의 M축 Tile 낭비만 계산한다. 실제 Tensor Core Utilization과 동일한 값은 아니다.
+::: {.figure-caption}
+GEMM의 M축 Tile 낭비만 계산
+:::
+
+실제 Tensor Core Utilization과 동일한 값은 아니다.
 
 Grouped GEMM을 사용하더라도 Tile 내부의 낭비는 여전히 존재할 수 있다.
 
@@ -1060,7 +1074,11 @@ viewof fc_state = Inputs.button([
 }
 ```
 
-Feedback Control을 보여주기 위해 Expert Load를 Softmax 기반 연속 함수로 근사했다. 실제 DeepSeek-V3의 Token별 Top-K Routing 시뮬레이션은 아니다.
+::: {.figure-caption}
+Feedback Control을 보여주기 위해 Expert Load를 Softmax 기반 연속 함수로 근사
+:::
+
+실제 DeepSeek-V3의 Token별 Top-K Routing 시뮬레이션은 아니다.
 
 이 접근법의 장점은 Language Modeling Loss와 Load Balancing 목적 사이의 Gradient 간섭을 줄일 수 있다는 것이다.
 
@@ -1191,7 +1209,9 @@ simCards([
 ])
 ```
 
+::: {.figure-caption}
 전체 Parameter 대비 Token당 활성 Parameter 약 5.51%
+:::
 
 **MoE Layer 하나의 Expert 구성**
 
@@ -1209,7 +1229,9 @@ simCards([
 }
 ```
 
-256개의 Routed Expert 중 8개와 Shared Expert 1개가 활성화된다. 선택된 위치는 예시다.
+::: {.figure-caption}
+256개의 Routed Expert 중 8개와 Shared Expert 1개가 활성화되며 선택된 위치는 예시
+:::
 
 ### 10.2 Weight Memory
 
@@ -1553,7 +1575,11 @@ viewof epc_eff = Inputs.range([10, 100], {value: 100, step: 1, label: "Expert GE
 }
 ```
 
-GPU당 송신 Payload 기준. 균등 Routing, 동일한 전송 Dtype, Latency 및 Overlap 제외. 실제 All-to-All 성능은 Topology와 혼잡도에 따라 달라진다. Expert 연산 시간은 GPU 하나가 받는 평균 Assignment($nK$개)의 SwiGLU Forward FLOPs를 Peak × 효율로 나눈 값이다.
+::: {.figure-caption}
+GPU당 송신 Payload 기준이며 균등 Routing, 동일한 전송 Dtype, Latency 및 Overlap 제외
+:::
+
+실제 All-to-All 성능은 Topology와 혼잡도에 따라 달라진다. Expert 연산 시간은 GPU 하나가 받는 평균 Assignment($nK$개)의 SwiGLU Forward FLOPs를 Peak × 효율로 나눈 값이다.
 
 Bandwidth 기본값 50 GB/s는 GPU마다 400 Gb/s InfiniBand NIC 하나를 붙인 노드 간 통신에 해당한다. 노드 내부 통신을 보려면 H800 NVLink 160 GB/s(DeepSeek-V3 기술 보고서의 값)나 H100 NVLink 450 GB/s(양방향 900 GB/s의 한 방향)를 넣는다. 연산 / 통신 비율은 [@sec-ep-expert]에서 유도한다.
 
@@ -1951,7 +1977,11 @@ viewof rf_b = Inputs.radio(new Map([["BF16", 2], ["8-bit", 1]]), {value: 2, labe
 }
 ```
 
-GPU Peak 성능과 대역폭은 대표적인 근사값이다. Activation Traffic, Cache Reuse, Quantization Kernel 및 네트워크 통신을 제외한 Weight 중심 모델이다. 여기서 RTX 3090급 71 TFLOPS는 FP16 입력·FP32 누산 Dense 값이고, [@sec-gpu-roofline]의 140 TFLOPS는 FP16 입력·FP16 누산 기준이다. 같은 GPU라도 누산 정밀도에 따라 Peak가 두 값으로 나뉜다.
+::: {.figure-caption}
+Activation Traffic, Cache Reuse, Quantization Kernel 및 네트워크 통신을 제외한 Weight 중심 모델
+:::
+
+GPU Peak 성능과 대역폭은 대표적인 근사값이다. 여기서 RTX 3090급 71 TFLOPS는 FP16 입력·FP32 누산 Dense 값이고, [@sec-gpu-roofline]의 140 TFLOPS는 FP16 입력·FP16 누산 기준이다. 같은 GPU라도 누산 정밀도에 따라 Peak가 두 값으로 나뉜다.
 
 이 시뮬레이터에서 Expert 수를 늘려 보면 흥미로운 현상이 나타난다.
 
@@ -2195,7 +2225,9 @@ EDP는 Expert Data Parallelism으로, 동일한 Expert가 복제되는 축이다
 }
 ```
 
+::: {.figure-caption}
 하나의 PP·TP 좌표에 해당하는 GPU Group
+:::
 
 가로 방향은 Expert Parallel Group, 세로 방향은 동일 Expert를 복제한 Expert Data Parallel Group이다.
 
@@ -2310,7 +2342,11 @@ viewof mem_s = Inputs.radio(new Map([["Adam 학습 16B", 16], ["BF16 Weight", 2]
 }
 ```
 
-Dense FSDP Degree=EP×Expert FSDP Degree, Dense TP=Expert TP인 완전 균등 Full Sharding을 가정한다. 실제 Peak Memory 및 해당 모델의 실행 가능성을 보장하지 않는다.
+::: {.figure-caption}
+Dense FSDP Degree=EP×Expert FSDP Degree, Dense TP=Expert TP인 완전 균등 Full Sharding을 가정
+:::
+
+실제 Peak Memory 및 해당 모델의 실행 가능성을 보장하지 않는다.
 
 ### 20.2 FSDP의 주의점
 
@@ -2452,7 +2488,9 @@ with torch.cuda.nvtx.range("combine"):
 }
 ```
 
-GPU 3의 Expert 연산이 가장 오래 걸려 다른 GPU가 대기하는 상황을 표현했다. 실제 측정 결과는 아니다.
+::: {.figure-caption}
+GPU 3의 Expert 연산이 가장 오래 걸려 다른 GPU가 대기하는 상황을 표현한 그림이며 실제 측정 결과가 아님
+:::
 
 | 관찰 결과             | 의심할 병목                  | 해결 방향                       |
 | ----------------- | ----------------------- | --------------------------- |
@@ -2662,7 +2700,7 @@ EP는 DP 축을 $E_P$와 Expert DP $E_D$로 나누어 쓰고, Dense Parameter와
 
 지금까지 공부한 Transformer와 GPU Kernel, NCCL, Parallelism을 하나의 프로젝트로 결합하기 좋은 시점이다.
 
-```text
+```default
 mini-moe/
 ├── model/
 │   ├── transformer.py

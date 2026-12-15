@@ -6,11 +6,7 @@ execute:
 # Chapter 1. GPU 하드웨어와 Roofline Model {#sec-gpu-roofline}
 
 
-이 장의 목표는 단순히 GPU의 구조를 암기하는 것이 아니다. AI 모델에서 발생하는 연산을 보고 **어디에서 병목이 발생하는지, 왜 발생하는지, 어떻게 해결할 수 있는지를 정량적으로 판단하는 능력**을 기르는 것이다.
-
-이 장은 GPU 한 장의 구조와 성능 상한을 계산하고, 측정값으로 병목이 연산인지 메모리인지 판단하는 방법을 다룬다. 먼저 CPU와 GPU의 차이, SM과 Warp, 메모리 계층, CUDA 실행 모델을 살펴본다. 이어서 Arithmetic Intensity와 Roofline Model을 유도하고 LLM 추론에 적용한다. 그다음 CUDA Core와 Tensor Core, 정밀도 형식과 실제 GPU의 Ridge Point, 스펙 시트를 읽는 방법을 정리하고, NVIDIA 세대별 사양과 AMD Instinct, Google TPU, AWS Trainium, Apple Silicon을 고르는 기준을 다룬다. 마지막으로 Profiling 도구와 Benchmark로 단일 GPU의 병목을 측정한다.
-
-이 장은 이 책의 첫 장이므로 선수 장이 없다. 다른 장의 개념을 쓰지 않는다.
+이 장의 목표는 AI 모델에서 발생하는 연산을 보고 **어디에서 병목이 발생하는지, 왜 발생하는지, 어떻게 해결할 수 있는지를 정량적으로 판단하는 능력**을 기르는 것이다.
 
 이 장을 읽고 나면 다음 질문에 답할 수 있어야 한다.
 
@@ -84,9 +80,11 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 }
 ```
 
-설계 철학의 차이를 나타낸 개념도. 실제 칩의 면적이나 코어 개수를 나타내지는 않음.
+::: {.figure-caption}
+CPU와 GPU의 설계 철학 차이를 나타낸 개념도
+:::
 
-CPU는 하나의 복잡한 작업을 최대한 빠르게 처리하기 위해 발전했다. GPU는 비슷한 형태의 수많은 연산을 동시에 처리하기 위해 발전했고.
+CPU는 하나의 복잡한 작업을 최대한 빠르게 처리하기 위해 발전했다. 반면, GPU는 비슷한 형태의 수많은 연산을 동시에 처리하기 위해 발전했다.
 
 예를 들어 다음과 같은 연산을 생각해 보자.
 
@@ -95,9 +93,7 @@ for i in range(1_000_000):
     C[i] = A[i] + B[i]
 ```
 
-각 반복은 서로 의존하지 않는다. 앞의 연산이 끝나야 뒤의 연산을 시작할 수 있는 구조가 아니다.
-
-따라서 수많은 연산 유닛에 작업을 분배할 수 있다.
+각 반복은 서로 의존하지 않는다. 앞의 연산이 끝나야 뒤의 연산을 시작할 수 있는 구조가 아니기 때문에, 병렬적으로 수많은 연산 유닛에 작업을 분배할 수 있다.
 
 **순차 처리**
 
@@ -133,7 +129,9 @@ Plot.plot({
 })
 ```
 
-이상적인 병렬 실행 예시. 실제 CPU도 SIMD 및 멀티코어 병렬 처리를 지원함.
+::: {.figure-caption}
+실제 CPU도 SIMD 및 멀티코어 병렬 처리를 지원한다는 점을 생략한 이상적인 병렬 실행 예시
+:::
 
 딥러닝은 대부분 행렬 곱셈, 벡터 연산, Reduction 등으로 구성되기 때문에 이러한 GPU의 설계 방식과 잘 맞다.
 
@@ -146,6 +144,7 @@ NVIDIA GPU를 기준으로 설명한다. AMD GPU나 Apple Silicon GPU도 유사�
 ### 2.1 GPU 전체 구조
 
 ```{mermaid}
+%%| fig-cap: 'NVIDIA GPU의 일반적인 논리 구조를 단순화한 그림'
 flowchart TB
   CPU["<b>CPU (Host)</b><br/>프로그램 실행 · Kernel Launch"]
   CPU <-->|PCIe| WD
@@ -187,8 +186,6 @@ flowchart TB
   MC --> V3["<b>VRAM</b><br/>DRAM"]
 ```
 
-NVIDIA GPU의 일반적인 논리 구조를 단순화한 그림
-
 GPU는 수많은 **SM(Streaming Multiprocessor)**으로 구성된다.
 
 CPU에서 Core가 기본적인 실행 단위라면, NVIDIA GPU에서는 SM이 여러 실행 유닛과 스케줄러, 레지스터 등을 포함하는 주요 실행 단위라고 이해하면 된다.
@@ -206,7 +203,9 @@ CPU에서 Core가 기본적인 실행 단위라면, NVIDIA GPU에서는 SM이 �
 </div>
 ```
 
-SM의 개념도. 실제 실행 유닛의 수와 배치는 GPU 세대별로 다름.
+::: {.figure-caption}
+GPU 세대별로 다른 실행 유닛의 수와 배치를 단순화한 SM의 개념도
+:::
 
 | 구성 요소          | 역할                               |
 | -------------- | -------------------------------- |
@@ -295,7 +294,7 @@ float b = 4.0f;
 float c = a * b;
 ```
 
-컴파일러가 이러한 변수들을 Register에 할당할 수 있다.
+컴파일러는 이러한 변수들을 Register에 할당할 수 있다.
 
 하지만 Register는 한정되어 있다. Thread 하나가 너무 많은 Register를 사용하면 동시에 SM에 올라갈 수 있는 Thread 수가 줄어들 수 있다.
 
@@ -309,9 +308,7 @@ float c = a * b;
 
 GPU 프로그래밍에서는 데이터를 VRAM에서 Shared Memory로 한 번 가져온 뒤 여러 번 재사용하는 패턴이 중요하다.
 
-**데이터 재사용 없음**
-
-각 Thread가 동일한 데이터를 반복해서 읽음
+**데이터 재사용 없음** : 각 Thread가 동일한 데이터를 반복해서 읽는다.
 
 ```{mermaid}
 flowchart LR
@@ -321,9 +318,7 @@ flowchart LR
   V -->|읽기| T3["Thread 3"]
 ```
 
-**Shared Memory 재사용**
-
-VRAM 접근을 줄이고 On-chip에서 반복 사용
+**Shared Memory 재사용** : VRAM 접근을 줄이고 On-chip에서 반복해서 사용한다.
 
 ```{mermaid}
 flowchart LR
@@ -340,17 +335,17 @@ flowchart LR
 
 GPU의 VRAM에는 대표적으로 GDDR과 HBM이라는 메모리 기술이 사용된다.
 
-![Test • NVIDIA GeFORCE RTX 3090 - Le comptoir du hardware](../images/ch01-rtx3090-gddr.jpg){width="70%"}
-
 **GDDR**
 
-GPU 주변에 메모리 칩을 배치하는 구조. 소비자용 GPU에서 널리 사용.
+GPU 주변에 메모리 칩을 배치하는 구조다. 소비자용 GPU에서 널리 사용된다.
 
-![NVIDIA Hopper H100 GPU Pictured In All Its Glory: The World's Fastest 4nm GPU & World's First With HBM3 Memory](../images/ch01-h100-hbm.jpg){width="70%"}
+![NVIDIA GeFORCE RTX 3090 - Le comptoir du hardware](../images/ch01-rtx3090-gddr.jpg){width="70%"}
 
 **HBM (High Bandwidth Memory)**
 
-적층된 메모리와 넓은 인터페이스를 활용하여 높은 대역폭을 제공.
+적층된 메모리와 넓은 인터페이스를 활용하여 높은 대역폭을 제공한다.
+
+![NVIDIA Hopper H100 GPU Pictured In All Its Glory: The World's Fastest 4nm GPU & World's First With HBM3 Memory](../images/ch01-h100-hbm.jpg){width="70%"}
 
 여기서 메모리 용량과 대역폭은 완전히 다른 개념이다.
 
@@ -373,6 +368,7 @@ CUDA에서는 Kernel의 작업을 Grid, Block, Thread 계층으로 구성한다.
 #### CUDA Kernel Grid
 
 ```{mermaid}
+%%| fig-cap: 'Block이 SM에 배정되고 Block 내부 Thread들이 Warp 단위로 스케줄링되는 구조'
 flowchart TB
   subgraph G["Grid"]
     direction TB
@@ -394,8 +390,6 @@ flowchart TB
   B4 -.-> BW
 ```
 
-Block은 SM에 배정되고, Block 내부 Thread들은 Warp 단위로 스케줄링됨.
-
 | 단위     | 의미                           |
 | ------ | ---------------------------- |
 | Grid   | Kernel 실행에 포함되는 전체 Block     |
@@ -403,11 +397,11 @@ Block은 SM에 배정되고, Block 내부 Thread들은 Warp 단위로 스케줄�
 | Warp   | NVIDIA GPU의 32개 Thread 실행 그룹 |
 | Thread | 논리적인 개별 실행 단위                |
 
-Block 하나는 반드시 하나의 SM에서 실행되며, 실행 도중 다른 SM으로 옮겨지지 않는다. 자원이 충분하면 하나의 SM에 여러 Block이 동시에 상주할 수 있다. Shared Memory와 `__syncthreads()`의 범위가 Block인 이유도 여기에 있다. Hopper의 Thread Block Cluster는 여러 Block을 여러 SM에 묶어 배치하지만, Block 하나는 여전히 SM 하나에서 실행된다([@sec-cuda-triton]).
+Block 하나는 반드시 하나의 SM에서 실행되며, 실행 도중 다른 SM으로 옮겨지지 않는다. 자원이 충분하면 하나의 SM에 여러 Block이 동시에 상주할 수 있다.
 
 예를 들어 100만 개의 숫자를 더하는 CUDA 코드는 다음과 같다.
 
-```cuda
+```cpp
 __global__ void vector_add(
     const float* A,
     const float* B,
@@ -424,7 +418,7 @@ __global__ void vector_add(
 
 CPU에서는 다음과 같이 Kernel을 실행한다.
 
-```cuda
+```cpp
 int threads = 256;
 int blocks = (N + threads - 1) / threads;
 
@@ -443,7 +437,7 @@ Warp에 속한 Thread들은 개별적인 데이터를 처리하지만, 기본적
 
 문제는 다음과 같은 분기문이 존재할 때다.
 
-```cuda
+```cpp
 if (threadIdx.x % 2 == 0) {
     result = expensive_function_A(x);
 } else {
@@ -485,11 +479,13 @@ viewof wd_mode = Inputs.radio(["동일한 분기", "서로 다른 분기", "Warp
 }
 ```
 
-두 분기의 연산 비용이 같고 별도로 실행된다고 가정한 예시. 실제 컴파일러 최적화 및 실행 방식에 따라 비용은 달라질 수 있음.
+::: {.figure-caption}
+두 분기의 연산 비용이 같고 별도로 실행된다고 가정한 예시이며 실제 비용은 컴파일러 최적화 및 실행 방식에 따라 달라질 수 있음
+:::
 
 이 현상을 Warp Divergence라고 한다.
 
-Divergence는 같은 Warp 안의 Thread가 서로 다른 경로를 실행할 때만 비용이 생긴다. `threadIdx.x / 32`처럼 Warp 경계에 맞춘 분기는 Warp마다 경로가 하나로 정해지므로 활성 Lane이 100%이고, Warp 사이의 분기는 서로 독립적으로 실행된다. Volta 이후 Independent Thread Scheduling으로 Warp 내부 Thread가 독립적인 Program Counter를 가질 수 있지만, 서로 다른 경로는 여전히 직렬화된다.
+Divergence는 같은 Warp 안의 Thread가 서로 다른 경로를 실행할 때만 비용이 생긴다. `threadIdx.x / 32`처럼 Warp 경계에 맞춘 분기는 Warp마다 경로가 하나로 정해지므로 활성 Lane이 100%이고, Warp 사이의 분기는 서로 독립적으로 실행된다.
 
 따라서 GPU에서는 Thread마다 복잡하게 다른 분기를 실행하는 코드보다 규칙적인 연산 패턴이 유리한 경우가 많다.
 
@@ -532,12 +528,6 @@ Register를 많이 사용하는 Kernel이 Occupancy는 낮더라도 데이터 �
 
 H100 SM([@sec-gpu-sm] 표)에서 Occupancy를 계산해 보자. Register File은 65,536개이고 Thread당 Register를 64개 쓰는 Kernel이면 $65536/64=1024$개 Thread, 즉 32 Warp가 올라간다. 최대 64 Warp 대비 Occupancy는 50%다. Thread당 Register가 128개로 늘면 25%가 된다. 실제 할당은 Warp 단위 반올림과 Shared Memory 사용량 같은 다른 제한에도 영향을 받는다.
 
-"충분한 수의 Warp"가 얼마인지는 Little's Law로 계산할 수 있다. 메모리 대역폭을 모두 쓰려면 지연시간 동안 전송되는 양만큼의 Byte가 항상 요청된 상태로 진행 중이어야 한다.
-
-$$ \text{필요한 In-flight Bytes}=BW\times\text{Latency} $$
-
-H100의 HBM 대역폭 3.35 TB/s와 DRAM 지연시간 약 600 ns(수백 ns 규모이며 세대·접근 패턴에 따라 달라지므로 가정값이다)를 넣으면 $3.35\times10^{12}\times600\times10^{-9}\approx2$ MB다. SM 132개로 나누면 SM당 약 15 KB가 항상 진행 중이어야 한다. Thread 하나가 4 Byte를 읽는다면 SM당 약 3,800개의 Load가 필요한데, SM의 최대 Thread는 2,048개다. 따라서 Thread당 Load를 여러 개 동시에 발행하거나(Instruction-level Parallelism) 16 Byte 단위의 Vectorized Load를 써서 Thread당 요청 크기를 키워야 대역폭 상한에 도달한다. [@sec-gpu-reading-roofline]에서 성능 상한보다 훨씬 아래에 있는 점 C의 흔한 원인이 이 조건을 채우지 못하는 경우다.
-
 ### 4.4 Memory Coalescing {#sec-gpu-memory-coalescing}
 
 GPU 메모리 접근에서 중요한 또 하나의 개념이다.
@@ -573,7 +563,9 @@ viewof coal_mode = Inputs.radio(["연속 접근", "Stride 4", "Stride 8"], {valu
 }
 ```
 
-8개 Thread가 FP32 값을 하나씩 읽는 정렬된 주소의 단순 예시. 실제 DRAM 트래픽은 캐시 등에 따라 달라짐.
+::: {.figure-caption}
+8개 Thread가 FP32 값을 하나씩 읽는 정렬된 주소의 단순 예시이며 실제 DRAM 트래픽은 캐시 등에 따라 달라짐
+:::
 
 Warp의 Thread들이 연속된 메모리 주소에 접근하면 GPU는 메모리 요청을 효율적으로 결합할 수 있다.
 
@@ -643,7 +635,9 @@ $$ t=\frac{14\times10^9}{10^{12}} =0.014\text{ s} $$
 </div>
 ```
 
-이 수치들은 계산하기 쉽게 반올림한 설명용 사양이며 실제 제품의 공식 사양이나 측정 결과는 아니다.
+::: {.figure-caption}
+계산하기 쉽게 반올림한 설명용 사양이며 실제 제품의 공식 사양이나 측정 결과가 아님
+:::
 
 140 TFLOPS는 RTX 3090의 FP16 입력·FP16 누산 성능(약 142 TFLOPS)을 반올림한 값이다. PyTorch의 FP16·BF16 행렬 곱셈은 FP32로 누산하는데, RTX 3090은 FP32 누산 시 Tensor Core 성능이 절반인 약 71 TFLOPS가 된다. 따라서 [@sec-gpu-code-lab] 실습을 RTX 3090에서 하면 측정값이 140 TFLOPS의 절반 근처에서 멈추는 것이 정상이다. [@sec-transformer]부터는 이 가상 사양 대신 실제 GPU 수치를 사용한다.
 
@@ -662,11 +656,10 @@ GPU 작업의 실행 시간을 결정하는 주요 요인을 두 가지로 구�
 연산할 데이터는 충분히 공급되지만, 연산 유닛의 처리 능력이 부족한 상태다.
 
 ```{mermaid}
+%%| fig-cap: '데이터 공급보다 연산 처리 속도가 병목'
 flowchart LR
   V["VRAM"] ==>|충분한 데이터 공급| C["연산 유닛<br/>(병목)"]
 ```
-
-데이터 공급보다 연산 처리 속도가 병목
 
 대표적인 예는 충분히 큰 Dense Matrix Multiplication이다.
 
@@ -677,11 +670,10 @@ flowchart LR
 연산 유닛에는 여유가 있지만 메모리에서 데이터가 충분히 빠르게 공급되지 않는 상태다.
 
 ```{mermaid}
+%%| fig-cap: '연산 능력보다 메모리 전송 속도가 병목'
 flowchart LR
   V["VRAM"] -.->|느린 데이터 공급 · 병목| C["연산 유닛<br/>(여유)"]
 ```
-
-연산 능력보다 메모리 전송 속도가 병목
 
 대표적인 예는 Vector Addition, 일부 Normalization 연산, 작은 Batch의 LLM Decode 등이다.
 
@@ -715,7 +707,9 @@ viewof bn_mem = Inputs.range([1, 8], {value: 3, step: 1, label: "메모리 대�
 }
 ```
 
-연산과 메모리 전송이 이상적으로 Overlap된다는 가정.
+::: {.figure-caption}
+연산과 메모리 전송이 이상적으로 Overlap된다는 가정
+:::
 
 Memory-bound 작업을 선택한 상태에서 연산 성능을 8배까지 높여 보자. 전체 실행 시간은 그대로다.
 
@@ -931,7 +925,9 @@ viewof rf_logI = Inputs.range([-2, 4], {value: 0, step: 0.01, label: "Arithmetic
 }
 ```
 
-그래프의 x축과 y축은 모두 Log Scale이다.
+::: {.figure-caption}
+x축과 y축이 모두 Log Scale인 그래프
+:::
 
 그래프를 보면 지붕처럼 생긴 모양 때문에 Roofline이라는 이름이 붙었다는 것을 이해할 수 있을 것이다.
 
@@ -1000,15 +996,15 @@ Roofline에서 Memory-bound 영역에 있다는 사실만으로 메모리 대역
 
 Roofline은 병목 분석의 출발점이지 모든 병목을 자동으로 설명하는 모델은 아니다.
 
-#### Launch Overhead와 Wave Quantization
+#### Launch Overhead
 
-점 C와 D가 생기는 대표적인 원인 두 가지는 Roofline 식에 들어 있지 않다. 첫째는 Kernel Launch 비용이다. Kernel 하나를 실행하는 데는 연산량과 무관한 고정 비용 $t_{\text{overhead}}$가 든다. 그래서 시간은 다음처럼 보정해서 볼 수 있다.
+점 C와 D가 생기는 대표적인 원인 중 하나인 Kernel Launch 비용은 Roofline 식에 들어 있지 않다. Kernel 하나를 실행하는 데는 연산량과 무관한 고정 비용 $t_{\text{overhead}}$가 든다. 그래서 시간은 다음처럼 보정해서 볼 수 있다.
 
 $$ t\approx t_{\text{overhead}}+\max\left(\frac{F}{P_{\text{peak}}},\frac{Q}{BW}\right) $$
 
 원소 4,096개의 Vector Add는 이동량이 $3\times4096\times4\approx49$ KB라서 1 TB/s에서 0.05 µs면 끝나지만, RTX 3060에서 PyTorch Eager로 `x + 1`을 반복 실행해 측정하면 Kernel당 약 10 µs가 걸렸다(PyTorch 호출과 Launch 비용이 포함된 값이며 환경에 따라 다르다). 시간의 대부분이 고정 비용이라는 뜻이다. Decode처럼 작은 Kernel이 한 Step에 수백 개 이어지면 이 비용이 Roofline 시간보다 커질 수 있다. 같은 Kernel 호출을 한 번에 기록해 재생하는 CUDA Graph가 해법이며 [@sec-gpu-optimization-decisions]에서 다시 나온다.
 
-둘째는 Wave Quantization이다. Block이 SM에 나뉘어 실행될 때 SM이 132개이고 SM마다 Block을 한 번에 하나만 올릴 수 있다고 하자. Block이 132개이면 1 Wave로 끝나지만 133개이면 마지막 Block 하나 때문에 2 Wave가 필요하다. 이때 SM 활용률은 $133/(2\times132)\approx50\%$다. 행렬 크기가 조금만 달라져도 Tile 수가 SM 수의 배수에서 벗어나면 성능이 계단식으로 떨어지는 이유다. SM당 여러 Block이 동시에 올라가는 경우에도 같은 현상이 나타나고, 그 폭은 작아진다.
+또 다른 원인인 Wave Quantization은 [@sec-kernel-wave-quantization-tail-effect]에서 다룬다.
 
 ## 9. LLM 추론에 Roofline Model 적용하기
 
@@ -1020,11 +1016,11 @@ LLM 추론은 크게 Prefill과 Decode로 나뉜다.
 
 **Prefill**
 
-여러 입력 토큰이 동일한 가중치를 공유하며 계산. 높은 데이터 재사용 가능.
+여러 입력 토큰이 동일한 가중치를 공유하며 계산한다. 데이터를 많이 재사용할 수 있다.
 
 **Decode — Batch Size 1**
 
-한 토큰을 처리하기 위해 많은 모델 가중치를 읽음. 상대적으로 낮은 데이터 재사용.
+한 토큰을 처리하기 위해 많은 모델 가중치를 읽는다. 데이터 재사용이 상대적으로 낮다.
 
 ```{mermaid}
 flowchart TB
@@ -1081,7 +1077,7 @@ $$ \text{Tokens/s}\approx\frac{1}{0.014} =71.4 $$
 
 $$ F\approx2P_m=14\text{ GFLOPs} $$
 
-$2P_m$의 근거는 Linear Layer의 $y=Wx$다. W의 원소 하나는 토큰 하나에 대해 곱셈 1회와 덧셈 1회, 즉 FMA 1회(2 FLOPs)에 참여한다. 파라미터가 $P_m$개이면 토큰당 $2P_m$ FLOPs다. 이 식은 Linear Layer 기준이며 두 가지를 포함하지 않는다. Embedding 파라미터는 행렬 곱이 아니라 Table 조회이므로 $P_m$에서 빼야 정확하다. Attention Score($QK^\top$)와 Value 가중합은 파라미터가 없는 연산이라 Context 길이 S에 비례하는 $4SLH$ FLOPs가 따로 붙는다([@sec-gpu-kv-cache-batching]). 학습은 순전파 $2P_m$에 역전파 $4P_m$(Activation 기울기와 가중치 기울기 각각 $2P_m$)가 더해져 토큰당 $6P_m$ FLOPs이며, MFU 계산에 쓴다([@sec-distributed-operations]).
+$2P_m$의 근거는 Linear Layer의 $y=Wx$다. W의 원소 하나는 토큰 하나에 대해 곱셈 1회와 덧셈 1회, 즉 FMA 1회(2 FLOPs)에 참여한다. 파라미터가 $P_m$개이면 토큰당 $2P_m$ FLOPs다. 이 식은 Linear Layer 기준이며 두 가지를 포함하지 않는다. Embedding 파라미터는 행렬 곱이 아니라 Table 조회이므로 $P_m$에서 빼야 정확하다. Attention Score($QK^\top$)와 Value 가중합은 파라미터가 없는 연산이라 Context 길이 S에 비례하는 $4SLH$ FLOPs가 따로 붙는다([@sec-gpu-kv-cache-batching]).
 
 140 TFLOPS GPU에서의 이론적 연산 시간은
 
@@ -1224,7 +1220,11 @@ viewof llm_kv = Inputs.radio(["MHA", "GQA (KV Head 1/4)", "GQA (KV Head 1/8)"], 
 }
 ```
 
-가중치와 KV Cache 읽기, Linear와 Attention Score 연산만 고려한 이상적인 상한. 양자화 메타데이터, Dequantization, Activation, 실제 Kernel 효율은 제외. 가중치 정밀도를 바꿔도 연산 성능은 140 TFLOPS로 같다고 가정(Weight-only 양자화). KV Cache는 FP16, Head 크기 128, Layer 수와 Hidden 크기는 대표 구성(3B: 28·3072, 7B: 32·4096, 13B: 40·5120, 32B: 64·5120)으로 가정.
+::: {.figure-caption}
+양자화 메타데이터, Dequantization, Activation, 실제 Kernel 효율을 제외하고 가중치와 KV Cache 읽기, Linear와 Attention Score 연산만 고려한 이상적인 상한
+:::
+
+가중치 정밀도를 바꿔도 연산 성능은 140 TFLOPS로 같다고 가정했다(Weight-only 양자화). KV Cache는 FP16, Head 크기 128, Layer 수와 Hidden 크기는 대표 구성(3B: 28·3072, 7B: 32·4096, 13B: 40·5120, 32B: 64·5120)으로 가정했다.
 
 평균 Context 길이를 0으로 두고 Batch Size를 늘려 보면, FP16에서는 B = 140, 8-bit에서는 70, 4-bit에서는 35에서 Memory Time과 Compute Time이 같아지고 그 뒤로 Sequence당 생성 속도가 떨어진다. 모델 크기를 바꿔도 이 지점은 움직이지 않는다.
 
@@ -1273,8 +1273,6 @@ KV Cache를 포함해 Compute Time과 Memory Time이 같아지는 Batch Size를 
 $$ B^*=\frac{P_mb_w/BW}{(2P_m+4SLH)/P_{\text{peak}}-Sk_{\text{KV}}/BW} $$
 
 이다. S = 0이면 [@sec-gpu-batching]의 $I_{\text{ridge}}b_w/2$로 돌아가고, 분모가 0 이하이면($I_\infty\le I_{\text{ridge}}$) $B^*$가 존재하지 않는다. 따라서 $B^*\approx I_{\text{ridge}}b_w/2$는 Context가 짧을 때만 맞는 근사다. Context가 길면 Decode의 병목은 가중치가 아니라 KV Cache 읽기이고, 실제로는 그 전에 VRAM 용량이 Batch Size를 제한한다.
-
-Decode의 Attention 부분만 떼어 보면 F와 Q가 모두 B에 비례하므로 I는 Batch와 무관하게 $4SLd/(Sk_{\text{KV}})=2H_q/(H_{kv}b_{kv})$로 고정된다. FP16 MHA이면 1, 위의 GQA 예이면 4 FLOP/B다. 이 식은 [@sec-llm-inference]의 Decode Attention Arithmetic Intensity 절에서 다시 다룬다.
 
 [@sec-gpu-batching] 계산기에서 평균 Context 길이를 2048로 올리고 Attention 구조를 바꿔 보면, Batch를 늘려도 Memory-bound에서 벗어나지 못하고 필요 VRAM이 빠르게 24 GB를 넘는 것을 확인할 수 있다.
 
@@ -1335,34 +1333,6 @@ FP16 Tensor Core의 최대 처리량이 아무리 높더라도 실행하는 코�
 | FP4        | 0.5 (+ Scale) | E2M1: 2 / 1 | Block마다 Scale을 두는 NVFP4, MXFP4 형식으로 사용      | Blackwell 이후      |
 
 PyTorch에서 FP32 행렬 곱셈은 기본 설정(`torch.set_float32_matmul_precision("highest")`)에서 CUDA Core의 FP32 경로를 쓴다. `"high"`나 `"medium"`으로 바꾸거나 `torch.backends.cuda.matmul.allow_tf32 = True`를 설정하면 TF32 Tensor Core 경로를 쓴다. 지원 하드웨어에서 비트 수가 절반이 될 때마다 Tensor Core 처리량은 대략 2배가 된다. 이 장은 FP16으로 설명하지만 현재 학습·서빙의 기본은 BF16이며, 두 형식은 크기가 같아 Roofline 계산은 동일하다. 정밀도에 따른 Ridge Point 변화는 [@sec-gpu-gpu-ridge-point]에서, 양자화와 연결한 분석은 [@sec-infer-quantization-speed]에서 다룬다.
-
-### 10.2 FP8과 Block Scaling
-
-FP8은 표현 범위가 좁다. E4M3의 최대값 448로는 Activation의 이상값을 담기 어려우므로, 값을 직접 저장하지 않고 Scale Factor로 나누어 FP8 범위에 맞춘 뒤 Scale을 별도로 저장한다. 실제 값은 `저장된 FP8 값 × Scale`로 복원한다. Scale을 Tensor 전체에 하나만 두면 이상값 하나가 전체의 Scale을 키워서 나머지 값의 정밀도가 떨어지므로, 작은 Block마다 Scale을 두는 Block Scaling이 쓰인다.
-
-| 형식 | 원소 형식 | Block 크기 | Scale 형식 |
-| --- | --- | --- | --- |
-| MXFP8, MXFP6, MXFP4 (OCP MX) | FP8, FP6, FP4 | 32개 | E8M0 (2의 거듭제곱) |
-| NVFP4 | FP4 (E2M1) | 16개 | E4M3, 그리고 Tensor 단위 FP32 Scale 하나 |
-
-Blackwell의 Tensor Core는 이 형식들을 Block Scale과 함께 하나의 MMA 명령어로 처리하는 Block-scaled MMA를 지원한다. Scale 곱셈과 Dequantization을 Kernel에서 따로 하지 않아도 된다. Hopper의 FP8 Tensor Core에는 이런 Block Scaling 지원이 없으므로 Scale 처리를 Kernel이 직접 해야 한다.
-
-FP8 GEMM에서는 누적 정밀도도 문제가 된다. DeepSeek-V3 기술 보고서([DeepSeek-AI, 2024](https://arxiv.org/abs/2412.19437))는 H800의 FP8 Tensor Core 누적이 완전한 FP32 정밀도가 아니라서 K가 클 때 오차가 크다고 보고했고, 일정한 K 간격(128개)마다 부분합을 CUDA Core의 FP32 Register로 옮겨 더하는 방법으로 해결했다. 이 방식은 "누적은 FP32로 한다"는 원칙을 하드웨어가 지켜 주지 못하는 경우에 Kernel이 보완한 예이다. 이 보고서의 설명이 모든 Hopper GPU에 같은 크기로 적용되는지는 확인하지 않았다.
-
-### 10.3 FP8 학습과 저정밀 Optimizer State
-
-Hopper 이후 GPU([@sec-cuda-triton])는 FP8 Tensor Core를 지원하고, FP8은 대규모 사전학습의 선택지가 되었다. FP8은 BF16 대비 Matmul 처리량이 2배이고 Activation과 통신 Tensor의 크기가 절반이다. 다만 표현 가능한 값이 매우 적으므로 Scaling을 함께 써야 한다.
-
-| 형식 | Exponent / Mantissa | 최대값 | 주 용도 |
-| --- | --- | --- | --- |
-| E4M3 | 4 / 3 | 448 | Forward의 Weight와 Activation |
-| E5M2 | 5 / 2 | 57,344 | Backward의 Gradient(범위가 더 필요) |
-
-Scaling 방식은 Tensor 전체에 Scale 하나를 쓰는 Per-tensor Scaling(이전 Step의 최댓값 이력으로 정하는 Delayed Scaling 포함)과 Tensor를 작은 Block으로 나누어 Block마다 Scale을 두는 Block-wise Scaling으로 나뉜다. DeepSeek-V3는 Activation에 1×128 Tile, Weight에 128×128 Block 단위 Scale을 사용했고, Blackwell의 MXFP8은 32개 원소마다 8bit Exponent Scale을 하드웨어 수준에서 지원한다. Block이 작을수록 이상치 하나가 Tensor 전체의 정밀도를 해치는 일이 줄어든다.
-
-FP8로 바뀌는 것은 주로 Matmul 입력이다. Master Weight, Optimizer State, Gradient 누적은 여전히 FP32나 BF16으로 유지하므로 [@sec-train-parameter]의 Model State 메모리는 크게 줄지 않는다. FP8의 이득은 연산 속도와 Activation 및 통신량에서 나온다. FSDP2와 torchao의 Float8 지원은 Parameter를 FP8로 변환해 All-Gather할 수 있어서 Parameter 통신량이 BF16 대비 절반이 된다. DeepSeek-V3는 Adam의 $m$, $v$도 BF16으로 저장해 Optimizer State 메모리를 줄였다. 같은 방향으로 bitsandbytes의 8-bit Adam은 $m$, $v$를 8bit로 Block 양자화한다([@sec-train-parameter] 표의 10 Bytes/Param 행).
-
-FP4(NVFP4) 학습은 연구 단계의 보고가 나오는 수준으로, 이 교재에서는 다루지 않는다. 구현별 지원 범위는 버전에 따라 달라지므로 사용 전에 해당 라이브러리 문서를 확인해야 한다.
 
 ## 11. 실제 GPU의 Ridge Point {#sec-gpu-gpu-ridge-point}
 
@@ -1800,7 +1770,9 @@ python roofline.py
 }
 ```
 
-실측 데이터가 아닌 설명용 그래프. 실제 성능은 GEMM 알고리즘 선택에 따라 비단조적으로 변할 수 있음.
+::: {.figure-caption}
+실측 데이터가 아닌 설명용 그래프이며 실제 성능은 GEMM 알고리즘 선택에 따라 비단조적으로 변할 수 있음
+:::
 
 Batch Size가 증가하면서 Arithmetic Intensity가 높아지고, 연산 유닛을 더 효율적으로 활용할 수 있게 되는 경향을 확인하는 것이 목적이다.
 
@@ -1828,7 +1800,7 @@ Nsight Systems와 Nsight Compute의 차이는 반드시 알아두는 것이 좋�
 
 **Nsight Systems — 전체 시스템 관점**
 
-GPU가 언제 쉬는지, CPU가 Kernel을 늦게 전달하는지, 통신과 연산이 겹치는지 분석.
+GPU가 언제 쉬는지, CPU가 Kernel을 늦게 전달하는지, 통신과 연산이 겹치는지 분석한다.
 
 **Nsight Compute — 개별 Kernel 관점**
 
@@ -1841,7 +1813,9 @@ GPU가 언제 쉬는지, CPU가 Kernel을 늦게 전달하는지, 통신과 연�
 </div>
 ```
 
-개별 Kernel의 메모리, 연산 유닛, Warp Stall 등을 분석. 위 수치는 가상 예시.
+::: {.figure-caption}
+개별 Kernel의 메모리, 연산 유닛, Warp Stall 등을 분석하는 화면의 가상 예시
+:::
 
 ### 14.2 PyTorch Profiler 사용법
 
@@ -1939,8 +1913,6 @@ Nsight Compute는 DRAM뿐 아니라 L1, L2 등의 메모리 계층을 고려하�
 
 Arithmetic Intensity의 분모인 Byte를 어느 메모리 계층에서 세느냐에 따라 같은 Kernel의 I가 달라진다. [@sec-gpu-arithmetic-intensity]의 정의는 VRAM 기준이었지만, 같은 Kernel을 DRAM, L2, Shared Memory·L1 기준으로 각각 셀 수 있다. 계층마다 대역폭이 다르므로 Roofline에 대역폭 선이 계층 수만큼 그어지고, Kernel의 성능은 가장 낮은 선에 걸린다. Nsight Compute의 Hierarchical Roofline 차트가 이렇게 한 Kernel을 계층별 점으로 그린다.
 
-[@sec-kernel-tiling]의 FP32 16×16 Tile Kernel을 H100에 올려 보자. VRAM 기준 $I=4$이므로 HBM 3.35 TB/s 선의 상한은 $4\times3.35=13.4$ TFLOPS다. Shared Memory 기준으로는 FMA마다 8 Byte를 읽어 $I=0.25$이고, Shared Memory 합산 대역폭을 약 30 TB/s로 보면 상한이 $0.25\times30\approx7.4$ TFLOPS다. VRAM 선보다 Shared Memory 선이 낮다. Tile을 키워도 Shared Memory 기준 I는 변하지 않으므로 Register Tiling이 필요하다. 계층을 나누지 않고 VRAM Roofline만 보면 이 병목이 보이지 않는다. [@sec-kernel-tiling]의 L2 재사용 효과도 같은 틀로 읽으면, L2 기준 I는 그대로인 채 DRAM 기준 I만 올라가는 현상이다.
-
 ### 14.5 GPU Utilization 100%의 함정 {#sec-gpu-gpu-utilization}
 
 `nvidia-smi`에서 GPU Utilization이 100%라고 해서 GPU의 이론적인 연산 성능을 100% 활용하고 있다는 뜻은 아니다.
@@ -1959,7 +1931,9 @@ GPU Utilization은 기본적으로 샘플링 구간 동안 GPU에서 Kernel이 �
 </div>
 ```
 
-GPU는 계속 작업 중이지만 연산 성능보다 메모리 대역폭이 주로 사용되는 상태.
+::: {.figure-caption}
+GPU는 계속 작업 중이지만 연산 성능보다 메모리 대역폭이 주로 사용되는 상태
+:::
 
 따라서 GPU Utilization만 보고 GPU가 효율적으로 사용되고 있다고 판단하면 안 된다.
 
@@ -1998,206 +1972,9 @@ GPU를 8개 사용하더라도 GPU 간 All-Reduce나 All-to-All 통신에 많은
 
 그래서 GPU 아키텍처와 Roofline Model이 분산 병렬화보다 먼저 공부해야 할 내용인 것이다.
 
-## 15. 벤치마크와 실무 성능 최적화
+## 15. 벤치마크 및 GPU Profiling 실습
 
-### 15.1 성능 비교 실험 {#sec-gpu-benchmark-experiment}
-
-앞에서 작성한 Triton GEMM과 PyTorch GEMM을 비교해 보자.
-
-```python
-import torch
-import triton
-
-from matmul import matmul
-
-K = 4096
-N = 4096
-
-w = torch.randn(
-    K, N,
-    device="cuda",
-    dtype=torch.float16,
-)
-
-for M in [1, 16, 64, 256, 1024, 4096]:
-    x = torch.randn(
-        M, K,
-        device="cuda",
-        dtype=torch.float16,
-    )
-
-    # Compilation 및 correctness 확인
-    actual = matmul(x, w)
-    expected = x @ w
-
-    torch.testing.assert_close(
-        actual,
-        expected,
-        atol=0.1,
-        rtol=0.01,
-    )
-
-    torch_ms = triton.testing.do_bench(
-        lambda: x @ w
-    )
-    triton_ms = triton.testing.do_bench(
-        lambda: matmul(x, w)
-    )
-
-    flops = 2 * M * N * K
-    nbytes = 2 * (M * K + K * N + M * N)
-
-    torch_tflops = flops / (torch_ms * 1e-3) / 1e12
-    triton_tflops = flops / (triton_ms * 1e-3) / 1e12
-    torch_gbs = nbytes / (torch_ms * 1e-3) / 1e9
-    triton_gbs = nbytes / (triton_ms * 1e-3) / 1e9
-
-    print(
-        f"M={M:5d} | "
-        f"PyTorch {torch_ms:.3f} ms "
-        f"({torch_tflops:.1f} TFLOPS, {torch_gbs:.0f} GB/s) | "
-        f"Triton {triton_ms:.3f} ms "
-        f"({triton_tflops:.1f} TFLOPS, {triton_gbs:.0f} GB/s)"
-    )
-```
-
-결과는 M에 따라 다른 지표로 읽는다. M이 작은 구간(이 실험에서는 1, 16, 64)은 [@sec-kernel-tile]에서 본 것처럼 Memory-bound이므로 TFLOPS가 낮게 나오는 것이 정상이고, GB/s를 GPU의 메모리 대역폭(RTX 3090은 936 GB/s)과 비교해야 한다. `nbytes`는 각 행렬을 한 번씩만 읽고 쓴다고 본 이상적인 이동량이므로 GB/s는 실효 대역폭의 근사치다. M이 큰 구간(1024, 4096)은 TFLOPS를 Tensor Core 성능과 비교한다. M=1에서 [@sec-kernel-triton-matmul-implementation]의 Triton Kernel($B_M=B_N=64$)이 PyTorch보다 크게 느리다면 [@sec-kernel-tile]의 Block 부족이 주요 원인이다.
-
-위 실험에서는 단순 Triton GEMM이 cuBLAS보다 느릴 가능성이 충분히 있다.
-
-cuBLAS는 오랜 기간 최적화된 라이브러리이고 다양한 Shape에 특화된 Kernel을 가지고 있기 때문이다.
-
-직접 작성한 Triton Kernel의 강점은 일반 GEMM에서 무조건 cuBLAS를 이기는 것이 아니라, 특정 연산 패턴이나 Fusion이 필요한 Workload에서 최적화할 수 있다는 점이다.
-
-### 15.2 Profiling 명령어
-
-Nsight Systems로 전체 Timeline을 분석한다.
-
-```bash
-nsys profile \
-  --trace=cuda,nvtx,osrt \
-  -o timeline \
-  python benchmark.py
-```
-
-Nsight Compute로 Kernel 내부를 분석한다.
-
-```bash
-ncu --list-sections
-```
-
-```bash
-ncu \
-  -k regex:matmul_kernel \
-  --launch-skip 3 \
-  --launch-count 1 \
-  --section SpeedOfLight \
-  --section Occupancy \
-  --section MemoryWorkloadAnalysis \
-  --section WarpStateStats \
-  --section InstructionStats \
-  -o kernel_report \
-  python profile_kernel.py
-```
-
-Kernel 이름은 `-k`로 지정한다. 지정하지 않으면 `torch.randn` 같은 입력 생성 Kernel이 먼저 측정된다. `--launch-skip 3`은 Warmup과 Auto-tuning으로 실행된 같은 Kernel을 건너뛰기 위한 것이다. 측정 구간을 더 분명히 하려면 Code에 NVTX Range를 넣는다.
-
-```python
-torch.cuda.nvtx.range_push("matmul_bench")
-matmul(x, w)
-torch.cuda.nvtx.range_pop()
-```
-
-그러면 `ncu --nvtx --nvtx-include "matmul_bench/"`로 해당 구간만 측정할 수 있다.
-
-Profiling 대상 Kernel만 실행하는 별도의 스크립트를 만드는 것이 좋다. 그렇지 않으면 초기화 과정이나 Auto-tuning 중 실행된 다른 Kernel을 측정할 수 있다.
-
-### 15.3 성능 지표별 원인과 해결 방법 {#sec-gpu-metric-causes}
-
-| 관측 결과                   | 의심할 수 있는 원인                  | 개선 방향                             |
-| ----------------------- | ---------------------------- | --------------------------------- |
-| DRAM Throughput 높음      | 메모리 대역폭 병목                   | Fusion, Tiling, Quantization      |
-| Sector 활용률 낮음           | Uncoalesced Access           | Layout, Stride 개선                 |
-| Shared Bank Conflict 많음 | Shared Memory 배치 문제          | Padding, Swizzling                |
-| Occupancy 낮음            | Register 또는 Shared Memory 제한 | Tile 및 Warp 수 조정                  |
-| Local Memory Traffic 높음 | Register Spilling            | Register Pressure 감소              |
-| Tensor Pipe 활용률 낮음      | 비효율적 MMA 또는 작은 Shape         | dtype, Tile, Layout 조정            |
-| Long Scoreboard Stall   | 메모리 의존성 대기                   | Pipelining, Cache, Latency Hiding |
-| GPU Timeline에 공백        | CPU Launch Overhead          | CUDA Graph, Fusion                |
-| SM별 작업량 불균형             | Grid 크기 또는 Workload 불균형      | Tile 분할, Scheduling 개선            |
-
-Nsight Compute의 Warp State에는 Stall 원인이 나뉘어 있다. 위 표를 Stall 관점에서 더 세분화하면 다음과 같다.
-
-| Stall | 의미 | 대표 원인과 대응 |
-| --- | --- | --- |
-| Long Scoreboard | Global Memory 응답 대기 | Coalescing, Pipelining, ILP를 늘린다 |
-| Short Scoreboard | Shared Memory 또는 상수 메모리 응답 대기 | Bank Conflict, 불필요한 Shared 왕복을 줄인다 |
-| Barrier | `__syncthreads` 대기 | Thread 간 작업량을 균등하게 나눈다 |
-| MIO Throttle | Special Function, Shared Memory 명령 대기열 포화 | `exp`, `rsqrt` 사용을 줄이거나 Fusion한다 |
-| LG Throttle | Local/Global 메모리 명령 대기열 포화 | Load/Store 수를 줄이고 Vectorize한다 |
-| Math Pipe Throttle | FP32·Tensor Core 연산 포화 | 낮은 정밀도나 더 큰 Tile을 검토한다 |
-| Wait | Fixed Latency 명령(FFMA 등) 결과 대기 | ILP를 높이거나 의존성을 줄인다 |
-| Not Selected | 다른 Warp가 발행되어 차례를 기다림 | Occupancy가 충분한지 확인한다 |
-
-두 표를 기계적으로 적용하면 안 된다. 하나의 Metric만으로 원인을 확정할 수는 없고 여러 지표를 함께 확인해야 한다.
-
-### 15.4 이 장의 Roofline과 다시 연결하기
-
-```{ojs}
-{
-  const BW = 1, P_CUDA = 10, P_TC = 40;
-  const xs = d3.range(-2, 2.01, 0.02).map((e) => 10 ** e);
-  const cudaRoof = xs.map((i) => ({i, p: Math.min(P_CUDA, BW * i), roof: "CUDA Core Roof"}));
-  const tcRoof = xs.map((i) => ({i, p: Math.min(P_TC, BW * i), roof: "Tensor Core Roof"}));
-  const pts = [
-    {id: "A", i: 0.5, p: 0.12},
-    {id: "B", i: 0.5, p: 0.4},
-    {id: "C", i: 4, p: 3},
-    {id: "D", i: 12, p: 8},
-    {id: "E", i: 30, p: 24}
-  ];
-  return Plot.plot({
-    width: 640, height: 340,
-    x: {type: "log", label: "Arithmetic Intensity I (FLOP/Byte, 개념적 단위)", domain: [0.05, 100], tickFormat: "~g"},
-    y: {type: "log", label: "성능 P (개념적 단위)", domain: [0.05, 80], grid: true, tickFormat: "~g"},
-    color: {legend: true, domain: ["CUDA Core Roof", "Tensor Core Roof"], range: ["#555", "#2f6fd6"]},
-    marks: [
-      Plot.line(tcRoof, {x: "i", y: "p", stroke: "roof", strokeDasharray: "5,4"}),
-      Plot.line(cudaRoof, {x: "i", y: "p", stroke: "roof", strokeWidth: 2}),
-      Plot.line(pts, {x: "i", y: "p", stroke: "#d6452f", strokeOpacity: 0.5, markerEnd: "arrow"}),
-      Plot.dot(pts, {x: "i", y: "p", fill: "#d6452f", r: 5}),
-      Plot.text(pts, {x: "i", y: "p", text: "id", dx: -10, dy: -8, fontWeight: "bold"})
-    ]
-  });
-}
-```
-
-- **A**: Naive Kernel — 낮은 데이터 재사용 및 낮은 실행 효율
-- **B**: Scheduling 및 Latency Hiding 개선
-- **C**: Shared Memory Tiling으로 데이터 이동 감소
-- **D**: 추가적인 데이터 재사용 및 Kernel Fusion
-- **E**: Tensor Core 활용 및 Pipeline 효율 개선
-
-최적화 방향을 보여 주는 개념도. 실제 최적화는 Arithmetic Intensity와 실행 성능을 동시에 변화시킬 수 있으며 Tensor Core 경로에는 별도의 Compute Roof가 적용될 수 있다.
-
-이 장에서 배운 기술은 크게 세 가지 방향으로 분류할 수 있다.
-
-$$ \boxed{P_{\text{achieved}}\leq\min(P_{\text{peak}},BW\times I)} $$
-
-| 최적화 기술            | Roofline 관점                |
-| ----------------- | -------------------------- |
-| Tiling            | 데이터 재사용 증가, I 증가           |
-| Register Blocking | On-chip 데이터 재사용 증가         |
-| Kernel Fusion     | 중간 데이터 이동 감소               |
-| Coalescing        | 메모리 전송 효율 개선               |
-| Bank Conflict 제거  | Shared Memory 처리 효율 개선     |
-| Tensor Core       | 활용 가능한 Compute 성능 증가       |
-| Pipelining        | 메모리와 연산의 Overlap 개선        |
-| Auto-tuning       | 하드웨어에 적합한 Configuration 탐색 |
-
-## 16. 벤치마크 및 GPU Profiling 실습
-
-### 16.1 Prefill과 Decode Latency 측정
+### 15.1 Prefill과 Decode Latency 측정
 
 앞에서 작성한 모델을 `model.py`로 저장했다고 가정한다.
 
@@ -2300,7 +2077,7 @@ $$ T_{\text{step}}\geq\frac{3.52\text{ GB}}{936\text{ GB/s}}\approx3.76\text{ ms
 
 이 코드는 고정된 Context에서 한 Step의 Latency를 측정한다. 전체 생성 과정의 평균 Latency를 측정하는 것은 아니다.
 
-### 16.2 Attention Backend 비교
+### 15.2 Attention Backend 비교
 
 PyTorch SDPA는 하드웨어와 Tensor 조건에 따라 여러 Backend를 사용할 수 있다. 다음 코드는 동일한 입력에서 MATH와 FlashAttention Backend의 Peak Memory와 출력 차이를 비교한다.
 
@@ -2351,7 +2128,7 @@ FlashAttention Backend의 지원 조건은 GPU, dtype, Head Dimension과 PyTorch
 
 $B=1$, $H=32$, $S=8192$의 Score는 BF16으로 $32\times8192^2\times2\approx4.3$ GB다. MATH Backend가 Score와 Softmax 결과를 동시에 보관하면 두 Tensor만으로도 약 8 GiB가 필요하다. 실제 Peak는 구현과 Tensor의 수명에 따라 달라지며, FlashAttention은 Tile 단위로 처리해 중간 행렬을 저장하지 않는다. 측정값은 GPU와 PyTorch Version에 따라 다르므로, 이 계산과 같은 자릿수인지 확인하는 것이 핵심이다.
 
-### 16.3 Nsight Systems
+### 15.3 Nsight Systems
 
 ```bash
 nsys profile \
@@ -2363,8 +2140,6 @@ nsys profile \
 실제 Timeline에서는 대략 다음과 같은 Kernel들이 반복되는 것을 확인할 수 있다.
 
 #### Transformer Layer GPU Timeline
-
-실제 Profiler 측정값이 아닌 실행 순서 개념도
 
 ```{ojs}
 {
@@ -2402,6 +2177,10 @@ nsys profile \
 }
 ```
 
+::: {.figure-caption}
+실제 Profiler 측정값이 아닌 실행 순서 개념도
+:::
+
 Prefill과 Decode의 Timeline을 비교하면서 다음 지표를 기록하면 좋다.
 
 | 측정 지표                   | 확인할 내용                      |
@@ -2436,7 +2215,7 @@ $$ P_{\text{achieved}}\leq\min(P_{\text{peak}},BW\times I) $$
 
 $$ I_{\text{ridge}}=\frac{P_{\text{peak}}}{BW},\qquad I_{\text{ridge}}^{\text{FP8}}\approx2\,I_{\text{ridge}}^{\text{BF16}} $$
 
-연산 성능 상한과 메모리 성능 상한이 교차하는 지점. $P_{\text{peak}}$에는 사양표의 Sparse 수치가 아니라 Dense 수치를 넣고, FP16·BF16 Tensor Core 성능은 FP32 누산 기준 값을 쓴다. 지원 하드웨어에서 비트 수가 절반이 될 때마다 Tensor Core 처리량이 대략 2배가 되므로 같은 GPU의 Ridge Point도 2배가 된다.
+연산 성능 상한과 메모리 성능 상한이 교차하는 지점이다. $P_{\text{peak}}$에는 사양표의 Sparse 수치가 아니라 Dense 수치를 넣고, FP16·BF16 Tensor Core 성능은 FP32 누산 기준 값을 쓴다. 지원 하드웨어에서 비트 수가 절반이 될 때마다 Tensor Core 처리량이 대략 2배가 되므로 같은 GPU의 Ridge Point도 2배가 된다.
 
 **④ LLM Decode의 Arithmetic Intensity**
 
@@ -2526,21 +2305,7 @@ AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 �
 
 :::
 
-**5. FP8 Tensor를 저장할 때 Tensor 전체에 Scale 하나를 두지 않고 작은 Block마다 Scale을 두는 이유는?**
-
-- FP8은 Scale 없이는 저장할 수 없기 때문
-- 이상값 하나가 전체의 Scale을 키워 나머지 값의 정밀도가 떨어지는 것을 줄이기 위해
-- Scale을 곱하는 연산이 필요 없어지기 때문
-- Block 안의 값이 모두 같아지기 때문
-
-::: {.callout-tip collapse="true" title="정답과 해설"}
-정답: 이상값 하나가 전체의 Scale을 키워 나머지 값의 정밀도가 떨어지는 것을 줄이기 위해
-
-해설([@sec-gpu-cuda-core-tensor-core]): FP8은 표현 범위가 좁아서 값을 Scale로 나누어 범위에 맞춘다. Scale이 Tensor 전체에 하나뿐이면 이상값 하나가 Scale을 키워 나머지 값이 거칠게 표현된다. Block이 작을수록 이상값의 영향이 그 Block 안으로 한정된다.
-
-:::
-
-**6. H100 SXM의 사양표에 BF16 1,979 TFLOPS가 적혀 있다. 일반적인 Dense 행렬 곱셈의 Roofline에서 최대 연산 성능으로 쓸 값은?**
+**5. H100 SXM의 사양표에 BF16 1,979 TFLOPS가 적혀 있다. 일반적인 Dense 행렬 곱셈의 Roofline에서 최대 연산 성능으로 쓸 값은?**
 
 - 1,979 TFLOPS
 - 989 TFLOPS
@@ -2554,7 +2319,7 @@ AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 �
 
 :::
 
-**7. GPU Utilization이 100%라면 반드시 참인 것은?**
+**6. GPU Utilization이 100%라면 반드시 참인 것은?**
 
 - Tensor Core가 최대 성능으로 동작한다
 - DRAM 대역폭이 100% 사용된다
@@ -2568,7 +2333,7 @@ AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 �
 
 :::
 
-**8. Roofline 그래프에서 측정 성능이 이론적 상한보다 훨씬 아래에 있다면?**
+**7. Roofline 그래프에서 측정 성능이 이론적 상한보다 훨씬 아래에 있다면?**
 
 - 이미 최적화가 완료됐다
 - GPU를 교체하는 방법밖에 없다
@@ -2582,7 +2347,7 @@ AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 �
 
 :::
 
-**9. 13B 모델을 INT4(4-bit)로 저장하고, 메모리 대역폭이 2 TB/s인 GPU에서 Batch 1로 Decode할 때 가중치 읽기만 고려한 Tokens/s 상한은?**
+**8. 13B 모델을 INT4(4-bit)로 저장하고, 메모리 대역폭이 2 TB/s인 GPU에서 Batch 1로 Decode할 때 가중치 읽기만 고려한 Tokens/s 상한은?**
 
 - 약 77
 - 약 154
@@ -2596,7 +2361,7 @@ AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 �
 
 :::
 
-**10. 70B Parameter 모델(가정값)의 가중치를 FP8로 저장하고, 메모리 대역폭이 3.35 TB/s인 H100 SXM 한 장에서 Batch 1로 Decode한다. 가중치 읽기만 고려한 Tokens/s 상한과 가중치를 올린 뒤 남는 메모리(80 GB 기준)는?**
+**9. 70B Parameter 모델(가정값)의 가중치를 FP8로 저장하고, 메모리 대역폭이 3.35 TB/s인 H100 SXM 한 장에서 Batch 1로 Decode한다. 가중치 읽기만 고려한 Tokens/s 상한과 가중치를 올린 뒤 남는 메모리(80 GB 기준)는?**
 
 - 약 24 Tokens/s, 남는 메모리 없음
 - 약 48 Tokens/s, 10 GB
@@ -2619,7 +2384,7 @@ AI 모델을 최적화할 때는 무조건 FLOPs를 줄이는 것이 아니라 �
 - 단계: 아래 디렉터리 구조로 프로젝트를 만들고, 실습 체크리스트의 Level 1부터 Level 4까지 순서대로 진행한다. 이 장의 CUDA 및 PyTorch 코드를 `benchmarks/`의 출발점으로 쓰고, 이후 [@sec-cuda-triton]에서 CUDA와 Triton Kernel을 추가하는 방식으로 발전시킨다.
 - 확인할 결과: `results/benchmark.csv`와 `results/roofline.png`, 그리고 최적화 전후의 병목 분석을 적은 기술 보고서
 
-```text
+```default
 gpu-roofline-lab/
 ├── benchmarks/
 │   ├── vector_add.py

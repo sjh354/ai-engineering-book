@@ -378,7 +378,11 @@ viewof ctx_cache = Inputs.range([0, 100], {value: 10, step: 1, label: "Cached In
 }
 ```
 
-초기 Context 2,000 Token을 가정한다. 비용은 일반 입력 Token으로 환산한 값이다. 요약을 만드는 호출의 비용, 요약으로 인한 정보 손실, Cache 쓰기에 추가 단가를 매기는 API의 과금 규칙은 제외한다.
+::: {.figure-caption}
+초기 Context 2,000 Token을 가정하고 비용을 일반 입력 Token으로 환산한 값
+:::
+
+요약을 만드는 호출의 비용, 요약으로 인한 정보 손실, Cache 쓰기에 추가 단가를 매기는 API의 과금 규칙은 제외한다.
 
 ## 3. 모델 선택과 Open-weight 생태계 {#sec-rag-model-selection}
 
@@ -781,7 +785,11 @@ viewof cost_runs = Inputs.range([0, 100000], {value: 1000, step: 100, label: "�
 }
 ```
 
-초기 단가는 가상의 예시다. 실제 모델 단가와 Cached Input 단가, Cache 쓰기 과금 규칙, Tool 비용은 사용하는 API의 가격표로 조정해야 한다.
+::: {.figure-caption}
+초기 단가는 가상의 예시
+:::
+
+실제 모델 단가와 Cached Input 단가, Cache 쓰기 과금 규칙, Tool 비용은 사용하는 API의 가격표로 조정해야 한다.
 
 ### 5.2 Agent Latency와 Model Serving의 관계
 
@@ -840,7 +848,11 @@ viewof lat_ttft = Inputs.range([0.1, 10], {value: 1.0, step: 0.1, label: "TTFT (
 }
 ```
 
-모든 Worker가 동일한 속도로 독립 실행된다고 가정한다. 실제로는 GPU 경합, Queueing, Rate Limit, Aggregation 비용이 추가된다.
+::: {.figure-caption}
+모든 Worker가 동일한 속도로 독립 실행된다는 가정
+:::
+
+실제로는 GPU 경합, Queueing, Rate Limit, Aggregation 비용이 추가된다.
 
 출력 길이와 Tool 실행 시간은 Worker마다 다르다. 병렬 구간의 실행 시간은 평균이 아니라 **가장 늦은 Worker**가 결정하므로, Worker 수가 늘수록 기댓값 $E[\max_iT_i]$도 늘어난다. 이를 Straggler 효과라고 한다. 출력 길이가 Median 1, 변동계수 $c_v$인 Log-normal 분포를 따른다고 하면 $\sigma^2=\ln(1+c_v^2)$이고, Worker $N$개의 최댓값 기댓값은 대략 $\exp(\sigma\sqrt{2\ln N})$에 비례해 커진다.
 
@@ -991,7 +1003,7 @@ Prompt의 부분을 구분할 때는 Anthropic은 XML 태그를, OpenAI는 Markd
 
 **예시.** 고객 문의를 분류하는 Prompt를 고친다.
 
-```text
+```default
 Less specific:
 Classify this support ticket.
 

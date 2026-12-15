@@ -12,13 +12,14 @@ execute:
 이 문제는 단순한 Fine-tuning 기법의 문제가 아니다. 최적화 이론, 파라미터 공간, 정보 이론, 지속학습, 모델 아키텍처가 모두 연결되는 문제다.
 
 ```{mermaid}
+%%| fig-cap: '개념적 예시'
 flowchart LR
   B["<b>Base Model</b><br/>범용 지식 · 추론 능력"]
   B -->|단순 Fine-tuning| N["<b>전문 능력 ↑</b><br/>기존 능력 ↓"]
   B -->|목표| G["<b>전문 능력 ↑</b><br/>기존 능력 유지"]
 ```
 
-개념적 예시. 목표는 전문 능력만 향상시키면서 기존 능력의 손실을 최소화하는 것이다.
+목표는 전문 능력만 향상시키면서 기존 능력의 손실을 최소화하는 것이다.
 
 이 장은 Fine-tuning으로 생기는 Catastrophic Forgetting의 원인을 Gradient Interference와 Fisher Information으로 수식화하고, 이를 막는 Continual Learning 기법(EWC, Experience Replay, LwF, Gradient Surgery)과 Model Merging(Task Arithmetic, TIES, DARE)을 다룬다. 이어서 Domain Adaptation과 Instruct 모델 전문화의 부작용, Multi-task Learning, 일반 능력을 보존하는 통합 학습 전략을 설명한다. 이어서 보상으로 Policy를 학습하는 RLHF, PPO, GRPO, 검증 가능한 보상과 Rollout 비용을 다루고, 이를 여러 Agent로 넓힌 Multi-Agent Reinforcement Learning 개요를 설명한다. 마지막으로 Retention, Backward Transfer, Pareto Frontier로 특화 모델과 압축 모델을 평가하고 Distillation 비용의 손익분기점을 계산한다.
 
@@ -151,7 +152,11 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 }
 ```
 
-파라미터 공간을 2차원으로 단순화한 Loss Landscape. B의 최적점으로 이동하면서 A의 낮은 손실 영역을 벗어난다.
+::: {.figure-caption}
+파라미터 공간을 2차원으로 단순화한 Loss Landscape
+:::
+
+B의 최적점으로 이동하면서 A의 낮은 손실 영역을 벗어난다.
 
 [@sec-spec-catastrophic-forgetting]부터 [@sec-spec-ewc]까지의 주장을 직접 확인하는 시뮬레이터를 두자. 작업 A의 손실을 비등방성 2차 함수 $\mathcal L_A=\frac12(\theta_1^2+9\theta_2^2)$, 작업 B의 손실을 $\mathcal L_B=\frac12\|(\theta_1,\theta_2)-(1.2,0.6)\|^2$로 두고, $\theta_A^*=(0,0)$에서 Gradient Descent를 실행한다. EWC는 $\mathcal L_B+\frac{\lambda}{2}\sum_iF_i\theta_i^2$ ($F=(1,9)$), L2-SP는 같은 식에 $F=(1,1)$을 쓴 경우이고, Replay는 $\mathcal L_B$와 $\mathcal L_A$를 8:2로 섞은 것이다.
 
@@ -259,7 +264,9 @@ html`<div style="display:flex; justify-content:space-between; max-width:560px; f
 }
 ```
 
-안정성과 가소성의 관계를 설명하기 위한 가상의 시뮬레이션이며 실제 측정 결과는 아니다.
+::: {.figure-caption}
+실제 측정 결과가 아닌, 안정성과 가소성의 관계를 설명하기 위한 가상의 시뮬레이션
+:::
 
 모델을 완전히 Freeze하면 기존 능력은 보존되지만 새로운 능력을 학습할 수 없다. 반대로 모든 파라미터를 제약 없이 업데이트하면 새로운 능력은 빠르게 학습하지만 기존 능력이 손상될 수 있다.
 
@@ -982,7 +989,9 @@ viewof rc_ratio = Inputs.range([0, 80], {value: 20, step: 1, label: "전체 학�
 }
 ```
 
-전문 데이터 학습량을 고정하고 Replay를 추가하며, 토큰당 연산 비용이 같다고 가정한다.
+::: {.figure-caption}
+전문 데이터 학습량을 고정하고 Replay를 추가하며 토큰당 연산 비용이 같다는 가정
+:::
 
 Replay 비율 20%는 시작하기 좋은 실험 후보일 뿐, 보편적인 최적값은 아니다. 실제로는 5%, 10%, 20%, 40% 등을 비교해 전문 능력과 일반 능력의 Pareto Frontier를 찾아야 한다.
 
@@ -1192,7 +1201,9 @@ viewof lm_batch = Inputs.range([1, 32], {value: 1, step: 1, label: "Batch Size"}
 }
 ```
 
-Logit Tensor만 계산한다. 모델 가중치, Activation, Gradient, Softmax 임시 버퍼는 제외한다.
+::: {.figure-caption}
+모델 가중치, Activation, Gradient, Softmax 임시 버퍼를 제외하고 Logit Tensor만 계산
+:::
 
 최적화 방법은 Teacher Logits 사전 계산, Top-k Distillation, Token Chunking, Fused KL Kernel, Vocabulary Parallelism 등이다.
 
@@ -1267,7 +1278,9 @@ viewof pc_angle = Inputs.range([0, 180], {value: 135, step: 1, label: "Gradient 
 }
 ```
 
-기존 Gradient는 유지하고 새로운 Gradient의 충돌 성분만 제거하는 비대칭 Projection 예시다.
+::: {.figure-caption}
+기존 Gradient는 유지하고 새로운 Gradient의 충돌 성분만 제거하는 비대칭 Projection 예시
+:::
 
 ### 7.2 GEM과 A-GEM
 
@@ -1466,7 +1479,7 @@ TIES는 이러한 문제를 세 단계로 해결하려고 한다.
 
 **1. Trim**
 
-각 Task Vector에서 절댓값이 작은 파라미터 변화량 제거
+각 Task Vector에서 절댓값이 작은 파라미터 변화량을 제거한다.
 
 |         | θ₁   | θ₂ | θ₃   | θ₄   | θ₅ |
 | ------- | ---- | -- | ---- | ---- | -- |
@@ -1476,7 +1489,7 @@ TIES는 이러한 문제를 세 단계로 해결하려고 한다.
 
 **2. Elect Sign**
 
-각 파라미터에서 합산된 변화량의 부호 결정
+각 파라미터에서 합산된 변화량의 부호를 결정한다.
 
 |      | θ₁ | θ₂ | θ₃ | θ₄ | θ₅ |
 | ---- | -- | -- | -- | -- | -- |
@@ -1484,7 +1497,7 @@ TIES는 이러한 문제를 세 단계로 해결하려고 한다.
 
 **3. Disjoint Merge**
 
-선택된 부호와 일치하는 값만 평균
+선택된 부호와 일치하는 값만 평균한다.
 
 |        | θ₁   | θ₂ | θ₃   | θ₄   | θ₅ |
 | ------ | ---- | -- | ---- | ---- | -- |
@@ -1618,7 +1631,11 @@ viewof dare_drop = Inputs.range([0, 95], {value: 80, step: 5, label: "DARE Drop 
 }
 ```
 
-Task Vector의 Sparsity를 표현한 개념적 시각화다. 기댓값이 보존된다고 개별 모델의 성능까지 보존되는 것은 아니다.
+::: {.figure-caption}
+Task Vector의 Sparsity를 표현한 개념적 시각화
+:::
+
+기댓값이 보존된다고 개별 모델의 성능까지 보존되는 것은 아니다.
 
 ### 10.2 PyTorch 구현
 
@@ -1807,7 +1824,9 @@ html`<div style="display:flex; justify-content:space-between; max-width:560px; f
 }
 ```
 
-데이터 크기가 다른 작업들을 어떻게 혼합할지 결정하는 Sampling 시뮬레이터다.
+::: {.figure-caption}
+데이터 크기가 다른 작업들을 어떻게 혼합할지 결정하는 Sampling 시뮬레이터
+:::
 
 Multi-task Learning의 중요한 연구 문제는 각 작업의 Loss Scale과 Gradient Magnitude가 서로 다르다는 점이다. 이를 다루기 위해 GradNorm, Uncertainty Weighting, MGDA, PCGrad 등의 방법이 연구되었다.
 
@@ -2453,7 +2472,11 @@ Teacher 점수가 80점이고 Student가 70점이라면 단순 유지율은 87.5
 }
 ```
 
-가상의 평가 결과다. 더 낮은 Latency에서 더 높은 Quality를 달성하는 방향이 목표다.
+::: {.figure-caption}
+가상의 평가 결과
+:::
+
+더 낮은 Latency에서 더 높은 Quality를 달성하는 방향이 목표다.
 
 Teacher보다 정확도가 조금 낮더라도 Latency와 비용이 크게 줄어들면 성공적인 Distillation일 수 있다.
 
@@ -2490,7 +2513,11 @@ viewof be_daily = Inputs.number([0, Infinity], {value: 1, step: 0.1, label: "일
 }
 ```
 
-가상의 비용 모델이다. 모델 품질 차이, 유지보수, 데이터 생성, 재학습 비용은 별도로 고려해야 한다.
+::: {.figure-caption}
+가상의 비용 모델
+:::
+
+모델 품질 차이, 유지보수, 데이터 생성, 재학습 비용은 별도로 고려해야 한다.
 
 Distillation은 사용량이 많은 서비스를 운영할수록 경제적 가치가 커질 수 있다.
 
@@ -2691,7 +2718,11 @@ ms_models = [
 }
 ```
 
-가상의 실험 결과. 오른쪽 위에 가까울수록 좋으며, 녹색 점선은 예시 Pareto Frontier다.
+::: {.figure-caption}
+가상의 실험 결과이며 녹색 점선은 예시 Pareto Frontier
+:::
+
+오른쪽 위에 가까울수록 좋다.
 
 [@sec-spec-learning-rate]의 Early Stopping Checkpoint들과 [@sec-spec-weight-interpolation-wise-ft]에서 보간 계수 $\beta$를 바꾼 모델들도 이 평면 위의 점이다. Base Model과 Full Fine-tuning 사이를 보간하면 $\beta$를 0에서 1로 움직이는 동안 두 점을 잇는 곡선 하나가 생기고, 학습을 다시 하지 않고 그 곡선 위에서 보존 제약을 만족하는 점을 고를 수 있다.
 
@@ -2733,7 +2764,11 @@ viewof wi_beta = Inputs.range([0, 1], {value: 0.7, step: 0.05, label: "보간 �
 }
 ```
 
-주황색 곡선은 [@sec-spec-weight-interpolation-wise-ft]의 2차 근사를 점수에 그대로 옮긴 가상의 곡선이다. 전문 성능의 손실은 $(1-\beta)^2$에, 보존율의 손실은 $\beta^2$에 비례한다고 가정했다. $\beta=1$ 근처에서는 전문 성능이 거의 그대로이고 보존율만 빠르게 회복되는 모양이 이 가정에서 나온다. 실제 곡선은 $\beta$ 후보마다 평가해서 그려야 하며, 다른 방법보다 항상 위에 있다는 보장은 없다.
+::: {.figure-caption}
+주황색 곡선은 [@sec-spec-weight-interpolation-wise-ft]의 2차 근사를 점수에 그대로 옮긴 가상의 곡선
+:::
+
+전문 성능의 손실은 $(1-\beta)^2$에, 보존율의 손실은 $\beta^2$에 비례한다고 가정했다. $\beta=1$ 근처에서는 전문 성능이 거의 그대로이고 보존율만 빠르게 회복되는 모양이 이 가정에서 나온다. 실제 곡선은 $\beta$ 후보마다 평가해서 그려야 하며, 다른 방법보다 항상 위에 있다는 보장은 없다.
 
 모델 전문화 문제를 Constrained Optimization으로 정의하면 더 명확하다.
 
@@ -2771,7 +2806,9 @@ viewof ms_min = Inputs.range([70, 100], {value: 95, step: 1, label: "최소 일�
 }
 ```
 
-실제 실험 데이터가 아닌 모델 선택 방식의 예시다.
+::: {.figure-caption}
+실제 실험 데이터가 아닌 모델 선택 방식의 예시
+:::
 
 ## 핵심 정리
 
@@ -2979,7 +3016,7 @@ RTX 3090 24GB 환경에서는 처음부터 7B 모델로 모든 실험을 수행�
 
 #### 프로젝트 구조
 
-```text
+```default
 llm-specialization-lab/
 ├── configs/
 │   ├── baseline.yaml

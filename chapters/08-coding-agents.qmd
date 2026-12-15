@@ -224,7 +224,7 @@ Requests above 100 per minute per API key receive HTTP 429 with a Retry-After he
 
 무엇을 원하는지 아직 정리되지 않았을 때는 명세를 직접 쓰지 않고 에이전트에게 질문하게 한다. Claude Code 공식 문서는 다음 형태의 요청을 예로 든다.
 
-```text
+```default
 I want to add rate limiting to the public API but haven't thought it through yet. Interview me until you could write the spec, then write it to SPEC.md.
 ```
 
@@ -582,7 +582,7 @@ $R$은 시간당 읽을 수 있는 줄 수, $h$는 하루 검토 시간, $L$은 
 
 검토 Prompt를 쓸 때 문서가 주의하는 점이 있다. 문제를 찾으라고 요청받은 검토자는 항상 무언가를 찾아낸다. 모든 지적을 반영하면 필요 없는 추상화와 일어나지 않는 경우를 위한 테스트가 늘어난다. 문서가 예로 든 요청은 다음과 같다.
 
-```text
+```default
 use a subagent to review the rate limiter diff against SPEC.md, check every requirement is implemented and the listed edge cases have tests, report gaps that affect correctness and skip style
 ```
 

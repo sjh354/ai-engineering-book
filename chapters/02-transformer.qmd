@@ -34,6 +34,7 @@ GPT, Llama, Qwen, DeepSeek 등의 생성형 LLM은 기본적으로 Decoder-only 
 이 장에서는 현대적인 Llama 계열의 Dense Transformer를 기본 구조로 삼고, Attention 부분을 MHA, GQA, MLA로 확장하면서 공부한다.
 
 ```{mermaid}
+%%| fig-cap: '현대적인 Pre-Norm Decoder-only Transformer의 대표적인 구조이며 세부 구성은 모델마다 다를 수 있음'
 flowchart TB
   IDS["Token IDs<br/>[B, S]"] --> EMB["Embedding"]
   EMB --> X0["Hidden State X<br/>[B, S, D]"]
@@ -47,8 +48,6 @@ flowchart TB
   end
   BLK --> NF["Final RMSNorm"] --> HEAD["LM Head"] --> LOG["Logits<br/>[B, S, V]"]
 ```
-
-현대적인 Pre-Norm Decoder-only Transformer의 대표적인 구조. 모델마다 세부 구성은 다를 수 있다.
 
 LLM의 핵심은 크게 두 가지 연산이 반복되는 구조다.
 
@@ -570,7 +569,11 @@ viewof scl_mode = Inputs.radio(["Scaling 적용", "Scaling 미적용"], {value: 
 }
 ```
 
-분산 증가를 단순화하여 표현한 예시. 기준 Score 배열의 표준편차는 약 0.78이고, Scaling을 적용하지 않으면 $\sqrt{d_h}$를 곱한 값이 된다. Head Dimension이 커질수록 Softmax가 포화될 수 있다.
+::: {.figure-caption}
+분산 증가를 단순화하여 표현한 예시
+:::
+
+기준 Score 배열의 표준편차는 약 0.78이고, Scaling을 적용하지 않으면 $\sqrt{d_h}$를 곱한 값이 된다. Head Dimension이 커질수록 Softmax가 포화될 수 있다.
 
 ### 5.6 Attention의 FLOPs
 
@@ -679,7 +682,7 @@ viewof cm_query = Inputs.radio(["The", "cat", "sat", "on", "the", "mat"], {value
 
 학습할 때는 전체 정답 문장을 이미 알고 있다.
 
-```text
+```default
 입력: The cat sat on the
 정답: cat sat on the mat
 ```
@@ -688,7 +691,7 @@ Causal Mask를 적용하면 모든 위치의 다음 Token 예측을 한 번의 F
 
 반면 생성 시에는 다음 Token이 아직 결정되지 않았기 때문에
 
-```text
+```default
 The → cat → sat → on → the → mat
 ```
 
@@ -720,7 +723,7 @@ $$ 32\times128=4096 $$
 
 Tensor Shape는 다음과 같다.
 
-```text
+```default
 X: [B, S, 4096]
 
 Q Projection: [B, S, 4096]
@@ -988,13 +991,14 @@ $$ k_t^C=W^{UK}c_t^{KV} $$
 $$ v_t^C=W^{UV}c_t^{KV} $$
 
 ```{mermaid}
+%%| fig-cap: 'MLA의 Joint KV Compression 개념도'
 flowchart LR
   H["Hidden State h_t<br/>[D]"] -->|"W^DKV<br/>Down Projection"| C["Latent c_t^KV<br/>[d_c] · Cache에 저장"]
   C -->|"W^UK<br/>Up Projection"| K["Key k_t^C"]
   C -->|"W^UV<br/>Up Projection"| V["Value v_t^C"]
 ```
 
-MLA의 Joint KV Compression 개념도. 위치 정보를 위한 별도 RoPE Key는 다음 절에서 추가한다.
+위치 정보를 위한 별도 RoPE Key는 다음 절에서 추가한다.
 
 ### 8.3 그런데 복원하는 연산이 추가되지 않을까? {#sec-tf-mla-reconstruction-cost}
 
@@ -1145,7 +1149,11 @@ Token 하나 · Layer 하나 · BF16 · 동일한 Q/K/V Head 차원을 가정한
 }
 ```
 
-실제 모델 간 성능 비교가 아닌 Cache 표현 크기의 비교다. MLA가 모든 MQA 구성보다 작은 것은 아니다.
+::: {.figure-caption}
+실제 모델 간 성능 비교가 아닌 Cache 표현 크기의 비교
+:::
+
+MLA가 모든 MQA 구성보다 작은 것은 아니다.
 
 MLA의 장점은 단순히 KV Head를 공유하는 것이 아니라 여러 Head의 K/V 표현을 학습 가능한 공통 Latent에서 생성한다는 점이다.
 
@@ -1472,7 +1480,7 @@ $$ \operatorname{FFN}(X) =\operatorname{ReLU}(XW_1)W_2 $$
 
 Tensor Shape:
 
-```text
+```default
 [B, S, D]
     ↓ Up Projection
 [B, S, I]
@@ -1613,7 +1621,9 @@ $H^2$ 단위로 쓰면 이 차이가 드러난다. $H_{kv}/H_q=1/4$인 GQA Atten
 }
 ```
 
-Normalization Parameter는 상대적으로 매우 작아 제외했다.
+::: {.figure-caption}
+상대적으로 매우 작은 Normalization Parameter는 제외
+:::
 
 이것은 중요한 사실이다.
 
@@ -1716,7 +1726,9 @@ viewof nrm_shift = Inputs.range([-5, 5], {value: 1.0, step: 0.1, label: "입력 
 }
 ```
 
-학습 가능한 Scale은 1, Bias는 0으로 가정. 각 그래프의 세로축은 독립적으로 조정된다.
+::: {.figure-caption}
+학습 가능한 Scale은 1, Bias는 0으로 가정하고 각 그래프의 세로축은 독립적으로 조정
+:::
 
 Shift를 변경하면 LayerNorm은 평균을 제거하기 때문에 거의 동일한 출력을 유지한다.
 
@@ -2323,7 +2335,7 @@ FFN은 Weight Matrix 3개로 이루어지며 Attention보다 Parameter가 많다
 - 단계: 아래 구조로 저장소를 만들고 구현 체크리스트를 Level 순서대로 진행한다.
 - 확인할 결과: Cache 유무에 따른 Logit 일치 여부, Prefill과 Decode의 Latency, Context Length별 KV Cache 크기, Roofline 기반 성능 보고서
 
-```text
+```default
 mini-llm/
 ├── model/
 │   ├── transformer.py

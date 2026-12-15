@@ -75,6 +75,7 @@ PCIe Gen6는 위의 128b/130b 식을 쓸 수 없다. PAM4 신호와 256 Byte FLI
 #### PCIe Topology
 
 ```{mermaid}
+%%| fig-cap: 'PCIe 연결 구조의 예시'
 flowchart TB
   CPU["CPU / PCIe Root Complex"]
   CPU --> SW0["PCIe Switch 0"]
@@ -85,7 +86,7 @@ flowchart TB
   SW1 --> G3["GPU 3"]
 ```
 
-PCIe 연결 구조의 예시. 같은 Switch 아래의 GPU와 서로 다른 Switch 아래의 GPU는 통신 성능이 다를 수 있다.
+같은 Switch 아래의 GPU와 서로 다른 Switch 아래의 GPU는 통신 성능이 다를 수 있다.
 
 GPU 0과 GPU 1은 같은 PCIe Switch에 연결되어 있지만 GPU 0과 GPU 3은 더 복잡한 경로를 거쳐야 한다.
 
@@ -97,11 +98,11 @@ GPU 간 데이터 전송에는 크게 두 가지 경로가 있다.
 
 **Host Staging**
 
-시스템 메모리에 데이터를 복사한 후 다른 GPU로 전달
+시스템 메모리에 데이터를 복사한 후 다른 GPU로 전달한다.
 
 **Peer-to-Peer**
 
-Host RAM에 복사하지 않고 GPU 간 직접 전송
+Host RAM에 복사하지 않고 GPU 간에 직접 전송한다.
 
 ```{mermaid}
 flowchart LR
@@ -252,7 +253,11 @@ NVSwitch를 서버 안에 두면 HGX 8-GPU 서버처럼 GPU 8개가 하나의 NV
 }
 ```
 
-Interconnect는 단방향 기준이다. NVLink는 GPU당 여러 Link의 합산 수치이며 단일 Link의 속도가 아니다. HBM은 H100 SXM의 HBM3 3.35TB/s(3,350 GB/s)를 기준으로 표시했다.
+::: {.figure-caption}
+Interconnect는 단방향 기준
+:::
+
+NVLink는 GPU당 여러 Link의 합산 수치이며 단일 Link의 속도가 아니다. HBM은 H100 SXM의 HBM3 3.35TB/s(3,350 GB/s)를 기준으로 표시했다.
 
 이 차이가 중요한 이유는 GPU 내부에서 읽던 데이터를 GPU 외부에서 읽기 시작하는 순간 새로운 병목이 생기기 때문이다.
 
@@ -490,7 +495,7 @@ nvidia-smi topo -m
 
 출력 예시:
 
-```text
+```default
         GPU0  GPU1  GPU2  GPU3  NIC0
 
 GPU0      X   NV4   PHB   SYS   PIX
@@ -547,6 +552,7 @@ ibv_devinfo
 #### TP=4, DP=2 배치 예시
 
 ```{mermaid}
+%%| fig-cap: '빈번한 TP 통신을 빠른 서버 내부 Fabric에 배치하고 DP 통신을 서버 사이에 배치하는 대표적인 설계'
 flowchart TB
   subgraph S0["서버 0: TP Group 0"]
     g0["GPU 0"]
@@ -565,8 +571,6 @@ flowchart TB
   g2 <-.->|"DP"| g6
   g3 <-.->|"DP"| g7
 ```
-
-빈번한 TP 통신을 빠른 서버 내부 Fabric에 배치하고 DP 통신을 서버 사이에 배치하는 대표적인 설계다.
 
 TP는 일반적으로 Layer마다 통신하기 때문에 지연 시간에 민감하다.
 
@@ -676,7 +680,11 @@ simCards = (items) => html`<div class="sim-grid">${items.map(([label, value]) =>
 }
 ```
 
-가중치 용량만 고려한 개념도다. 실제 실행 가능 여부는 추가 메모리 요구량과 분할 방식에 따라 달라진다.
+::: {.figure-caption}
+가중치 용량만 고려한 개념도
+:::
+
+실제 실행 가능 여부는 추가 메모리 요구량과 분할 방식에 따라 달라진다.
 
 문제는 각 GPU가 서로 다른 메모리 공간을 가진다는 것이다.
 
@@ -727,7 +735,11 @@ viewof scale_c = Inputs.range([0, 10], {value: 2, step: 0.5, label: "log₂(N)�
 }
 ```
 
-통신 비용이 log₂(N)에 비례한다고 가정한 교육용 모델이다. 실제 비용은 알고리즘, 메시지 크기, Topology에 따라 달라진다.
+::: {.figure-caption}
+통신 비용이 log₂(N)에 비례한다고 가정한 교육용 모델
+:::
+
+실제 비용은 알고리즘, 메시지 크기, Topology에 따라 달라진다.
 
 GPU를 추가했는데 오히려 성능이 감소하는 경우도 존재한다. 분산 시스템에서는 단순히 GPU의 FLOPS를 합산해서는 성능을 예측할 수 없다.
 
@@ -1166,7 +1178,7 @@ All-Gather 단계에서는 완성된 Chunk를 Ring을 따라 전달하면서 모
 
 초기 Tensor는 다음과 같다.
 
-```text
+```default
 Rank 0: [ 1,  2,  3,  4]
 Rank 1: [ 5,  6,  7,  8]
 Rank 2: [ 9, 10, 11, 12]
@@ -1230,7 +1242,11 @@ viewof ring_step = Inputs.range([0, 6], {value: 0, step: 1, label: "Step"})
 }
 ```
 
-초록색은 최종 Reduction 결과가 완성된 Chunk다. 실제 NCCL은 더 세밀한 Chunk 및 Slice 단위로 파이프라이닝할 수 있다.
+::: {.figure-caption}
+초록색은 최종 Reduction 결과가 완성된 Chunk
+:::
+
+실제 NCCL은 더 세밀한 Chunk 및 Slice 단위로 파이프라이닝할 수 있다.
 
 이 시뮬레이터의 Reduce-Scatter는 Rank $r$이 Chunk $(r+1)\bmod N$을 완성하도록 시작 위치를 잡았다. `reduce_scatter_tensor`의 API 의미대로 Rank $i$가 Chunk $i$를 갖게 하려면 시작 Chunk를 한 칸 옮기면 된다. 두 그림 모두 같은 Ring 알고리즘이며, 어느 Chunk를 먼저 도는지만 다르다.
 
@@ -1360,6 +1376,7 @@ Tree 방식은 통신 단계 수를 줄인다.
 **Binary Tree Reduction — 8 Ranks**
 
 ```{mermaid}
+%%| fig-cap: 'Reduction을 위쪽으로 수행한 후 반대 방향으로 결과를 Broadcast하는 과정이며 중간 노드는 논리적인 Reduction 상태'
 flowchart BT
   R0["R0"] --> A01["R0+R1"]
   R1["R1"] --> A01
@@ -1376,8 +1393,6 @@ flowchart BT
   B03 --> ROOT["전체 합<br/>R0+…+R7"]
   B47 --> ROOT
 ```
-
-Reduction을 위쪽으로 수행한 후 반대 방향으로 결과를 Broadcast한다. 그림의 중간 노드는 논리적인 Reduction 상태를 표현한다.
 
 균형 잡힌 Binary Tree의 깊이는:
 
@@ -1435,7 +1450,11 @@ viewof rt_bw = Inputs.range([1, 900], {value: 50, step: 1, label: "Bandwidth (GB
 }
 ```
 
-Ring, 파이프라이닝하지 않은 Simple Tree, 메시지를 $k$개로 나눈 Pipelined Tree를 비교한다. Pipelined Tree는 [@sec-comm-tree-all-reduce]의 $k^*$와 $t^*$를 쓰며, 내부 Node가 조각 크기의 3배를 처리한다고 가정한다. 균일한 링크와 단순한 Tree 구현을 가정하므로 실제 NCCL의 알고리즘 선택이나 성능을 그대로 예측하는 모델은 아니다.
+::: {.figure-caption}
+Ring, 파이프라이닝하지 않은 Simple Tree, 메시지를 $k$개로 나눈 Pipelined Tree의 비교
+:::
+
+Pipelined Tree는 [@sec-comm-tree-all-reduce]의 $k^*$와 $t^*$를 쓰며, 내부 Node가 조각 크기의 3배를 처리한다고 가정한다. 균일한 링크와 단순한 Tree 구현을 가정하므로 실제 NCCL의 알고리즘 선택이나 성능을 그대로 예측하는 모델은 아니다.
 
 메시지 크기를 작게 설정하고 GPU 수를 증가시켜 보면 Tree의 장점이 드러난다.
 
@@ -1533,6 +1552,7 @@ $$ t_{\text{recursive}} = \log_2N \left(\alpha+\frac{M}{BW}\right) $$
 이 경우 통신을 계층적으로 구성할 수 있다.
 
 ```{mermaid}
+%%| fig-cap: '단순한 계층적 Reduction 방식'
 flowchart TB
   subgraph S0["서버 0 (NVLink)"]
     s0g1["GPU 1"] & s0g2["GPU 2"] & s0g3["GPU 3"] <-->|"①③"| s0g0["GPU 0<br/>(대표)"]
@@ -1543,7 +1563,7 @@ flowchart TB
   s0g0 <==>|"② All-Reduce<br/>(InfiniBand)"| s1g0
 ```
 
-위 그림은 단순한 계층적 Reduction 방식이다. ①은 서버 내부 GPU들의 값을 대표 GPU로 모으는 Reduce, ②는 대표 GPU끼리 서버 간에 수행하는 All-Reduce, ③은 대표 GPU가 결과를 서버 내부 GPU들에 돌려주는 Broadcast다. 이 방식은 서버 간 통신을 대표 GPU 하나의 NIC만 담당하므로 나머지 NIC가 쉰다.
+①은 서버 내부 GPU들의 값을 대표 GPU로 모으는 Reduce, ②는 대표 GPU끼리 서버 간에 수행하는 All-Reduce, ③은 대표 GPU가 결과를 서버 내부 GPU들에 돌려주는 Broadcast다. 이 방식은 서버 간 통신을 대표 GPU 하나의 NIC만 담당하므로 나머지 NIC가 쉰다.
 
 더 효율적인 구현에서는:
 
@@ -1849,14 +1869,14 @@ Rank는 GPU 번호 그 자체가 아니다.
 
 TP Group:
 
-```text
+```default
 [0, 1, 2, 3]
 [4, 5, 6, 7]
 ```
 
 DP Group:
 
-```text
+```default
 [0, 4]
 [1, 5]
 [2, 6]
@@ -1927,7 +1947,7 @@ dist.all_reduce(tensor)
 
 개념적으로 다음과 같은 호출 경로를 거친다.
 
-```text
+```default
 Python torch.distributed
         ↓
 C++ ProcessGroupNCCL
@@ -2643,7 +2663,7 @@ NVLink는 All-Reduce 알고리즘이 아니고, Ring은 물리적인 네트워�
 - 단계: 아래 구조로 `distributed-communication-lab` 저장소를 만들고 실습 체크리스트를 순서대로 진행한다.
 - 확인할 결과: 직접 구현한 All-Reduce와 NCCL 결과의 일치 여부, 메시지 크기별 algbw·busbw, 측정값에서 추정한 $\alpha$와 $\beta$
 
-```text
+```default
 distributed-communication-lab/
 ├── README.md
 ├── collectives/

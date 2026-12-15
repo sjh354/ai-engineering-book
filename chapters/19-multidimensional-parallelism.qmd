@@ -199,7 +199,11 @@ viewof ov_sm = Inputs.range([0, 80], {value: 0, step: 5, label: "통신이 점�
 }
 ```
 
-기본 모델은 통신과 연산의 동시 실행으로 인한 추가 자원 경합을 생략한다. SM 점유 Slider는 **Channel 수에서 직접 유도한 값이 아니다.** 통신 CTA가 실제로 점유하는 SM 용량 비율을 $s$로 두고, 남은 SM 용량에 Compute가 비례해 $T_c/(1-s)$로 늘어난다고 단순화한 조건부 근사다. CTA가 SM을 가득 채우면 $s$는 대략 통신 CTA 수/전체 SM 수에 가까워지지만, 작은 CTA가 같은 SM에 여러 개 상주하면 같은 CTA 수에서도 $s$는 더 작다. 실제 값은 CTA당 자원 사용량과 Occupancy를 측정해 정해야 한다.
+::: {.figure-caption}
+통신과 연산의 동시 실행으로 인한 추가 자원 경합을 생략한 기본 모델
+:::
+
+SM 점유 Slider는 **Channel 수에서 직접 유도한 값이 아니다.** 통신 CTA가 실제로 점유하는 SM 용량 비율을 $s$로 두고, 남은 SM 용량에 Compute가 비례해 $T_c/(1-s)$로 늘어난다고 단순화한 조건부 근사다. CTA가 SM을 가득 채우면 $s$는 대략 통신 CTA 수/전체 SM 수에 가까워지지만, 작은 CTA가 같은 SM에 여러 개 상주하면 같은 CTA 수에서도 $s$는 더 작다. 실제 값은 CTA당 자원 사용량과 Occupancy를 측정해 정해야 한다.
 
 ### 1.2 DDP Gradient Bucket
 
@@ -207,7 +211,7 @@ Transformer가 4개의 Layer를 가지고 있다고 하자.
 
 Backward는 마지막 Layer부터 진행된다.
 
-```text
+```default
 Forward:
 Layer 1 → Layer 2 → Layer 3 → Layer 4
 
@@ -342,7 +346,9 @@ viewof ovl_mode = Inputs.radio(["Overlap 없음", "Overlap 적용"], {value: "Ov
 }
 ```
 
-B: Backward Compute · AR: All-Reduce. 각 연산을 10ms로 가정한 단순화된 시뮬레이션.
+::: {.figure-caption}
+B는 Backward Compute, AR은 All-Reduce이며 각 연산을 10ms로 가정한 단순화된 시뮬레이션
+:::
 
 GPU는 서로 다른 CUDA Stream을 이용해 GEMM Kernel과 NCCL 통신 Kernel을 동시에 진행할 수 있다.
 
@@ -436,7 +442,11 @@ viewof hide_k = Inputs.range([1, 16], {value: 1, step: 1, label: "Gradient Accum
 }
 ```
 
-BF16 Gradient, Ring All-Reduce의 $4P_m/W$ 근사, 완전한 Overlap 가정. 마지막 Bucket의 노출, $\alpha$ 항, 통신 Kernel과 연산 Kernel의 자원 경합은 제외했다. 2,250 TFLOPS는 B200의 BF16 Dense 근사값이다.
+::: {.figure-caption}
+BF16 Gradient, Ring All-Reduce의 $4P_m/W$ 근사, 완전한 Overlap 가정
+:::
+
+마지막 Bucket의 노출, $\alpha$ 항, 통신 Kernel과 연산 Kernel의 자원 경합은 제외했다. 2,250 TFLOPS는 B200의 BF16 Dense 근사값이다.
 
 ### 1.6 FSDP Communication Overlap {#sec-mdp-fsdp-communication-overlap}
 
@@ -488,7 +498,9 @@ viewof pf_mode = Inputs.radio(["Prefetch 없음", "Prefetch 적용"], {value: "P
 }
 ```
 
-All-Gather 20ms, Forward Compute 30ms로 가정한 이상적 예시.
+::: {.figure-caption}
+All-Gather 20ms, Forward Compute 30ms로 가정한 이상적 예시
+:::
 
 Prefetching은 현재 Layer를 계산하는 동안 다음 Layer의 Parameter를 미리 복원한다.
 
@@ -656,7 +668,11 @@ viewof cmm_ovh = Inputs.range([0, 1], {value: 0.3, step: 0.05, label: "Chunk당 
 }
 ```
 
-전체 GEMM 8 ms, 전체 Tensor를 한 번 전송하는 시간 6 ms를 가정한 개념도다. Chunk 수를 늘리면 통신은 더 잘게 숨지만, GEMM이 작아질수록 Kernel 실행 비용과 Tile 효율 저하가 Chunk마다 붙는다. "Chunk당 추가 비용"을 키우면 분해한 쪽이 오히려 느려지는 지점을 확인할 수 있다.
+::: {.figure-caption}
+전체 GEMM 8 ms, 전체 Tensor를 한 번 전송하는 시간 6 ms를 가정한 개념도
+:::
+
+Chunk 수를 늘리면 통신은 더 잘게 숨지만, GEMM이 작아질수록 Kernel 실행 비용과 Tile 효율 저하가 Chunk마다 붙는다. "Chunk당 추가 비용"을 키우면 분해한 쪽이 오히려 느려지는 지점을 확인할 수 있다.
 
 이 기법은 여러 프레임워크에 구현되어 있다.
 
@@ -714,7 +730,9 @@ viewof ovl_k = Inputs.range([0, 30], {value: 4, step: 1, label: "Communication T
 }
 ```
 
-Compute와 통신이 독립적으로 실행 가능한 이상적인 2단계 Pipeline 모델이다.
+::: {.figure-caption}
+Compute와 통신이 독립적으로 실행 가능한 이상적인 2단계 Pipeline 모델
+:::
 
 통신과 연산이 순차적으로 실행되면,
 
@@ -803,7 +821,11 @@ viewof ov_util = Inputs.range([0, 100], {value: 80, step: 1, label: "Overlap 가
 }
 ```
 
-독립적인 작업의 정상상태를 가정한 단순 모델이다. Pipeline Fill/Drain 및 리소스 경합은 제외했다.
+::: {.figure-caption}
+독립적인 작업의 정상상태를 가정한 단순 모델
+:::
+
+Pipeline Fill/Drain 및 리소스 경합은 제외했다.
 
 실제 GPU에서는 통신 Kernel도 SM, Register, HBM Bandwidth 등의 리소스를 사용한다.
 
@@ -990,7 +1012,11 @@ viewof cp_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 네�
 }
 ```
 
-Batch=1, head dimension=128, BF16, TP=1, 단일 Layer 기준. 통신 latency와 backward 통신은 제외했다.
+::: {.figure-caption}
+Batch=1, head dimension=128, BF16, TP=1, 단일 Layer 기준
+:::
+
+통신 latency와 backward 통신은 제외했다.
 
 여기서 GQA와 MLA가 분산 학습에서도 중요한 이유가 드러난다.
 
@@ -1368,6 +1394,7 @@ $$ [B_{\mu},S/4,H] $$
 **Replicated Activation**
 
 ```{mermaid}
+%%| fig-cap: '전체 경계 전송량: 4Q'
 flowchart LR
   subgraph A["Stage i (TP=4)"]
     direction TB
@@ -1389,11 +1416,10 @@ flowchart LR
   a3 -->|Q| b3
 ```
 
-전체 경계 전송량: 4Q
-
 **Sequence-sharded Activation**
 
 ```{mermaid}
+%%| fig-cap: '전체 경계 전송량: Q'
 flowchart LR
   subgraph A["Stage i (TP=4)"]
     direction TB
@@ -1414,8 +1440,6 @@ flowchart LR
   a2 -->|Q/4| b2
   a3 -->|Q/4| b3
 ```
-
-전체 경계 전송량: Q
 
 SP가 이 분할을 받아주는 이유는 다음 Stage의 첫 연산이 LayerNorm이기 때문이다. LayerNorm은 Sequence 방향으로 독립이어서 $[B_{\mu},S/4,H]$ 조각 그대로 처리할 수 있고, 이후 Attention 앞에서 SP의 All-Gather가 전체 Sequence를 복원한다([@sec-tensor-parallelism]의 Sequence Parallelism 절).
 
@@ -1456,7 +1480,7 @@ FSDP는 Forward 및 Backward에서 필요한 Parameter를 All-Gather한다.
 
 따라서 단순하게 결합하면 다음과 같은 문제가 발생할 수 있다.
 
-```text
+```default
 Microbatch 1 Forward
   ├─ Parameter All-Gather
   ├─ Compute
@@ -1503,6 +1527,7 @@ GPU 8개가 탑재된 서버 4대가 있다고 가정하자.
 TP=8, PP=4로 구성할 수 있다.
 
 ```{mermaid}
+%%| fig-cap: '노드 내부 TP Collective, 노드 사이 PP P2P 통신'
 flowchart TB
   subgraph N0["Node 0 · PP Stage 0"]
     T0["GPU 0–7<br/>TP=8 Collective<br/>NVLink/NVSwitch"]
@@ -1520,8 +1545,6 @@ flowchart TB
   N1 <-->|PP P2P| N2
   N2 <-->|PP P2P| N3
 ```
-
-노드 내부 TP Collective, 노드 사이 PP P2P 통신.
 
 | Parallelism | 통신 빈도 및 특성       | 우선 고려할 배치 |
 | ----------- | ---------------- | --------- |
@@ -1685,7 +1708,9 @@ viewof p3_pp = Inputs.select([1, 2, 4, 8], {value: 2, label: "PP"})
 }
 ```
 
-숫자는 global rank이며, 같은 행은 하나의 TP group이다. 같은 DP replica 내부의 서로 다른 행은 PP stage다.
+::: {.figure-caption}
+숫자는 global rank이고 같은 행은 하나의 TP group이며 같은 DP replica 내부의 서로 다른 행은 PP stage
+:::
 
 ### 11.2 Process Group의 개념 {#sec-mdp-process-group}
 
@@ -1963,7 +1988,7 @@ replicated = dt.redistribute(
 
 TP=2라면:
 
-```text
+```default
 Global shape: [8192, 8192]
 Local shape:  [4096, 8192]
 ```
@@ -2020,7 +2045,11 @@ Local shape:  [4096, 8192]
 }
 ```
 
-이론적인 비교다. NVLink는 GPU당 집계 대역폭이고 InfiniBand와 NIC는 단일 포트 기준이다. GPU마다 NIC가 하나씩 붙는 구성에서는 포트 대역폭이 곧 GPU당 Scale-out 대역폭이다. B200(HGX, 8 GPU)과 GB200 NVL72(72 GPU)는 GPU당 NVLink 대역폭이 같고, 그 대역폭으로 묶이는 GPU 수가 다르다([@sec-mdp-nvlink-gpu-mapping]). 실제 Collective 대역폭은 NIC 수, PCIe 경로, Switch, 프로토콜 및 네트워크 혼잡에 따라 달라진다.
+::: {.figure-caption}
+이론적인 비교
+:::
+
+NVLink는 GPU당 집계 대역폭이고 InfiniBand와 NIC는 단일 포트 기준이다. GPU마다 NIC가 하나씩 붙는 구성에서는 포트 대역폭이 곧 GPU당 Scale-out 대역폭이다. B200(HGX, 8 GPU)과 GB200 NVL72(72 GPU)는 GPU당 NVLink 대역폭이 같고, 그 대역폭으로 묶이는 GPU 수가 다르다([@sec-mdp-nvlink-gpu-mapping]). 실제 Collective 대역폭은 NIC 수, PCIe 경로, Switch, 프로토콜 및 네트워크 혼잡에 따라 달라진다.
 
 ### 14.2 Parallelism별 통신 특성
 
@@ -2069,7 +2098,11 @@ viewof topo_mode = Inputs.radio(["Node 내부 TP", "Node 간 TP"], {value: "Node
 }
 ```
 
-같은 색은 같은 TP group이다. GPU 수와 병렬화 degree가 같더라도 물리적 배치에 따라 통신 성능이 달라진다.
+::: {.figure-caption}
+같은 색은 같은 TP group
+:::
+
+GPU 수와 병렬화 degree가 같더라도 물리적 배치에 따라 통신 성능이 달라진다.
 
 #### 차원 순서(Order)도 설계 변수다 {#sec-mdp-rank-order}
 
@@ -2241,7 +2274,11 @@ viewof stgact_c = Inputs.select([1, 2, 4, 8, 16], {value: 1, label: "CP degree"}
 }
 ```
 
-70B 모델($L=80,\ H=8192$), FlashAttention, TP+SP, 1F1B와 $m\ge P$를 가정한 decimal GB다. PP degree를 바꿔도 첫 Stage Activation이 변하지 않는 것을 확인할 수 있다. 이 값을 [@sec-mdp-memory-budget-planner] Planner의 Activation 입력에 넣으면 된다.
+::: {.figure-caption}
+70B 모델($L=80,\ H=8192$), FlashAttention, TP+SP, 1F1B와 $m\ge P$를 가정한 decimal GB 값
+:::
+
+PP degree를 바꿔도 첫 Stage Activation이 변하지 않는 것을 확인할 수 있다. 이 값을 [@sec-mdp-memory-budget-planner] Planner의 Activation 입력에 넣으면 된다.
 
 ### 15.4 대화형 Memory Budget Planner {#sec-mdp-memory-budget-planner}
 
@@ -2294,7 +2331,11 @@ viewof mb_tmp = Inputs.range([0, 32], {value: 8, step: 1, label: "Temporary buff
 }
 ```
 
-Dense 모델, 균등한 파라미터 분할, decimal GB 기준이다. 실제 FSDP unshard peak, Embedding 불균형, Allocator fragmentation 등은 별도 측정해야 한다.
+::: {.figure-caption}
+Dense 모델, 균등한 파라미터 분할, decimal GB 기준
+:::
+
+실제 FSDP unshard peak, Embedding 불균형, Allocator fragmentation 등은 별도 측정해야 한다.
 
 ### 15.5 Activation Checkpointing과의 관계
 
@@ -2859,7 +2900,9 @@ viewof pt_tokens = Inputs.select(new Map([["0.5T tokens", 0.5e12], ["1T tokens",
 }
 ```
 
-6P FLOPs 근사식, 일정한 MFU 가정이다.
+::: {.figure-caption}
+6P FLOPs 근사식, 일정한 MFU 가정
+:::
 
 실제 대규모 학습에서는 장애와 Checkpoint 저장 때문에 GPU가 멈추는 시간이 있다. Llama 3 405B 학습은 16,384개 H100에서 54일 동안 419회의 예기치 않은 중단을 겪었고, 그럼에도 자동 복구로 유효 학습 시간을 90% 이상 유지했다고 보고했다([Llama 3 논문](https://arxiv.org/abs/2407.21783)). GPU 수가 늘수록 MTBF(Mean Time Between Failures)가 짧아지므로, MFU만으로는 실제 학습 기간을 예측할 수 없다.
 
@@ -2978,7 +3021,9 @@ $$ D_{\text{dense}}=64\times2=128 $$
 </div>
 ```
 
-각 PP stage의 EP64 group은 64개의 GPU를 의미한다. 그림은 병렬화 degree의 논리적 해석이며 실제 물리적 Rank mapping을 재현한 것은 아니다.
+::: {.figure-caption}
+각 PP stage의 EP64 group은 64개의 GPU이며 실제 물리적 Rank mapping이 아닌 병렬화 degree의 논리적 해석
+:::
 
 EP64이면 256개의 Routed Expert를 균등하게 분할할 때:
 
@@ -3028,7 +3073,11 @@ viewof md_bw = Inputs.range([10, 900], {value: 50, step: 5, label: "유효 대�
 }
 ```
 
-단일 MoE layer Forward, 균등한 Routing, Expert별 Token 복사 및 동일한 Dispatch/Combine precision을 가정했다. Expert FFN은 Token당 Top-K개 Expert가 각각 Gate·Up·Down 세 행렬($H\times I$)을 계산한다고 보고, H100 BF16 Peak 989 TFLOPS의 60%를 가정했다. 실제 DeepSeek 통신 구현을 그대로 재현한 계산은 아니다.
+::: {.figure-caption}
+단일 MoE layer Forward, 균등한 Routing, Expert별 Token 복사 및 동일한 Dispatch/Combine precision을 가정
+:::
+
+Expert FFN은 Token당 Top-K개 Expert가 각각 Gate·Up·Down 세 행렬($H\times I$)을 계산한다고 보고, H100 BF16 Peak 989 TFLOPS의 60%를 가정했다. 실제 DeepSeek 통신 구현을 그대로 재현한 계산은 아니다.
 
 기본값(Token 4096, Top-8, EP64, BF16, 50GB/s)에서 통신은 약 0.92 GB(882 MiB), 18.5ms이고 Expert FFN 연산은 약 4.9ms다. 통신이 연산의 약 3.8배다. 이 비율은 DualPipe와 Node-limited routing을 검토할 동기를 보여 주는 한 사례다. 실제 선택은 Cluster 대역폭, EP 크기, Routing 분포에 따라 달라진다. 같은 Token을 4개 Node 안에서만 Routing하면 Node 사이로 나가는 양을 Token당 최대 4회로 줄일 수 있고, Dispatch를 FP8로 보내면 전송 Byte도 절반이 된다. 반대로 EP를 키울수록 Expert당 Token은 줄지만, 통신 상대가 늘어 Latency와 혼잡이 커진다. [@sec-expert-parallelism]의 Node-limited routing과 DeepEP Low-latency 절을 함께 읽으면 좋다.
 
@@ -3294,7 +3343,7 @@ $$ t_{\text{step}}\approx t_{\text{compute}}+t_{\text{exposed comm}}+t_{\text{bu
 
 [@sec-data-parallelism]부터 [@sec-expert-parallelism]까지의 내용과 이 장의 설계 방법을 종합하는 포트폴리오 프로젝트를 하나 만든다면 다음과 같은 구조를 추천한다.
 
-```text
+```default
 mini-distributed-llm/
 ├── model/
 │   ├── transformer.py

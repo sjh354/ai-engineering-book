@@ -285,7 +285,11 @@ viewof eval_p = Inputs.range([1, 99], {value: 70, step: 1, label: "성공률 (%)
 }
 ```
 
-정규 근사(Wald) 구간이다. 성공률이 0이나 1에 가깝거나 $n$이 작으면 Wilson 구간처럼 더 정확한 방법을 쓴다.
+::: {.figure-caption}
+정규 근사(Wald) 구간
+:::
+
+성공률이 0이나 1에 가깝거나 $n$이 작으면 Wilson 구간처럼 더 정확한 방법을 쓴다.
 
 오차를 줄이는 방법은 세 가지다.
 
@@ -417,7 +421,9 @@ viewof ab_daily = Inputs.range([200, 20000], {value: 2000, step: 100, label: "�
 }
 ```
 
-유의수준 5%(양측), 검정력 80%, 두 집단을 같은 크기로 나눈 경우의 계산이다.
+::: {.figure-caption}
+유의수준 5%(양측), 검정력 80%, 두 집단을 같은 크기로 나눈 경우의 계산
+:::
 
 ### 4.3 실험을 망치는 문제 {#sec-eval-ab-pitfalls}
 

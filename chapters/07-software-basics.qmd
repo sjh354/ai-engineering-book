@@ -64,7 +64,7 @@ Streaming의 목적은 총 시간을 줄이는 것이 아니라 첫 글자가 �
 
 LLM API와 대부분의 챗 서비스는 Streaming에 Server-Sent Events(SSE)를 쓴다. Anthropic Python SDK도 `stream=True`일 때 SSE로 응답을 받는다(Anthropic 문서, 2026년 12월 기준). SSE는 HTML 표준(WHATWG)에 정의된 형식으로, 서버가 `Content-Type: text/event-stream`(UTF-8) 응답 하나를 열어 두고 이벤트를 줄 단위 텍스트로 계속 보낸다.
 
-```text
+```default
 event: token
 data: hello 
 id: 1

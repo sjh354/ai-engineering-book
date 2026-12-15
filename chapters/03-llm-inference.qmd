@@ -31,7 +31,7 @@ LLM은 Token을 하나씩 생성한다. 같은 모델이라도 입력을 한 번
 
 입력 Prompt가 4개의 Token이라고 하자.
 
-```text
+```default
 A B C D
 ```
 
@@ -39,7 +39,7 @@ A B C D
 
 다음 Token F를 생성하려면
 
-```text
+```default
 A B C D E
 ```
 
@@ -47,7 +47,7 @@ A B C D E
 
 그다음에는
 
-```text
+```default
 A B C D E F
 ```
 
@@ -175,7 +175,9 @@ viewof kvm_prec = Inputs.radio(new Map([["FP32", 4], ["FP16/BF16", 2], ["FP8/INT
 }
 ```
 
-Model Weight, Activation, Workspace, Quantization Metadata, Padding 및 Allocator 오버헤드는 제외한 이론적인 크기다.
+::: {.figure-caption}
+Model Weight, Activation, Workspace, Quantization Metadata, Padding 및 Allocator 오버헤드를 제외한 이론적인 크기
+:::
 
 기본 설정에서는 Token 하나가 128 KiB의 Cache를 필요로 한다.
 
@@ -445,7 +447,11 @@ Plot.plot({
 })
 ```
 
-Batch size 1 기준. Decode에서는 동일한 크기의 가중치를 읽으면서 훨씬 적은 연산을 수행한다.
+::: {.figure-caption}
+Batch size 1 기준
+:::
+
+Decode에서는 동일한 크기의 가중치를 읽으면서 훨씬 적은 연산을 수행한다.
 
 ### 3.2 FLOPs와 Arithmetic Intensity {#sec-infer-flops-arithmetic-intensity}
 
@@ -522,7 +528,11 @@ $$ AI_{\text{ridge}}= \frac{312}{2.039}\approx153 $$
 }
 ```
 
-Roofline 개념도. 실제 달성 성능은 커널 효율, KV Cache 접근, 통신 및 기타 메모리 트래픽에 따라 달라진다.
+::: {.figure-caption}
+Roofline 개념도
+:::
+
+실제 달성 성능은 커널 효율, KV Cache 접근, 통신 및 기타 메모리 트래픽에 따라 달라진다.
 
 Decode가 느린 이유는 GPU가 계산을 못해서가 아니라, 계산에 필요한 데이터를 가져오는 데 많은 시간을 소비하기 때문이다.
 
@@ -588,7 +598,11 @@ viewof roof_kvprec = Inputs.radio(new Map([["BF16", 2], ["FP8", 1]]), {value: 2,
 }
 ```
 
-GPU 프리셋은 dense BF16 Peak, HBM Bandwidth, HBM 용량(A100 80GB: 312 TFLOPS / 2.039 TB/s / 80 GB, H100 SXM: 989 TFLOPS / 3.35 TB/s / 80 GB, H200: 989 TFLOPS / 4.8 TB/s / 141 GB, B200: 2.25 PFLOPS / 7.7 TB/s / 약 180 GB)의 대략적인 사양이며 SKU에 따라 조금씩 다르다. 최대 Batch는 가중치를 뺀 HBM을 요청당 KV Cache로 나눈 값이고 Activation과 Workspace는 고려하지 않는다. 고정된 GQA 구조를 가정한 이상적 모델이다. Weight Precision을 낮추면 가중치 읽기량이, KV Cache Precision을 FP8로 낮추면 KV 읽기량과 KV 용량이 절반이 된다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다. 실제 벤치마크가 아니다.
+::: {.figure-caption}
+고정된 GQA 구조를 가정한 이상적 모델이며 실제 벤치마크가 아님
+:::
+
+GPU 프리셋은 dense BF16 Peak, HBM Bandwidth, HBM 용량(A100 80GB: 312 TFLOPS / 2.039 TB/s / 80 GB, H100 SXM: 989 TFLOPS / 3.35 TB/s / 80 GB, H200: 989 TFLOPS / 4.8 TB/s / 141 GB, B200: 2.25 PFLOPS / 7.7 TB/s / 약 180 GB)의 대략적인 사양이며 SKU에 따라 조금씩 다르다. 최대 Batch는 가중치를 뺀 HBM을 요청당 KV Cache로 나눈 값이고 Activation과 Workspace는 고려하지 않는다. Weight Precision을 낮추면 가중치 읽기량이, KV Cache Precision을 FP8로 낮추면 KV 읽기량과 KV 용량이 절반이 된다. 파라미터 수를 바꾸더라도 KV 구조는 고정되며 양자화 해제 비용, activation, 커널 실행 및 통신 비용은 생략한다.
 
 Batch Size가 커질수록 가중치 로딩 비용은 amortize되지만, 각 요청의 KV Cache를 읽는 비용은 계속 증가한다.
 
@@ -651,7 +665,9 @@ viewof pc_tie = Inputs.toggle({label: "Embedding과 LM Head Weight 공유", valu
 }
 ```
 
-Quantization Scale, Zero Point 및 기타 Runtime Memory는 제외.
+::: {.figure-caption}
+Quantization Scale, Zero Point 및 기타 Runtime Memory는 제외
+:::
 
 기본 설정의 Parameter 수는 약 8.03B이다.
 
@@ -930,7 +946,11 @@ viewof rf_n = Inputs.radio([1024, 4096, 14336], {value: 4096, label: "N — Outp
 }
 ```
 
-Weight와 입력을 한 번씩 읽는 이상적인 모델. 실제 GEMM의 Cache, Tiling, Tensor Core 활용률, Launch Overhead는 별도 고려가 필요하다.
+::: {.figure-caption}
+Weight와 입력을 한 번씩 읽는 이상적인 모델
+:::
+
+실제 GEMM의 Cache, Tiling, Tensor Core 활용률, Launch Overhead는 별도 고려가 필요하다.
 
 M을 1에서 2048로 변경해 보자.
 
@@ -1039,7 +1059,11 @@ viewof tp_kv = Inputs.radio([1, 4, 8, 32], {value: 8, label: "KV Heads (BF16 Cac
 }
 ```
 
-Layer=32, Hidden=4096, Head Dimension=128 고정. Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아니다. Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
+::: {.figure-caption}
+Layer=32, Hidden=4096, Head Dimension=128로 고정하고 Parameter 수만 바꾼 가상 모델이며 실제 모델 Benchmark가 아님
+:::
+
+Dequantization, Cache 쓰기, Activation, Kernel Overhead, Sampling 및 통신 비용은 제외했다.
 
 #### 같은 GPU에서 본 Prefill과 Decode의 시간
 
@@ -1185,6 +1209,7 @@ GPU가 해당 저정밀도 연산을 효율적으로 지원하고 실제 Kernel�
 하지만 Weight-only Quantization에서는 다음과 같은 과정이 발생할 수 있다.
 
 ```{mermaid}
+%%| fig-cap: '대표적인 Weight-only Quantization 경로이며 실제 고성능 Kernel에서는 Unpack과 Dequantization을 연산에 Fuse하기도 함'
 flowchart TB
   subgraph N["FP16 일반 연산"]
     direction LR
@@ -1196,8 +1221,6 @@ flowchart TB
   end
   N ~~~ Q
 ```
-
-대표적인 Weight-only Quantization 경로. 실제 고성능 Kernel에서는 Unpack과 Dequantization을 연산에 Fuse하기도 함.
 
 저장된 가중치는 INT4이지만 실제 행렬 곱셈은 FP16으로 실행될 수 있다.
 
@@ -1314,7 +1337,11 @@ viewof od_kv = Inputs.range([16, 512], {value: 128, step: 16, label: "Token당 K
 }
 ```
 
-기본값은 본문 예시(8B Dense, Q4_K_M, 120 GB/s, Context 4,096 Token)다. Token당 KV Cache 128 KiB는 $L=32$, $H_{kv}=8$, $d_h=128$, BF16 기준이다. MoE 모델은 활성 Parameter를 전체 Parameter보다 작게 둔다. 대역폭을 끝까지 쓴다고 가정한 상한이며, 실제 속도는 Kernel 효율, Prefill 시간, 발열에 따라 더 낮다.
+::: {.figure-caption}
+본문 예시(8B Dense, Q4_K_M, 120 GB/s, Context 4,096 Token)를 기본값으로 하고 대역폭을 끝까지 쓴다고 가정한 상한
+:::
+
+Token당 KV Cache 128 KiB는 $L=32$, $H_{kv}=8$, $d_h=128$, BF16 기준이다. MoE 모델은 활성 Parameter를 전체 Parameter보다 작게 둔다. 실제 속도는 Kernel 효율, Prefill 시간, 발열에 따라 더 낮다.
 
 ### 7.2 llama.cpp와 GGUF {#sec-infer-gguf}
 
